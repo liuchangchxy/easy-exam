@@ -143,6 +143,7 @@ dialog:not([open]) { display: none !important; }
   --d-spine: #1d211c;
   --d-gasket: #e7e2d6;
   --d-max: 1120px;
+  --d-max-wide: 1360px;
   --d-spine-accent: #8fc2b2;
   --d-spine-ink: #eceee5;
   --d-spine-ink-2: #a8afa2;
@@ -767,16 +768,13 @@ dialog.dlg.danger .dlg-title { color: var(--bad); }
 .dtable tbody tr:hover { background: var(--surface-2); }
 .dtable tbody tr.is-selected { background: var(--brand-soft); }
 .dtable .col-check { width: 36px; }
-.dtable .col-actions { width: 96px; min-width: 96px; text-align: right; white-space: nowrap; }
+.dtable .col-actions { min-width: 96px; width: 96px; text-align: right; white-space: nowrap; }
 .dtable .num { font-family: var(--font-mono); }
-/* ---- 表格列宽原语（P2 第六轮 · 域 D）------------------------------------
-   中文表头逐字换行会变成一列竖排字（「题/库/数」），比横向滚动更难读。
-   给常见列一个最小宽度，放不下时由 .dtable-wrap 横向滚动；数字列不折行。
-   页面只需在 <th>/<td> 上加类，不再各写一套 nth-child。 */
-.dtable .col-num { white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
-.dtable .col-date { white-space: nowrap; font-variant-numeric: tabular-nums; }
-.dtable .col-id { white-space: nowrap; font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
-.dtable .col-status, .dtable .col-role { white-space: nowrap; }
+/* ---- 表格列宽原语（唯一定义） ---- */
+.dtable .col-num { min-width: 4.5em; white-space: nowrap; text-align: right; font-variant-numeric: tabular-nums; }
+.dtable .col-date { min-width: 7.5em; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.dtable .col-id { min-width: 6em; white-space: nowrap; font-family: var(--font-mono); font-size: var(--text-xs); font-variant-numeric: tabular-nums; }
+.dtable .col-status, .dtable .col-role { min-width: 5.5em; white-space: nowrap; }
 .dtable .col-name { min-width: 9em; max-width: 26em; }
 .dtable .col-user { min-width: 10em; max-width: 22em; overflow-wrap: anywhere; }
 .dtable .col-long { min-width: 16em; max-width: 48em; }
@@ -922,6 +920,7 @@ dialog.dlg.danger .dlg-title { color: var(--bad); }
   box-shadow: var(--shadow-1);
 }
 .content.wide { max-width: var(--d-max); }
+.content.workbench { max-width: min(var(--d-max-wide), calc(100% - var(--sp-8))); }
 .has-bottomnav { padding-bottom: calc(var(--bottomnav-h) + var(--sp-6) + env(safe-area-inset-bottom)); }
 
 @media (max-width: 1024px) {
@@ -1042,10 +1041,6 @@ dialog.dlg.danger .dlg-title { color: var(--bad); }
 .sheet-cell.is-answered { background: var(--brand); border-color: var(--brand); color: var(--brand-contrast); }
 .sheet-cell.is-current { outline: 2px solid var(--focus); outline-offset: 1px; }
 .sheet-cell.is-flagged { border-color: var(--flag); box-shadow: inset 0 -3px 0 var(--flag); }
-@media (max-width: 640px) {
-  .sheet-grid { grid-template-columns: repeat(auto-fill, 32px); gap: var(--sp-1); }
-  .sheet-cell { width: 32px; height: 32px; font-size: var(--text-xs); }
-}
 
 .timer { font-family: var(--font-mono); font-size: var(--text-lg); }
 .timer.low { color: var(--bad); }
@@ -1536,35 +1531,8 @@ html[data-ee-product] .drawer-demo-note {
 .list-row[data-row-href] .btn { cursor: pointer; }
 
 /* ==========================================================================
-   23 · 第六轮共享原语（报告 / 长列表 / 表格列 / 统计数字）
+   23 · 报告条形图原语
    -------------------------------------------------------------------------- */
-
-/* 23.1 数字位：只给数字与编号加等宽数字特性。
-   中文正文、按钮文案、标题一律不进等宽字体——整段中文套 mono 会让字距与
-   字形都变差，且和产品其余部分不一致。 */
-.tnum { font-variant-numeric: tabular-nums; }
-.stat-num, .nav-count, .step-n, .timer, .sheet-cell, .side-study-row b,
-.tab-count, .chip-count { font-variant-numeric: tabular-nums; }
-
-/* 23.2 表格列角色。列宽由「这一列装什么」决定，不由页面各写一遍。
-   数字与日期 nowrap 且右对齐；长文本列给上下限并允许断词，避免中文
-   逐字换行形成竖排。 */
-.dtable .col-num { min-width: 4.5em; text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.dtable .col-date { min-width: 7.5em; white-space: nowrap; font-variant-numeric: tabular-nums; }
-.dtable .col-id { min-width: 6em; white-space: nowrap; font-family: var(--font-mono); font-size: var(--text-xs); }
-.dtable .col-status, .dtable .col-role { min-width: 5.5em; white-space: nowrap; }
-.dtable .col-name { min-width: 9em; max-width: 26em; }
-.dtable .col-user { min-width: 10em; max-width: 22em; overflow-wrap: anywhere; }
-.dtable .col-long { min-width: 16em; max-width: 48em; }
-.dtable .col-actions { min-width: 96px; }
-
-/* 23.3 长列表分批加载：容器只负责对齐，按钮仍用 .btn，剩余量仍用 .hint。 */
-.load-more { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2) var(--sp-4); padding: var(--sp-5) 0 var(--sp-2); }
-.load-more .hint { margin: 0; }
-
-/* 23.4 报告条形图：一组条形共享同一轨道网格，因此刻度天然对齐。
-   轨道宽度由容器决定，填充宽度由数值决定；颜色只用语义色，并且旁边
-   永远有文字或数字，不靠颜色单独表达状态。 */
 .bar-group { display: grid; grid-template-columns: minmax(5em, 11em) minmax(0, 1fr) auto; align-items: center; gap: var(--sp-2) var(--sp-3); }
 .bar-row { display: contents; }
 .bar-label { font-size: var(--text-sm); color: var(--ink-2); min-width: 0; overflow-wrap: anywhere; }
@@ -1576,19 +1544,5 @@ html[data-ee-product] .drawer-demo-note {
 .bar-fill.ink-3 { background: var(--ink-3); }
 .bar-fill.line { background: var(--line-strong); }
 .bar-val { font-size: var(--text-xs); color: var(--ink-3); font-variant-numeric: tabular-nums; text-align: right; min-width: 3.5em; white-space: nowrap; }
-
-/* 23.5 同一操作区内按钮同高同底边。出现 hero 主操作时，整行按 hero 高度排，
-   避免 40 与 32 混排；次级按钮不再靠垂直居中「看起来差不多」。 */
 .btn-row-hero { display: flex; align-items: stretch; flex-wrap: wrap; gap: var(--sp-2); }
 .btn-row-hero > .btn { min-height: var(--ctl-h-lg); }
-
-/* 23.6 顶栏/底栏占位与侧栏学习入口：按钮形态的入口要有完整的按钮复位，
-   否则在 Firefox/Safari 上会带上系统默认边框与灰色底。 */
-.side-study-link {
-  appearance: none; background: none; border: 0; font: inherit; color: inherit;
-  width: 100%; text-align: left; cursor: pointer; padding: var(--sp-1) 0;
-  border-radius: var(--r-xs); text-decoration: none;
-  display: flex; align-items: baseline; justify-content: space-between; gap: var(--sp-2);
-}
-.side-study-link:hover { color: var(--brand-ink); }
-.side-study-link:focus-visible { outline: 2px solid var(--brand); outline-offset: 2px; }

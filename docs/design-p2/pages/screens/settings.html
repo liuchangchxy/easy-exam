@@ -1651,6 +1651,11 @@ details.disc > .disc-body{  padding-bottom: var(--sp-4);  }
              两套表示并存就会出现「关掉联网，刷新又变回开」。 */
           if (key === 'online') v = raw !== 'off';
           store.setSetting(key, v);
+          if (key === 'aiBase' || key === 'aiKey' || key === 'aiModel' || key === 'aiProvider') {
+            var cur = store.settings();
+            var hasPersonal = !!(cur.aiBase || cur.aiKey || cur.aiModel);
+            if (cur.aiEnabled !== false) store.setSetting('aiMode', hasPersonal ? 'custom' : 'default');
+          }
         }
         paintSave(el, 'ok');
         window.eeToast('已保存');
@@ -1659,21 +1664,25 @@ details.disc > .disc-body{  padding-bottom: var(--sp-4);  }
     });
   });
 
-  /* ---------- 当前生效值：跟着字段实时重算 ---------- */
+  /* ---------- 当前生效值：严格分字段继承（不混用半套实例 + 半套个人密钥） ---------- */
   function val(id) { var el = document.getElementById(id); return el ? (el.value || '').trim() : ''; }
   function syncEffective() {
-    /* 这些摘要是拼接出来的，不能依赖整句词条；逐段取当前语言再拼，
-       保证英文界面下不会残留「实例默认 · OpenAI-compatible · 实例默认地址」。 */
     function L(zh) { return window.eeT ? window.eeT(zh) : zh; }
-    var aiBase = val('ai-base');
-    var aiKey = document.getElementById('ai-key');
+    var cfg = store ? store.settings() : {};
+    var defs = (store && store.instanceDefaults) ? store.instanceDefaults() : {};
+    var aiBase = val('ai-base') || cfg.aiBase || '';
+    var hasKey = !!(val('ai-key') || cfg.aiKey);
     var aiVal = document.getElementById('ai-effective-val');
     if (aiVal) {
-      var bits = [];
-      bits.push(L(PROVIDER_LABEL[providerId(val('ai-provider'))] || '兼容 OpenAI 接口'));
-      bits.push(aiBase ? aiBase : L('实例默认地址'));
-      bits.push(aiKey && aiKey.value.trim() ? L('个人密钥') : L('实例默认密钥'));
-      aiVal.textContent = L(aiBase || (aiKey && aiKey.value.trim()) ? '个人配置' : '实例默认') + ' · ' + bits.join(' · ');
+      if (cfg.aiEnabled === false || cfg.aiMode === 'off') {
+        aiVal.textContent = L('已显式关闭 AI 解释（练习与错题照常使用）');
+      } else {
+        var prov = L(PROVIDER_LABEL[providerId(val('ai-provider') || cfg.aiProvider || 'openai')] || '兼容 OpenAI 接口');
+        var endp = aiBase ? aiBase : (defs.aiEnabled ? L('实例默认地址') : L('未填接口地址'));
+        var keyTxt = hasKey ? L('个人密钥（不混用实例密钥）') : (aiBase ? L('未填个人密钥') : (defs.aiEnabled ? L('实例默认密钥') : L('未配置密钥')));
+        var modeTxt = (aiBase || hasKey) ? L('已配置个人服务') : (defs.aiEnabled !== false ? L('继承实例默认') : L('未配置'));
+        aiVal.textContent = modeTxt + ' · ' + prov + ' · ' + endp + ' · ' + keyTxt;
+      }
     }
     var netMode = document.getElementById('net-mode');
     var netVal = document.getElementById('net-effective-val');
@@ -1698,40 +1707,53 @@ details.disc > .disc-body{  padding-bottom: var(--sp-4);  }
   });
   var aiOff = document.getElementById('ai-off');
   if (aiOff) {
-    /* 关闭 AI 是账户偏好，必须落库；原来只重算展示，刷新后又变回「已配置」。 */
-    aiOff.checked = store ? store.settings().aiEnabled !== false : false;
+    aiOff.checked = store ? store.settings().aiEnabled !== false : true;
     aiOff.addEventListener('change', function () {
-      if (store) store.setSetting('aiEnabled', aiOff.checked);
+      if (store) {
+        var cur = store.settings();
+        store.setSetting('aiEnabled', aiOff.checked);
+        store.setSetting('aiMode', aiOff.checked ? ((cur.aiBase || cur.aiKey || cur.aiModel) ? 'custom' : 'default') : 'off');
+      }
       syncEffective();
-      window.eeToast(aiOff.checked ? 'AI 解释已启用' : 'AI 解释已关闭');
+      window.eeToast(aiOff.checked ? 'AI 解释已启用' : 'AI 解释已显式关闭');
     });
   }
-  /* 测试连接：进行态禁用 + 结果反馈（只含状态码或异常类名） */
+  /* 测试连接：进行态禁用 + 真实状态门禁（离线或显式关闭时给出清晰提示） */
   document.querySelectorAll('[data-test-conn]').forEach(function (btn) {
     btn.addEventListener('click', function () {
       if (btn.disabled) return;
       var label = btn.querySelector('.tc-label');
       var old = label.textContent;
-      /* 测的是哪一个对象必须写在按钮与结果里，不能只写「测试连接」 */
       var what = btn.getAttribute('data-tc-for') || '当前配置';
       var ok = btn.parentNode.querySelector('.field-ok');
+      var cfg = store ? store.settings() : {};
+      if (!navigator.onLine) {
+        window.eeToast('当前离线，无法测试「' + what + '」', 'bad');
+        return;
+      }
+      if (what !== '联网核查服务' && (cfg.aiEnabled === false || cfg.aiMode === 'off')) {
+        window.eeToast('AI 解释已显式关闭，开启后再测试连接');
+        return;
+      }
+      if (what === '联网核查服务' && val('net-mode') === 'off') {
+        window.eeToast('已关闭联网检索，无需测试外部连接');
+        return;
+      }
       btn.disabled = true;
       label.textContent = '连接中…';
       if (ok) ok.hidden = true;
       setTimeout(function () {
         btn.disabled = false;
         label.textContent = old;
-        var detail = what === '联网核查服务'
-          ? (val('net-mode') === 'off' ? '已关闭联网' : '联网检索')
-          : (val('ai-provider') || '当前服务');
+        var detail = what === '联网核查服务' ? '联网检索' : (val('ai-provider') || '当前服务');
         window.eeToast('连接成功 · ' + what + '（' + detail + '）');
         if (ok) { ok.hidden = false; ok.textContent = '连接成功 · ' + what; }
-      }, 900);
+      }, 600);
     });
   });
 
   /* ---------- 账号信息 ---------- */
-  var ROLE_NAMES = { OWNER: '所有者', EDITOR: '编辑者', MEMBER: '成员', VIEWER: '只读' };
+  var ROLE_NAMES = { OWNER: '所有者', EDITOR: '编辑者', MEMBER: '成员' };
   function syncAccount() {
     if (!store) return;
     document.getElementById('account-name').textContent = store.user();
@@ -1819,8 +1841,10 @@ details.disc > .disc-body{  padding-bottom: var(--sp-4);  }
         confirmInput.focus();
         return;
       }
+      if (store && store.purgePersonalStudy) store.purgePersonalStudy();
+      confirmInput.value = '';
       window.eeDialog.close(purgeDlg);
-      window.eeToast('学习记录已清空');
+      window.eeToast('当前账号的个人学习记录已清空（题库内容与设备外观设置保留）');
     });
   }
 
@@ -1883,10 +1907,7 @@ details.disc > .disc-body{  padding-bottom: var(--sp-4);  }
     var due = document.getElementById('side-due');
     var mis = document.getElementById('side-mistakes');
     if (due) due.textContent = String(S.executableReview().length);
-    if (mis) mis.textContent = String(S.reviewQueue().filter(function (r) {
-      if (S.reviewKilled && S.reviewKilled(r)) return false;
-      return (r.reasons || []).indexOf('mistakes') > -1;
-    }).length);
+    if (mis) mis.textContent = String(S.mistakes().length);
   }
   paint();
   if (S.subscribe) S.subscribe(paint);

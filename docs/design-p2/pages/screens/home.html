@@ -12,13 +12,15 @@
 .masthead-meta{  display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-3); font-size: var(--text-sm); color: var(--ink-3); letter-spacing: .04em; padding-bottom: var(--sp-3); border-bottom: 1px solid var(--line);  }
 .byline{  margin-left: auto;  }
 .masthead-row{  display: flex; align-items: flex-start; justify-content: space-between; gap: var(--sp-7); padding: var(--sp-5) 0 0; flex-wrap: wrap;  }
-/* 今日完成情况：今天已答 / 计划，一个数字带，不做成长统计 */
-  .today-figures{  display: flex; align-items: flex-end; gap: 0; flex: 0 0 auto; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 13px 0 11px;  }
+/* 今日完成情况：今天已答 / 计划，一个数字带，不做成长统计。
+   375–414 宽时两块并排放不下（第二块承载「去重」长句），窄屏改为等宽两列，
+   数字带随纸面收缩而不是撑出视口。 */
+  .today-figures{  display: flex; align-items: flex-end; gap: 0; flex: 0 0 auto; max-width: 100%; background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--r-lg); padding: 13px 0 11px;  }
 .tf{  padding: 0 var(--sp-5); border-left: 1px solid var(--line); min-width: 0;  }
 .tf:first-child{  border-left: 0;  }
 .tf-n{  font-family: var(--font-mono); font-size: var(--text-2xl); font-weight: 500; line-height: 1.1; letter-spacing: -.03em; font-variant-numeric: tabular-nums;  }
 .tf-c{  font-size: var(--text-sm); letter-spacing: .03em; color: var(--ink-3); margin-top: var(--sp-1); white-space: nowrap;  }
-.tf-sub{  font-size: var(--text-xs); color: var(--ink-3); margin-top: 2px;  }
+.tf-sub{  font-size: var(--text-xs); color: var(--ink-3); margin-top: 2px; overflow-wrap: anywhere;  }
 .tf-bar{  margin-top: var(--sp-2); width: 108px;  }
 /* 今日计划：一行一件事，序号 / 标题 / 数量 / 箭头；上沿一条墨色重线 */
   .plan-list{  display: flex; flex-direction: column; border-top: 1px solid var(--ink);  }
@@ -104,6 +106,11 @@
     .list-row { flex-wrap: wrap; row-gap: var(--sp-2); }
     .list-main { flex: 1 1 100%; }
     .list-side { flex: 1 1 100%; justify-content: flex-end; }
+    /* 数字带在窄屏一行两块等宽；文字换行，不靠 nowrap 撑宽 */
+    .today-figures { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; padding: var(--sp-3) 0 var(--sp-3); }
+    .tf { padding: 0 var(--sp-4); }
+    .tf-c, .tf-sub { white-space: normal; }
+    .tf-bar { width: 100%; max-width: 108px; }
     .masthead-title { font-size: var(--text-3xl); }
     .st-filters { grid-template-columns: minmax(0, 1fr); }
     .plan-row { flex-wrap: wrap; }
@@ -252,7 +259,7 @@
             <p class="rail-note" id="exam-note">按考试档案与蓝图组卷，交卷前不显示对错与解析。</p>
             <div class="rail-actions">
               <a class="btn btn-sm" href="exams.html">模考中心</a>
-              <button type="button" class="btn btn-sm btn-quiet" onclick="EEHome.openStart(EEHome.quickExamCtx(), this)">快速模考</button>
+              <a class="btn btn-sm btn-quiet" href="exams.html?quick=1">快速模考</a>
             </div>
           </div>
         </aside>
@@ -605,18 +612,33 @@ window.EEHome = (function () {
     return S.reviewQueue(bankId).filter(function (r) { return S.reviewKilled(r); }).length;
   }
   function practiceCount(bankId) { return Math.max(0, contentCount(bankId) - killedInBank(bankId)); }
-  function studiedInBank(bankId) { return S.reviewQueue(bankId).length; }
-  function bankName(id) { var b = S.bank(id); return b ? b.name : '未知题库'; }
+  function studiedInBank(bankId) {
+    var seen = S.seenQuestionIds ? S.seenQuestionIds(bankId) : {};
+    return Object.keys(seen).length;
+  }
+  function bankName(id) { return S.bankName ? S.bankName(id) : ((S.bank(id) && S.bank(id).name) || '未知题库'); }
   function dueRows(bankId) { return S.executableReview(bankId || undefined); }
+  /* 错题数与复习页同口径：失去访问权的题库不进今天页的错题数与去重合计，
+     否则「待复习与错题 9」点进去只有 8 个人。 */
   function mistakeRows(bankId) {
-    return S.reviewQueue(bankId || null, 'mistakes').filter(function (r) { return !S.reviewKilled(r); });
+    return S.reviewQueue(bankId || null, 'mistakes').filter(function (r) {
+      return !S.reviewKilled(r) && (!S.reviewReachable || S.reviewReachable(r.bankId));
+    });
   }
   function ownBanks() { return S.banks({ archived: false, shared: false }); }
-  function allBanks() { return S.banks({ archived: false }); }
+  function allBanks() {
+    var list = S.banks({ archived: false }).slice();
+    list.sort(function (a, b) {
+      return String(b.lastStudiedAt || b.updatedAt || '').localeCompare(String(a.lastStudiedAt || a.updatedAt || ''));
+    });
+    return list;
+  }
   function sessions() { return S.sessions(); }
   function primaryBank() {
-    var list = ownBanks().filter(function (b) { return practiceCount(b.id) > 0; });
-    return list[0] || ownBanks()[0] || null;
+    var ownPlayable = allBanks().filter(function (b) { return !b.shared && practiceCount(b.id) > 0; });
+    if (ownPlayable.length) return ownPlayable[0];
+    var anyPlayable = allBanks().filter(function (b) { return practiceCount(b.id) > 0; });
+    return anyPlayable[0] || allBanks()[0] || null;
   }
   function findSession(id) {
     var list = sessions();
@@ -625,13 +647,17 @@ window.EEHome = (function () {
   }
   function runnerOf(s) { return s.kind === 'exam' ? 'exam.html' : 'practice.html'; }
 
-  /* 会话 ctx：kind / mode / bankId / rowIds / total / scope。 */
+  /* 会话 ctx：kind / mode / bankId / rowIds / total / scope；跨库时记为 multi。 */
   function reviewCtx(mode, rows, scope) {
     var ids = rows.map(function (r) { return r.id; });
+    var banks = {};
+    rows.forEach(function (r) { if (r.bankId) banks[r.bankId] = 1; });
+    var bankKeys = Object.keys(banks);
+    var bankId = !bankKeys.length ? 'b_rk' : (bankKeys.length === 1 ? bankKeys[0] : 'multi');
     return {
       kind: mode === '薄弱练习' ? 'practice' : 'review',
       mode: mode,
-      bankId: rows.length ? rows[0].bankId : 'b_rk',
+      bankId: bankId,
       rowIds: ids,
       total: ids.length,
       title: mode + ' · ' + ids.length + ' 题',
@@ -669,18 +695,35 @@ window.EEHome = (function () {
 
   /* ---------- 首屏：当前任务 + 今日完成情况 ---------- */
   function todayAnswered() {
-    var n = 0;
-    sessions().forEach(function (s) { n += (s.done || 0); });
+    var n = 0, now = new Date();
+    sessions().forEach(function (s) {
+      var ts = s.updatedAt || s.startedAt;
+      var d = ts ? new Date(String(ts).replace(' ', 'T')) : null;
+      if (d && !isNaN(d.getTime()) && sameDay(d, now)) n += (s.done || 0);
+    });
     S.reports().forEach(function (r) {
       var at = new Date(String(r.at || '').replace(' ', 'T'));
-      if (!isNaN(at.getTime()) && sameDay(at, new Date())) n += (r.answered || 0);
+      if (!isNaN(at.getTime()) && sameDay(at, now)) {
+        if (r.items && r.items.length) {
+          r.items.forEach(function (it) { if (it.correctness && it.correctness !== 'BLANK') n++; });
+        } else {
+          n += (r.answered || 0);
+        }
+      }
     });
     return n;
   }
   function sameDay(a, b) {
     return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
   }
-  function todayPlan() { return dueRows().length + mistakeRows().length; }
+  function todayPlanRows() {
+    var seen = {}, out = [];
+    dueRows().concat(mistakeRows()).forEach(function (r) {
+      if (!seen[r.id]) { seen[r.id] = 1; out.push(r); }
+    });
+    return out;
+  }
+  function todayPlan() { return todayPlanRows().length; }
   function renderTask() {
     var host = document.getElementById('task-host');
     var list = sessions();
@@ -724,15 +767,19 @@ window.EEHome = (function () {
   }
   function renderFigures() {
     var answered = todayAnswered();
-    var plan = todayPlan();
-    var pct = plan ? Math.min(100, Math.round(answered / plan * 100)) : (answered ? 100 : 0);
+    var uniquePending = todayPlan();
+    var dueN = dueRows().length;
+    var misN = mistakeRows().length;
+    var sp = (S.studyPlan && S.studyPlan()) || {};
+    var target = Math.max(10, Math.round((Number(sp.minutes) || 30) * 0.6));
+    var pct = Math.min(100, Math.round(answered / target * 100));
     document.getElementById('today-figures').innerHTML =
       '<div class="tf"><div class="tf-n">' + answered + '</div><div class="tf-c">今日已答</div>' +
-      '<div class="tf-sub">' + (answered ? '含已提交的作答' : '还没有作答') + '</div></div>' +
-      '<div class="tf"><div class="tf-n">' + plan + '</div><div class="tf-c">今日计划</div>' +
-      '<div class="progress tf-bar" role="progressbar" aria-valuenow="' + pct + '" aria-valuemin="0" aria-valuemax="100" aria-label="今日完成进度">' +
-      '<div class="progress-fill' + (plan && pct >= 100 ? ' ok' : '') + '" style="width:' + pct + '%"></div></div>' +
-      '<div class="tf-sub">' + (plan ? pct + '% 完成' : '今天没有排期') + '</div></div>';
+      '<div class="tf-sub">' + (answered ? ('日目标 ' + target + ' 题 · ' + pct + '%') : '还没有今日作答') + '</div></div>' +
+      '<div class="tf"><div class="tf-n">' + uniquePending + '</div><div class="tf-c">待复习与错题（去重）</div>' +
+      '<div class="progress tf-bar" role="progressbar" aria-valuenow="' + pct + '" aria-valuemin="0" aria-valuemax="100" aria-label="今日练习目标进度">' +
+      '<div class="progress-fill' + (pct >= 100 ? ' ok' : '') + '" style="width:' + pct + '%"></div></div>' +
+      '<div class="tf-sub">' + (uniquePending ? ('到期 ' + dueN + ' · 错题 ' + misN + '（去重 ' + uniquePending + ' 题）') : '待复习已清空') + '</div></div>';
   }
 
   /* ---------- 今日计划（三件事） ---------- */
@@ -837,13 +884,14 @@ window.EEHome = (function () {
     var now = startOfDay(new Date());
     var buckets = [], overdue = 0, total = 0;
     for (var i = 0; i < 7; i++) buckets.push(0);
-    S.scheduledReview().forEach(function (r) {
-      var d = new Date(String(r.due_at || '').replace(' ', 'T'));
-      if (isNaN(d.getTime())) return;
-      var diff = Math.round((startOfDay(d).getTime() - now.getTime()) / 86400000);
-      if (diff < 7) { buckets[diff]++; total++; }
+    S.reviewQueue().forEach(function (r) {
+      if (S.reviewKilled(r) || !S.reviewReachable(r.bankId)) return;
+      var t = S.reviewDueAt ? S.reviewDueAt(r) : null;
+      if (t == null) return;
+      var diff = Math.round((startOfDay(new Date(t)).getTime() - now.getTime()) / 86400000);
+      if (diff < 0) { overdue++; total++; }
+      else if (diff < 7) { buckets[diff]++; total++; }
     });
-    S.executableReview().forEach(function () { overdue++; total++; });
     var rows = '';
     for (var j = 0; j < 7; j++) {
       var d = new Date(now.getTime() + j * 86400000);
@@ -859,7 +907,7 @@ window.EEHome = (function () {
       return '<div class="plan-day ' + cls + '"><span class="plan-day-d"><b>' + esc(dateText) + '</b></span>' +
         '<span class="plan-day-n">' + (n ? n + ' 题' : '—') + '</span></div>';
     }
-    var banks = ownBanks().filter(function (b) { return contentCount(b.id) > 0; });
+    var banks = allBanks().filter(function (b) { return contentCount(b.id) > 0; });
     document.getElementById('exam-note').textContent = banks.length
       ? '按考试档案与蓝图组卷，交卷前不显示对错与解析。'
       : '还没有可用的题库，先导入题目才能组卷。';
@@ -1125,7 +1173,7 @@ window.EEHome = (function () {
       params: next.params || { mode: next.mode },
       index: 0, done: 0, answers: {}, selections: {}, ratings: {}, flags: {}, elapsed: 0,
       origin: originOf(next),
-      replace: true
+      replace: r.conflicts && r.conflicts.length > 0
     });
     if (!created || !created.id) { eeToast('这次会话没能建立，稍后再试', 'bad'); return; }
     location.href = (next.kind === 'exam' ? 'exam.html' : 'practice.html') + '?sid=' + encodeURIComponent(created.id);

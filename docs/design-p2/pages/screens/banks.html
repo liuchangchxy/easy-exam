@@ -24,10 +24,12 @@
 /* 有默认动作的行：主体可点；纯展示行（.static）不显示手型也不 hover（规则 §2/§7） */
 .list-row[data-row-href]{  cursor: pointer;  }
 .list-row[data-row-href]:hover{  background: var(--surface-2);  }
-.list-side.has-why{  flex-wrap: wrap;  }
+/* 带原因的禁用按钮：原因另起一行，这一列必须能收缩，否则 768–1024 间
+   行宽 648 时这一列按内容长到 718，整行横向溢出（flex:0 0 auto + min-width:auto 的老问题）。 */
+.list-side.has-why{  flex: 0 1 auto; flex-wrap: wrap; min-width: 0; max-width: 100%;  }
 /* 禁用态可见：aria-disabled 的链接也要看起来不可用（原因由行内文字与点击 toast 给出） */
   .btn[aria-disabled="true"]{  opacity: .5; cursor: not-allowed;  }
-.practice-why{  flex: 1 1 100%; margin: 0; text-align: right; font-size: var(--text-xs); color: var(--warn); overflow-wrap: anywhere;  }
+.practice-why{  flex: 1 1 100%; min-width: 0; margin: 0; text-align: right; font-size: var(--text-xs); color: var(--warn); overflow-wrap: anywhere;  }
 .list-open{  background: none; border: 0; padding: 0; cursor: pointer;  }
 .list-title{  overflow-wrap: anywhere;  }
 .menu-wrap{  position: relative; display: inline-flex; flex: none;  }
@@ -842,13 +844,8 @@
   var PAGE = 50;
   var limits = { owned: PAGE, shared: PAGE, archived: PAGE };
   function resetLimits() { limits = { owned: PAGE, shared: PAGE, archived: PAGE }; }
-  /* 错题口径与复习页「未清除错题」一致：带 mistakes 原因且未被斩杀。 */
-  function mistakeCount() {
-    return S.reviewQueue().filter(function (r) {
-      if (S.reviewKilled && S.reviewKilled(r)) return false;
-      return (r.reasons || []).indexOf('mistakes') > -1;
-    }).length;
-  }
+  /* 错题口径由 store 定义一次（含「未斩杀」与「题库仍有访问权」两腿），外壳只读同一份。 */
+  function mistakeCount() { return S.mistakes().length; }
   function scopeViewKey(sc) { return userScope('banks:' + (sc === 'shared' ? 'shared' : 'mine')); }
   function loadScopeView(sc) {
     var v = S.view.load(scopeViewKey(sc));
@@ -902,17 +899,17 @@
     S.banks().forEach(function (b) { if (b.category && out.indexOf(b.category) < 0) out.push(b.category); });
     return out;
   }
-  /* 我的可练题量 = 题库内容量 − 我斩杀的该库未归档题数（CR-04：归档只扣一次） */
-  function killedStems(bankId) {
-    return S.reviewQueue().filter(function (r) { return r.bankId === bankId && r.killed_at; })
-      .map(function (r) { return r.stem; });
-  }
+  /* 我的可练题量 = 题库内容量 − 我斩杀的该库未归档题数（CR-04） */
   function practiceCount(b) {
-    var killed = killedStems(b.id), m = b.count;
-    S.questions(b.id, { archived: false }).forEach(function (q) { if (killed.indexOf(q.stem) >= 0) m -= 1; });
-    return m;
+    if (S.accessibleQuestions) return S.accessibleQuestions(b.id).length;
+    return b.count || 0;
   }
-  function roleName(b) { return b.role === 'EDITOR' ? '编辑者' : '成员'; }
+  function roleName(b) {
+    var r = S.role ? S.role(b.id) : b.role;
+    if (r === 'OWNER') return '所有者';
+    if (r === 'EDITOR') return '编辑者';
+    return '成员';
+  }
   function inScope() { return st.showArchived ? S.banks({ archived: true }) : S.banks({ archived: false }); }
   function filtered() {
     var q = (st.q || '').trim().toLowerCase();
@@ -949,19 +946,20 @@
     return bits.join('');
   }
   function reasonFor(b, action) {
-    if (b.shared) return '他人共享的题库，只有所有者可以' + (action === 'bank.edit' ? '修改资料' : '归档');
-    return S.denyReason(action);
+    if (S.denyReason) {
+      var r = S.denyReason(action, b.id);
+      if (r) return r;
+    }
+    return b.shared ? '共享成员对内容只读，只有所有者或编辑者可操作' : '';
   }
   function menuOf(b) {
-    var canEdit = S.can('bank.edit') && !b.shared;
-    var archRelevant = S.relevant('bank.archive');
-    var canArch = archRelevant && S.can('bank.archive') && !b.shared;
-    var canDel = archRelevant && S.can('bank.archive') && !b.shared && b.count === 0;
-    var delReason = b.shared ? '他人共享的题库不能删除'
+    var canEdit = S.canInBank ? S.canInBank(b.id, 'bank.edit') : (S.can('bank.edit') && !b.shared);
+    var archRelevant = S.relevantInBank ? S.relevantInBank(b.id, 'bank.archive') : S.relevant('bank.archive');
+    var canArch = archRelevant && (S.canInBank ? S.canInBank(b.id, 'bank.archive') : (S.can('bank.archive') && !b.shared));
+    var canDel = canArch && b.count === 0;
+    var delReason = !canArch ? reasonFor(b, 'bank.archive')
       : (b.count > 0 ? '题库还有 ' + b.count + ' 题，不能物理删除；请改用「归档」' : '');
     var expReason = b.count === 0 ? '题库还没有题目，不能导出' : '';
-    /* CR-12 两向规则：编辑资料对所有人相关（成员看不到→禁用+原因）；归档 / 物理删除
-       只与所有者、编辑者相关，成员与只读压根看不到这两项，不渲染而非置灰。 */
     var html = '<span class="menu-wrap">' +
       '<button type="button" class="icon-btn sm" data-menu-trigger aria-haspopup="menu" aria-expanded="false" aria-label="更多操作 ' + esc(b.name) + '">' + icon('more') + '</button>' +
       '<div class="menu" role="menu" hidden>' +
@@ -970,7 +968,7 @@
     if (archRelevant) {
       html += '<div class="menu-sep" role="separator"></div>' +
         '<button type="button" class="menu-item is-danger" role="menuitem" data-act="archive" data-id="' + b.id + '"' + (canArch ? '' : ' disabled title="' + esc(reasonFor(b, 'bank.archive')) + '"') + '>' + icon('archive') + '归档题库</button>' +
-        '<button type="button" class="menu-item is-danger" role="menuitem" data-act="delete" data-id="' + b.id + '"' + (canDel ? '' : ' disabled title="' + esc(delReason || S.denyReason('bank.archive')) + '"') + '>' + icon('trash') + '删除题库（空库）</button>';
+        '<button type="button" class="menu-item is-danger" role="menuitem" data-act="delete" data-id="' + b.id + '"' + (canDel ? '' : ' disabled title="' + esc(delReason) + '"') + '>' + icon('trash') + '删除题库（空库）</button>';
     }
     return html + '</div></span>';
   }
@@ -1005,14 +1003,15 @@
       '</span></div>';
   }
   function archivedRow(b) {
-    var archRelevant = S.relevant('bank.archive');
+    var archRelevant = S.relevantInBank ? S.relevantInBank(b.id, 'bank.archive') : S.relevant('bank.archive');
+    var canArch = S.canInBank ? S.canInBank(b.id, 'bank.archive') : (S.can('bank.archive') && !b.shared);
     return '<div class="list-row static">' +
       '<span class="list-main"><span class="list-title">' + esc(b.name) + ' <span class="tag warn">已归档</span></span>' +
       '<span class="list-meta"><span>' + esc(b.category || '默认分类') + '</span><span>共 ' + b.count + ' 题</span></span></span>' +
       '<span class="list-side">' +
       (archRelevant
         ? '<button type="button" class="btn btn-sm" data-act="restore" data-id="' + b.id + '"' +
-          (S.can('bank.archive') && !b.shared ? '' : ' disabled title="' + esc(reasonFor(b, 'bank.archive')) + '"') + '>' +
+          (canArch ? '' : ' disabled title="' + esc(reasonFor(b, 'bank.archive')) + '"') + '>' +
           icon('restore') + '恢复</button>'
         : '') +
       '</span></div>';

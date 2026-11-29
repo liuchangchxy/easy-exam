@@ -1147,10 +1147,18 @@
         } else if (act === 'admin-on' || act === 'admin-off') {
           var on = act === 'admin-on';
           var adminDlg = document.getElementById('dlg-admin');
-          /* 行为属性是唯一判据（规则 §2）；标题只负责显示，不参与业务判断。 */
+          var adminRows = allRows().filter(function (tr) {
+            var cell = tr.querySelector('td[data-label="实例角色"]');
+            return cell && cell.textContent.indexOf('管理员') > -1 && tr.getAttribute('data-status') !== 'disabled';
+          });
+          var isLastAdmin = !on && adminRows.length <= 1;
+          var lastHint = document.getElementById('dlg-admin-last');
+          var goBtn = document.getElementById('dlg-admin-go');
+          if (lastHint) lastHint.hidden = !isLastAdmin;
+          if (goBtn) goBtn.disabled = isLastAdmin;
           adminDlg.setAttribute('data-role-action', on ? 'on' : 'off');
           document.getElementById('dlg-admin-title').textContent = on ? '设为实例管理员' : '取消实例管理员';
-          document.getElementById('dlg-admin-user').textContent = (on ? '把 ' : '把 ') + user + (on ? ' 设为实例管理员？' : ' 取消实例管理员身份？');
+          document.getElementById('dlg-admin-user').textContent = '把 ' + user + (on ? ' 设为实例管理员？' : ' 取消实例管理员身份？');
           document.getElementById('dlg-admin-effect').textContent = on
             ? '设为管理员后，对方刷新即可进入实例管理面，能管理用户与注册开关。这不会给对方任何题库的编辑权或成员管理权——两层角色互不授予。'
             : '取消后对方立刻失去实例管理能力：看不到用户列表，也不能改注册开关。他已经打开的管理员面在下一次请求时被整页替换为 403。';
@@ -1179,26 +1187,38 @@
     });
 
     document.getElementById('dlg-disable-go').addEventListener('click', function () {
-      if (targetRow) setRowStatus(targetRow, 'disabled', targetRow.getAttribute('data-pending') === '1');
+      if (targetRow) {
+        setRowStatus(targetRow, 'disabled', targetRow.getAttribute('data-pending') === '1');
+        if (S && S.updateUser) S.updateUser(rowUser(targetRow), { status: 'disabled' });
+      }
       window.eeDialog.close(document.getElementById('dlg-disable'));
       flashUpdated();
       window.eeToast('已禁用该用户');
     });
     document.getElementById('dlg-enable-go').addEventListener('click', function () {
-      if (targetRow) setRowStatus(targetRow, 'active', targetRow.getAttribute('data-pending') === '1');
+      if (targetRow) {
+        setRowStatus(targetRow, 'active', targetRow.getAttribute('data-pending') === '1');
+        if (S && S.updateUser) S.updateUser(rowUser(targetRow), { status: 'active' });
+      }
       window.eeDialog.close(document.getElementById('dlg-enable'));
       flashUpdated();
       window.eeToast('已启用该用户');
     });
     document.getElementById('dlg-admin-go').addEventListener('click', function () {
       var on = document.getElementById('dlg-admin').getAttribute('data-role-action') === 'on';
-      if (targetRow) setRowRole(targetRow, on);
+      if (targetRow) {
+        setRowRole(targetRow, on);
+        if (S && S.updateUser) S.updateUser(rowUser(targetRow), { instanceRole: on ? 'admin' : 'user' });
+      }
       window.eeDialog.close(document.getElementById('dlg-admin'));
       flashUpdated();
       window.eeToast(on ? '已设为实例管理员' : '已取消实例管理员');
     });
     document.getElementById('dlg-reset-go').addEventListener('click', function () {
-      if (targetRow) setRowStatus(targetRow, targetRow.getAttribute('data-status'), true);
+      if (targetRow) {
+        setRowStatus(targetRow, targetRow.getAttribute('data-status'), true);
+        if (S && S.updateUser) S.updateUser(rowUser(targetRow), { pending: true });
+      }
       window.eeDialog.close(document.getElementById('dlg-reset'));
       window.eeDialog.open('dlg-reset-done', this);
       flashUpdated();
@@ -1210,8 +1230,10 @@
     var regSave = document.getElementById('reg-save');
     var regSaved = document.getElementById('reg-saved');
     var regPendingTab = null;
-    /* 已保存值 = 共享键里的值（login.html 读同一把键，两屏因此对得上） */
-    function regStored() { return localStorage.getItem('eeInstance.allowRegistration') !== '0'; }
+    function regStored() {
+      if (S && S.allowRegistration) return S.allowRegistration();
+      return localStorage.getItem('eeInstance.allowRegistration') !== '0';
+    }
     function regDirty() { return regSwitch.checked !== regStored(); }
     function syncRegLabel() { regLabel.textContent = regSwitch.checked ? '开放' : '关闭'; }
     function syncRegSave() {
@@ -1224,6 +1246,7 @@
     regSwitch.addEventListener('change', syncRegSave);
     regSave.addEventListener('click', function () {
       localStorage.setItem('eeInstance.allowRegistration', regSwitch.checked ? '1' : '0');
+      if (S && S.setAllowRegistration) S.setAllowRegistration(regSwitch.checked);
       regSave.disabled = true;
       if (regSaved) regSaved.hidden = false;
       window.eeToast(regSwitch.checked ? '注册已开放' : '注册已关闭');
@@ -1285,7 +1308,7 @@
       if (location.hash !== '#settings-switch') return;
       switchTo('settings');
       var row = document.getElementById('settings-switch');
-      if (row) { row.scrollIntoView({ block: 'center' }); }
+      if (row) { var rect = row.getBoundingClientRect(); window.scrollTo({ top: Math.max(0, window.scrollY + rect.top - 120) }); }
     })();
 
     /* ---------- 权限门：实例角色只由 instanceRole 决定，与题库角色无关（CR-11）----------
@@ -1338,10 +1361,7 @@
     var due = document.getElementById('side-due');
     var mis = document.getElementById('side-mistakes');
     if (due) due.textContent = String(S.executableReview().length);
-    if (mis) mis.textContent = String(S.reviewQueue().filter(function (r) {
-      if (S.reviewKilled && S.reviewKilled(r)) return false;
-      return (r.reasons || []).indexOf('mistakes') > -1;
-    }).length);
+    if (mis) mis.textContent = String(S.mistakes().length);
   }
   paint();
   if (S.subscribe) S.subscribe(paint);

@@ -1115,7 +1115,10 @@ window.EEexam = (function () {
   var S = window.eeStore;
 
   /* 题型口径：客观题计入得分与满分；主观题不自动判分 */
+  /* 客观题只有三种：单选 / 多选 / 判断。填空与主观题都是「输入后提交、只保存不判分」
+     —— P1 OP-202 / BR-110 把两者归为文本作答，填空不因为答案是短文本就变成客观题。 */
   var OBJECTIVE = { '单选题': 1, '多选题': 1, '判断题': 1 };
+  var TEXT_ANSWER = { '填空题': 1, '问答题': 1, '简答题': 1, '主观题': 1 };
   var SCORE = { '单选题': 2, '多选题': 3, '判断题': 2, '问答题': 0 };
   var GRACE = 60; /* 宽限时长：显式产品参数，默认 60 秒 */
 
@@ -1161,6 +1164,10 @@ window.EEexam = (function () {
   /* 演示会话的脚本化作答：前 9 题客观题已答，第 12 题文字作答；第 5、12 题待复查 */
   var DEMO_ANSWERS = { 0: 'A', 1: 'C', 2: 'D', 3: 'A', 4: 'A', 5: 'B', 6: 'A', 7: 'B', 8: 'C', 11: '范围基准失控主要因为需求没有基线化……' };
   var DEMO_FLAGS = { 4: true, 11: true };
+  /* 演示会话的卷面必须是确定的一卷：脚本化作答按题号写，如果卷面还是随机抽的，
+     答案会落到别的题上（字母答案落到判断题、文字答案落到单选题），报告就会出现
+     「错选 范 / 漏选 对」这种判分错位。把内置题池的前 12 题按顺序写进纸面快照。 */
+  var DEMO_REFS = QBANK.map(function (q, i) { return { t: 'd', i: i, score: null }; });
 
   /* 三段式：'answer' 作答窗口 / 'grace' 宽限 60 秒 / 'collected' 服务端已收卷 */
   var R = { s: null, paper: [], index: 0, answers: {}, selections: {}, flags: {}, remaining: 120 * 60, elapsed: 0, phase: 'answer', graceLeft: GRACE, report: null, done: false, submittedVia: 'manual', blueprintUsed: false };
@@ -1194,11 +1201,13 @@ window.EEexam = (function () {
   function loadSession() {
     var q = new URLSearchParams(location.search);
     var sid = q.get('sid');
+    if (sid === 'undefined' || sid === 'null' || sid === '') sid = null;
     var all = S.sessions();
-    var s = null;
-    if (sid) { for (var i = 0; i < all.length; i++) if (all[i].id === sid) { s = all[i]; break; } }
-    if (!s) s = S.activeSession('exam');
-    return s;
+    if (sid) {
+      for (var i = 0; i < all.length; i++) if (all[i].id === sid) return { session: all[i], missing: false };
+      return { session: null, missing: true };
+    }
+    return { session: S.activeSession('exam'), missing: false };
   }
   function buildPaper(s) {
     /* 试卷快照优先：开考时把题目 id 顺序写进会话，之后刷新 / 暂存 / 重考都按它重建，
@@ -1302,6 +1311,8 @@ window.EEexam = (function () {
     });
     return out.slice(0, want);
   }
+  /* 卷面基准时间：只在内置题池（synth）没有版本记录时用作兜底，与判分基线 v3 同源。 */
+  var VERSNAP_AT = '2026-11-20 11:41';
   function paperItem(q, synth, scoreOverride) {
     var p = paperFor(q.stem);
     var type = q.type || p.type || '单选题';
@@ -1311,12 +1322,25 @@ window.EEexam = (function () {
       ? (hasOverride ? Number(scoreOverride) : defaultScore)
       : 0;
     var isObj = !!OBJECTIVE[type];
+    /* 真实题目记录自带选项与答案：直接用，不要再拿题干去内置题池做模糊匹配。
+       内置题库里有大量同模板的合成题（「第 N 题：……关于「X」……」），前缀相同，
+       paperFor 会按公共前缀把另一道题的选项 / 答案套到这道题上——报告里就会出现
+       单选「错选 范围基准」这种把一个词拆成单字的判定。 */
+    var srcOpts = q.options && q.options.length ? q.options : null;
+    var srcAnswer = q.answer != null && q.answer !== '' ? q.answer : null;
+    /* 多选题的标准答案是键的数组（['A','B','D']），作答与判分都按「键串」比较：
+       直接 String() 会得到 "A,B,D"，逐字符比较就把逗号当成一个选项，
+       报告里于是出现「漏选 ,」。统一在这里并成 "ABD"。 */
+    var answerKey = srcAnswer == null ? null : (Array.isArray(srcAnswer) ? srcAnswer.join('') : String(srcAnswer));
     return {
       id: q.id, synth: synth, stem: q.stem, type: type, chapter: q.chapter || '未分章',
       version: q.version || 'v3',
-      options: isObj ? p.options : [],
-      answer: isObj ? p.answer : '',
-      explain: p.explain,
+      /* 判分版本的保存时间：题目记录上带着就照抄，只有内置题池没有记录时才用卷面基准。
+         报告逐题明细里的「判分版本 vN · 保存于 …」由此而来，不再对每道题编同一个时间。 */
+      verAt: q.verAt || q.versionAt || VERSNAP_AT,
+      options: isObj ? (srcOpts || p.options) : [],
+      answer: isObj ? (answerKey != null ? answerKey : p.answer) : '',
+      explain: q.explain || p.explain,
       score: score
     };
   }
@@ -1331,12 +1355,16 @@ window.EEexam = (function () {
     }
     return '快速模考 · 随机抽题 · 共 ' + R.paper.length + ' 题' + short;
   }
-  /* 开考快照：会话开始时记录的题目版本。之后题目被改过，才提示「内容已变更」。 */
-  function snapshotVersion() { return (R.s && R.s.verSnap) || 'v3'; }
+  /* 开考快照：会话开始时记录的题目版本。之后题目被改过，才提示「内容已变更」。
+     只有会话真的记了 verSnap 才有「开考那一刻的版本」这一证据；没记就是没有快照，
+     卷面各题按自己的版本判定，不拿默认值冒充一份不存在的快照。 */
+  function snapshotVersion() { return (R.s && R.s.verSnap) || null; }
   function changedQuestions() {
+    var snap = snapshotVersion();
     var out = [];
+    if (!snap) return out;               /* 没有开考快照，就没有「期间被改过」这回事 */
     R.paper.forEach(function (q, i) {
-      if (q.version && q.version !== snapshotVersion()) out.push({ no: i + 1, stem: q.stem });
+      if (q.version && q.version !== snap) out.push({ no: i + 1, stem: q.stem });
     });
     return out;
   }
@@ -1349,26 +1377,28 @@ window.EEexam = (function () {
     S.updateSession(R.s.id, Object.assign({
       answers: R.answers, selections: R.selections || {}, flags: R.flags, index: R.index, done: answeredCount(),
       elapsed: R.elapsed || 0,
-      remaining: R.s.unlimited ? null : Math.max(0, Math.round(R.remaining)), phase: R.phase
+      remaining: R.s.unlimited ? null : Math.max(0, Math.round(R.remaining)),
+      phase: R.phase, graceLeft: Math.max(0, Math.round(R.graceLeft || 0))
     }, extra || {}));
   }
 
   /* ---------- 初始化 ---------- */
   function init() {
-    var q = new URLSearchParams(location.search);
-    var sid = q.get('sid');
-    var s = loadSession();
-    /* 深链失效（sid 存在但会话已终结）→ 空态；直接打开本屏 → 建一场演示会话，
-       让「作答窗口」这一态以真实纸面呈现（与模考中心「未完成的模考」同一份数据） */
-    if (!s && !sid) {
-      s = S.startSession({
+    var got = loadSession();
+    if (got.missing) { showNone(); return; }
+    var s = got.session;
+    if (!s) {
+      var examConf = S.sessionConflicts ? S.sessionConflicts({ kind: 'exam', mode: '模考' }) : [];
+      if (examConf.length) s = examConf[examConf.length - 1];
+      else s = S.startSession({
         kind: 'exam', bankId: 'b_rk', mode: '模考',
         title: '系统集成项目管理工程师 · 综合卷',
-        total: 12, minutes: 120, record: true, phase: 'answer',
+        total: 12, minutes: 120, record: true, phase: 'answer', graceLeft: GRACE,
         blueprint: null, blueprintMode: 'quick', params: { count: 12, minutes: 120, mode: '模考' },
+        paperRefs: DEMO_REFS.slice(0, 12),
         index: 11, done: 10, answers: DEMO_ANSWERS, flags: DEMO_FLAGS, remaining: 58 * 60 + 12,
         origin: { page: 'exams.html', href: 'exams.html', label: '模考中心' },
-        replace: true
+        replace: false
       });
     }
     if (!s || !s.id) { showNone(); return; }
@@ -1376,8 +1406,7 @@ window.EEexam = (function () {
     R.s = s;
     R.paper = buildPaper(s);
     if (!R.paper.length) { showNone(); return; }
-    /* 会话题量以真正组出的卷子为准：方案声明 30 题而题库实际只够 12 题时，
-       报告与确认页保持一致。 */
+    /* 会话题量以真正组出的卷子为准 */
     if (s.total !== R.paper.length || (s.params && s.params.count !== R.paper.length)) {
       S.updateSession(s.id, { total: R.paper.length, params: Object.assign({}, s.params || {}, { count: R.paper.length }) });
     }
@@ -1392,11 +1421,16 @@ window.EEexam = (function () {
       if (k in R.answers) return;
       R.answers[k] = s.selections[k];
     });
-    R.phase = 'answer';
+    R.phase = s.phase || 'answer';
+    R.graceLeft = s.graceLeft != null ? Math.max(0, parseInt(s.graceLeft, 10) || 0) : GRACE;
     R.elapsed = s.elapsed != null ? Math.max(0, parseInt(s.elapsed, 10) || 0) : 0;
     var limit = Math.max(60, (s.minutes || 120) * 60);
     R.remaining = s.unlimited ? 0 : (s.remaining != null ? Math.min(limit, parseInt(s.remaining, 10)) : limit);
     if (isNaN(R.remaining) || R.remaining < 0) R.remaining = s.unlimited ? 0 : limit;
+    if (R.phase === 'collected') {
+      confirmSubmit('auto_deadline');
+      return;
+    }
     document.getElementById('ex-none').hidden = true;
     document.getElementById('ex-live').hidden = false;
     document.getElementById('ex-crumb-name').textContent = s.title || ('模考 · ' + bankName(s.bankId));
@@ -1425,7 +1459,7 @@ window.EEexam = (function () {
     var locked = R.phase !== 'answer';
     document.getElementById('ex-meta').innerHTML =
       '<span>第 ' + (R.index + 1) + ' 题 · 共 ' + total + ' 题</span><span>' + esc(q.type) + '</span>' +
-      (OBJECTIVE[q.type] ? '<span>' + esc(q.chapter) + '</span>' : '<span class="tag plain">主观题 · 不判分</span>') +
+      (OBJECTIVE[q.type] ? '<span>' + esc(q.chapter) + '</span>' : '<span class="tag plain">' + (q.type === '填空题' ? '填空题' : '主观题') + ' · 不判分</span>') +
       (flagged ? '<span class="tag warn"><svg class="od-icon" aria-hidden="true"><use href="#i-bookmark"/></svg>待复查</span>' : '');
     document.getElementById('ex-stem').textContent = q.stem;
     /* 组卷方式：蓝图组卷 vs 默认组卷必须在作答态可见，
@@ -1450,7 +1484,7 @@ window.EEexam = (function () {
         optHost.innerHTML =
           '<label class="field"><span class="label">你的作答</span>' +
           '<textarea class="textarea" id="ex-essay" placeholder="输入文字作答；交卷后显示参考解析，不自动判分"' + (locked ? ' disabled' : ' oninput="EEexam.typeAnswer(this.value)"') + '>' + esc(R.answers[R.index] || '') + '</textarea>' +
-          '<span class="hint">主观题保存作答与参考解析：作答状态「已作答」，判分状态「未判分」。</span></label>';
+          '<span class="hint">' + (q.type === '填空题' ? '填空题' : '主观题') + '保存作答与参考解析：作答状态「已作答」，判分状态「未判分」。</span></label>';
       } else {
         var ta = document.getElementById('ex-essay');
         if (ta && ta.value !== (R.answers[R.index] || '')) ta.value = R.answers[R.index] || '';
@@ -1679,7 +1713,7 @@ window.EEexam = (function () {
   function openSubmit(btn) {
     var total = R.paper.length, done = answeredCount(), blank = unansweredObjective();
     document.getElementById('ex-submit-stats').innerHTML =
-      '<div class="stat"><div class="stat-num">' + done + '</div><div class="stat-cap">已答（含未判分主观题）</div></div>' +
+      '<div class="stat"><div class="stat-num">' + done + '</div><div class="stat-cap">已答（含未判分题）</div></div>' +
       '<div class="stat"><div class="stat-num">' + blank + '</div><div class="stat-cap">未答客观题</div></div>' +
       '<div class="stat"><div class="stat-num">' + Object.keys(R.flags).length + '</div><div class="stat-cap">待复查</div></div>';
     var warn = document.getElementById('ex-submit-warn');
@@ -1726,11 +1760,16 @@ window.EEexam = (function () {
     return { isObj: true, answered: true, correctness: partial ? 'PARTIAL' : 'INCORRECT', ratio: partial ? 0.5 : 0, partial: partial };
   }
   /* 判分版本快照：会话开考时记下的那一版。之后题目被改过的题，报告里标出当前版本，
-     但判定仍按交卷当时保存的题目与答案。 */
+     但判定仍按交卷当时保存的题目与答案。
+     会话没记 verSnap（快速模考不写）时没有「开考快照」这一证据：判分版本就是卷面这一版，
+     不宣称它被改过——凭空给每道题标「v3 → v1」是把没发生的事写进报告。 */
   function itemVersion(q) {
-    var ver = snapshotVersion();
-    var cur = (q.version && q.version !== ver) ? q.version : null;
-    return { ver: ver, verAt: '2026-11-20 11:41', cur: cur, curAt: cur ? '2026-11-26 09:12' : null, curNote: cur ? '题干与参考答案做了修订。' : null };
+    var snap = (R.s && R.s.verSnap) || null;
+    var ver = snap || q.version || 'v3';
+    var cur = (snap && q.version && q.version !== snap) ? q.version : null;
+    return { ver: ver, verAt: q.verAt || VERSNAP_AT, verSnap: !!snap,
+      cur: cur, curAt: cur ? (q.curAt || '2026-11-26 09:12') : null,
+      curNote: cur ? (q.curNote || '题干与参考答案做了修订。') : null };
   }
   /* items 字段与 assets/report.js 头部约定一致，三处报告的逐题明细因此完全同构。 */
   function reportItems() {
@@ -1754,9 +1793,9 @@ window.EEexam = (function () {
         chapter: q.chapter || '未分章', score: q.score,
         stem: q.stem,
         mine: g.answered ? String(a) : '未作答',
-        answer: isObj ? String(q.answer) : '主观题不自动判分',
+        answer: isObj ? String(q.answer) : ((q.type === '填空题' ? '填空题' : '主观题') + '不自动判分'),
         explain: q.explain,
-        ver: snap.ver, verAt: snap.verAt, cur: snap.cur, curAt: snap.curAt, curNote: snap.curNote
+        ver: snap.ver, verAt: snap.verAt, verSnap: snap.verSnap, cur: snap.cur, curAt: snap.curAt, curNote: snap.curNote
       };
     });
   }
@@ -1818,6 +1857,20 @@ window.EEexam = (function () {
     R.submittedVia = via || 'manual';
     stopTicker();
     var report = computeReport(R.submittedVia);
+    if (report.record !== false && S.recordOutcome) {
+      if (S.touchBankStudied && R.s.bankId && R.s.bankId !== 'multi') S.touchBankStudied(R.s.bankId);
+      R.paper.forEach(function (q, i) {
+        var bid = q.bankId || R.s.bankId || 'b_rk';
+        var qid = q.synth ? null : q.id;
+        var a = R.answers[i];
+        if (OBJECTIVE[q.type] && a != null && a !== '') {
+          var sel = String(a).split('').sort().join('');
+          var ans = String(q.answer).split('').sort().join('');
+          S.recordOutcome(bid, q.stem, sel === ans ? 'correct' : 'mistake', qid);
+        }
+        if (R.flags[i]) S.recordOutcome(bid, q.stem, 'weak', qid);
+      });
+    }
     S.finishSession(R.s.id, report);
     R.report = report;
     var d = document.getElementById('ex-dlg-submit');
@@ -2001,6 +2054,7 @@ window.EEexam = (function () {
         }
       } else if (R.phase === 'grace') {
         R.graceLeft -= 1;
+        if (R.graceLeft % 5 === 0) persist();
         paintPhase();
         if (R.graceLeft <= 0) {
           /* 宽限结束由服务端收卷并生成报告，不要求用户保持页面打开 */

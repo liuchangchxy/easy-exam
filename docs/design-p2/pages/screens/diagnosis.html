@@ -5,95 +5,140 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>学习档案 · 易考宝</title>
 <link rel="stylesheet" href="../../assets/ee.css">
-<style>/* 本屏特有：纸内分区 + 编辑式工具条 + 计划行 + 图表 + 状态格（令牌与控件一律复用 ee.css） */
+<style>/* 本屏特有：学习决策中心分区 + 编辑式工具条 + 计划行 + 图表 + 可点击薄弱条 */
   .ee-toolbar{
     display: flex; align-items: center; gap: var(--sp-3); flex-wrap: wrap;
     padding: var(--sp-3) 0; margin: 0 0 var(--sp-4);
     border-top: 1px solid var(--ink); border-bottom: 1px solid var(--line);
-   }
-.ee-toolbar .select{  flex: none; width: 132px;  }
-.ee-toolbar .search-box{  flex: 1 1 auto; max-width: 320px; min-width: 150px;  }
-/* 学习记录：工具条下方的计数与「加载更多」落在同一行 */
-  .lr-foot{  margin-top: var(--sp-4);  }
-.ee-sub{  margin-top: var(--sp-7);  }
-.ee-list{  display: flex; flex-direction: column;  }
-.ee-list > .list-row:first-child{  border-top: 1px solid var(--ink);  }
-.ee-list > .list-row{  padding-left: 0; padding-right: 0;  }
-.ee-qno{  flex: none; width: 52px; font-size: var(--text-xs); letter-spacing: .04em; color: var(--ink-3); padding-top: 3px;  }
-.ee-stem{  font-family: var(--font-serif); font-size: var(--text-md); line-height: 1.6;  }
-.ee-row-top{  align-items: flex-start;  }
-.ee-state-grid{  display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--sp-4); align-items: start;  }
-.ee-state-panel .panel-body{  padding: var(--sp-4);  }
-.ee-state-note{  margin-top: var(--sp-4);  }
-.ee-mt-4{  margin-top: var(--sp-4);  }
-.ee-mt-5{  margin-top: var(--sp-5);  }
-.ee-sk-cap{  width: 40%;  }
-.ee-section{  margin-top: var(--sp-8);  }
-.ee-rule{  font-size: var(--text-xs); color: var(--ink-3); line-height: var(--text-xs-lh); margin: var(--sp-4) 0 0; max-width: 80ch;  }
-.ee-rule b{  color: var(--ink-2); font-weight: 500;  }
-.ee-note{  font-size: var(--text-xs); color: var(--ink-3); line-height: var(--text-xs-lh); margin: var(--sp-3) 0 0;  }
-/* 推荐行：依据一句话 + 可核查细节 */
-  .reco-reason{  display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--text-xs); color: var(--brand-ink);  }
-.reco-facts{  display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-4); font-size: var(--text-xs); color: var(--ink-3); margin-top: var(--sp-2);  }
-.reco-facts b{  color: var(--ink-2); font-weight: 500; font-family: var(--font-mono);  }
-.delta-up{  color: var(--ok);  }
-.delta-down{  color: var(--bad);  }
-.explain-body{  margin: var(--sp-2) 0 0; font-size: var(--text-sm); color: var(--ink-2); line-height: var(--text-base-lh);  }
-#detail-body .opt{  cursor: default; pointer-events: none;  }
-/* ---- 图表：每个图只回答一个问题，标题即问题 ----
-   柱高与条宽是必要的动态值（与 .progress-fill 宽度同性质），用自定义属性传入。 */
-  .chart{  display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0;  }
-.chart-q{  font-family: var(--font-serif); font-size: var(--text-md); font-weight: 500; margin: 0; color: var(--ink);  }
-.chart-note{  font-size: var(--text-xs); color: var(--ink-3); margin: 0;  }
-.chart-plot{  display: flex; align-items: flex-end; gap: var(--sp-2); height: 156px; border-bottom: 1px solid var(--line-strong);  }
-.chart-col{  flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: var(--sp-1);  }
-.chart-bar{  position: relative; width: 100%; max-width: 22px; height: var(--v, 0);
-             background: var(--brand-soft); border: 1px solid var(--brand-line);
-             border-radius: var(--r-sm) var(--r-sm) 0 0;  }
-.chart-bar-over{  position: absolute; left: -1px; right: -1px; bottom: -1px; background: var(--brand);
-                  border-radius: var(--r-sm) var(--r-sm) 0 0;  }
-.chart-val{  position: absolute; left: 0; right: 0; top: -17px; text-align: center;
-             font-size: var(--text-xs); font-family: var(--font-mono); color: var(--ink-2);  }
-.chart-x{  font-size: var(--text-xs); color: var(--ink-4); font-family: var(--font-mono); line-height: 16px;  }
-.chart-col.is-today .chart-x{  color: var(--brand-ink);  }
-.chart-col.is-empty .chart-bar{  height: 2px;  }
-.chart-legend{  display: flex; gap: var(--sp-4); flex-wrap: wrap; font-size: var(--text-xs); color: var(--ink-3);  }
-.chart-key{  display: inline-flex; align-items: center; gap: var(--sp-2);  }
-.chart-swatch{  width: 10px; height: 10px; border-radius: 2px; background: var(--brand); flex: none;  }
-.chart-swatch.soft{  background: var(--brand-soft); border: 1px solid var(--brand-line);  }
-/* 横向条：同一组件服务「记忆稳定度分布」与「薄弱点按知识点」 */
-  .hbars{  display: flex; flex-direction: column; gap: var(--sp-3);  }
-.hbar-row{  display: grid; grid-template-columns: minmax(4.5em, auto) minmax(0, 1fr) auto; align-items: center; gap: var(--sp-3);  }
-.hbar-label{  font-size: var(--text-sm); color: var(--ink);  }
-.hbar-track{  height: 10px; background: var(--surface-2); border-radius: 2px; overflow: hidden;  }
-.hbar-fill{  display: block; height: 100%; background: var(--brand); border-radius: 2px;  }
-.hbar-fill.is-warn{  background: var(--warn);  }
-.hbar-fill.is-bad{  background: var(--bad);  }
-.hbar-n{  font-size: var(--text-xs); color: var(--ink-3); font-family: var(--font-mono); min-width: 4em; text-align: right;  }
-/* 计划行：日期 + 星期 + 任务，数量与分钟都在一眼可见的位置 */
-  .plan-day{  display: flex; align-items: baseline; gap: var(--sp-2);  }
-.plan-date{  font-family: var(--font-mono); font-size: var(--text-sm); color: var(--ink);  }
-.plan-wd{  font-size: var(--text-xs); color: var(--ink-3);  }
-.plan-wk{  font-size: var(--text-xs); color: var(--ink-4);  }
-/* 覆盖率：一个分数 + 一条轨道，与趋势图同高对齐 */
-  .cov-card{  border-top: 1px solid var(--line-strong); padding-top: var(--sp-4); gap: var(--sp-3);  }
-.cov-figure{  display: flex; align-items: baseline; gap: var(--sp-2); font-family: var(--font-mono); font-variant-numeric: tabular-nums;  }
-.cov-figure b{  font-size: var(--text-3xl); font-weight: 500; line-height: 1.1; color: var(--ink);  }
-.cov-figure #cov-avail{  font-size: var(--text-lg); color: var(--ink-2);  }
-.cov-sep{  font-size: var(--text-lg); color: var(--ink-4);  }
-.cov-unit{  font-family: var(--font-sans); font-size: var(--text-sm); color: var(--ink-3);  }
-.cov-split{  display: flex; gap: var(--sp-4); font-size: var(--text-xs); color: var(--ink-3);  }
-.cov-split b{  font-family: var(--font-mono); color: var(--ink-2); font-weight: 500;  }
-/* 学习记录：关键字筛选与加载态 */
-  .lr-search{  flex: 1 1 180px; max-width: 260px; min-width: 140px;  }
-.lr-loading{  display: flex; align-items: center; justify-content: center; gap: var(--sp-2); padding: var(--sp-6); font-size: var(--text-sm); color: var(--ink-3);  }
-.bar-label .rpt-bar-sub{  font-size: var(--text-xs); color: var(--ink-3); margin-left: 4px; font-family: var(--font-mono);  }
-/* 学习记录：桌面表格，手机换专用列表 */
-  #lr-mobile{  display: none;  }
-@media (max-width: 1024px){
-    .ee-grid-2, .ee-grid-3 { grid-template-columns: minmax(0, 1fr); }
   }
-@media (max-width: 640px){
+  .ee-toolbar .select{ flex: none; width: 132px; }
+  .ee-toolbar .search-box{ flex: 1 1 auto; max-width: 320px; min-width: 150px; }
+  .lr-foot{ margin-top: var(--sp-4); }
+  .ee-sub{ margin-top: var(--sp-7); }
+  .ee-list{ display: flex; flex-direction: column; }
+  .ee-list > .list-row:first-child{ border-top: 1px solid var(--ink); }
+  .ee-list > .list-row{ padding-left: 0; padding-right: 0; }
+  .ee-qno{ flex: none; width: 52px; font-size: var(--text-xs); letter-spacing: .04em; color: var(--ink-3); padding-top: 3px; }
+  .ee-stem{ font-family: var(--font-serif); font-size: var(--text-md); line-height: 1.55; }
+  .ee-row-top{ align-items: flex-start; }
+  .ee-state-grid{ display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--sp-4); align-items: start; }
+  .ee-state-panel .panel-body{ padding: var(--sp-4); }
+  .ee-state-note{ margin-top: var(--sp-4); }
+  .ee-mt-4{ margin-top: var(--sp-4); }
+  .ee-mt-5{ margin-top: var(--sp-5); }
+  .ee-sk-cap{ width: 40%; }
+  .ee-section{ margin-top: var(--sp-8); }
+  .ee-rule{ font-size: var(--text-xs); color: var(--ink-3); line-height: var(--text-xs-lh); margin: var(--sp-4) 0 0; max-width: 80ch; }
+  .ee-rule b{ color: var(--ink-2); font-weight: 500; }
+  .ee-note{ font-size: var(--text-xs); color: var(--ink-3); line-height: var(--text-xs-lh); margin: var(--sp-3) 0 0; }
+
+  /* 决策首屏双栏：左侧趋势与覆盖率，右侧「接下来值得做什么」行动清单 */
+  .diag-hero-grid{
+    display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: var(--sp-6); align-items: start;
+  }
+  .diag-panel{
+    border-top: 2px solid var(--ink); padding-top: var(--sp-4); min-width: 0;
+  }
+  .diag-panel-head{
+    display: flex; align-items: baseline; gap: var(--sp-3); flex-wrap: wrap; margin-bottom: var(--sp-3);
+  }
+  .diag-panel-title{
+    font-family: var(--font-serif); font-size: var(--text-lg); font-weight: 600; margin: 0; color: var(--ink);
+  }
+  .reco-compact-bar{
+    display: flex; flex-wrap: wrap; gap: var(--sp-2); align-items: center; margin-bottom: var(--sp-3);
+  }
+  .reco-compact-bar .select{ width: auto; min-width: 108px; flex: none; }
+  .reco-switches{
+    display: flex; flex-wrap: wrap; gap: var(--sp-3); align-items: center; padding: var(--sp-2) 0 var(--sp-3);
+    border-bottom: 1px solid var(--line);
+  }
+  .reco-reason{ display: inline-flex; align-items: center; gap: var(--sp-2); font-size: var(--text-xs); color: var(--brand-ink); }
+  .reco-facts{ display: flex; flex-wrap: wrap; gap: var(--sp-2) var(--sp-3); font-size: var(--text-xs); color: var(--ink-3); margin-top: var(--sp-1); }
+  .reco-facts b{ color: var(--ink-2); font-weight: 500; font-family: var(--font-mono); }
+  .reco-more-wrap{ margin-top: var(--sp-3); display: flex; align-items: center; gap: var(--sp-3); }
+  .explain-body{ margin: var(--sp-2) 0 0; font-size: var(--text-sm); color: var(--ink-2); line-height: var(--text-base-lh); }
+  #detail-body .opt{ cursor: default; pointer-events: none; }
+
+  /* 覆盖率摘要条 */
+  .cov-card{ border-top: 1px solid var(--line-strong); padding-top: var(--sp-4); margin-top: var(--sp-4); gap: var(--sp-2); }
+  .cov-figure{ display: flex; align-items: baseline; gap: var(--sp-2); font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .cov-figure b{ font-size: var(--text-2xl); font-weight: 600; line-height: 1.1; color: var(--ink); }
+  .cov-figure #cov-avail{ font-size: var(--text-md); color: var(--ink-2); }
+  .cov-sep{ font-size: var(--text-md); color: var(--ink-4); }
+  .cov-unit{ font-family: var(--font-sans); font-size: var(--text-sm); color: var(--ink-3); }
+  .cov-split{ display: flex; gap: var(--sp-4); font-size: var(--text-xs); color: var(--ink-3); }
+  .cov-split b{ font-family: var(--font-mono); color: var(--ink-2); font-weight: 500; }
+
+  /* 图表 */
+  .chart{ display: flex; flex-direction: column; gap: var(--sp-3); min-width: 0; }
+  .chart-q{ font-family: var(--font-serif); font-size: var(--text-md); font-weight: 500; margin: 0; color: var(--ink); }
+  .chart-note{ font-size: var(--text-xs); color: var(--ink-3); margin: 0; }
+  .chart-plot{ display: flex; align-items: flex-end; gap: var(--sp-2); height: 152px; border-bottom: 1px solid var(--line-strong); }
+  .chart-col{ flex: 1 1 0; min-width: 0; height: 100%; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; gap: var(--sp-1); }
+  .chart-bar{
+    position: relative; width: 100%; max-width: 22px; height: var(--v, 0);
+    background: var(--brand-soft); border: 1px solid var(--brand-line);
+    border-radius: var(--r-sm) var(--r-sm) 0 0;
+  }
+  .chart-bar-over{
+    position: absolute; left: -1px; right: -1px; bottom: -1px; background: var(--brand);
+    border-radius: var(--r-sm) var(--r-sm) 0 0;
+  }
+  .chart-val{
+    position: absolute; left: 0; right: 0; top: -17px; text-align: center;
+    font-size: var(--text-xs); font-family: var(--font-mono); color: var(--ink-2);
+  }
+  .chart-x{ font-size: var(--text-xs); color: var(--ink-4); font-family: var(--font-mono); line-height: 16px; }
+  .chart-col.is-today .chart-x{ color: var(--brand-ink); }
+  .chart-col.is-empty .chart-bar{ height: 2px; }
+  .chart-legend{ display: flex; gap: var(--sp-4); flex-wrap: wrap; font-size: var(--text-xs); color: var(--ink-3); }
+  .chart-key{ display: inline-flex; align-items: center; gap: var(--sp-2); }
+  .chart-swatch{ width: 10px; height: 10px; border-radius: 2px; background: var(--brand); flex: none; }
+  .chart-swatch.soft{ background: var(--brand-soft); border: 1px solid var(--brand-line); }
+
+  /* 横向条：记忆稳定度 */
+  .hbars{ display: flex; flex-direction: column; gap: var(--sp-3); }
+  .hbar-row{ display: grid; grid-template-columns: minmax(4.8em, auto) minmax(0, 1fr) auto; align-items: center; gap: var(--sp-3); }
+  .hbar-label{ font-size: var(--text-sm); color: var(--ink); }
+  .hbar-track{ height: 10px; background: var(--surface-2); border-radius: 2px; overflow: hidden; }
+  .hbar-fill{ display: block; height: 100%; background: var(--brand); border-radius: 2px; }
+  .hbar-fill.is-warn{ background: var(--warn); }
+  .hbar-fill.is-bad{ background: var(--bad); }
+  .hbar-n{ font-size: var(--text-xs); color: var(--ink-3); font-family: var(--font-mono); min-width: 4em; text-align: right; }
+
+  /* 薄弱知识点可点击条 */
+  .wp-item{
+    display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(72px, 1fr) auto auto; align-items: center; gap: var(--sp-3);
+    width: 100%; padding: 7px 6px; margin: 0 -6px; border: 0; border-radius: var(--r-sm);
+    background: transparent; text-align: left; color: inherit; cursor: pointer;
+    transition: background-color .14s ease;
+  }
+  .wp-item:hover{ background: var(--surface-2); }
+  .wp-item:focus-visible{ outline: 2px solid var(--brand); outline-offset: 1px; }
+  .wp-name{ font-size: var(--text-sm); color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .wp-sub{ font-size: var(--text-xs); color: var(--ink-3); margin-left: 6px; font-family: var(--font-mono); }
+  .wp-action{ font-size: var(--text-xs); color: var(--brand-ink); white-space: nowrap; }
+
+  /* 计划行 */
+  .plan-day{ display: flex; align-items: baseline; gap: var(--sp-2); }
+  .plan-date{ font-family: var(--font-mono); font-size: var(--text-sm); color: var(--ink); }
+  .plan-wd{ font-size: var(--text-xs); color: var(--ink-3); }
+  .plan-wk{ font-size: var(--text-xs); color: var(--ink-4); }
+
+  /* 学习记录 */
+  .lr-search{ flex: 1 1 180px; max-width: 260px; min-width: 140px; }
+  .lr-loading{ display: flex; align-items: center; justify-content: center; gap: var(--sp-2); padding: var(--sp-6); font-size: var(--text-sm); color: var(--ink-3); }
+  .bar-label .rpt-bar-sub{ font-size: var(--text-xs); color: var(--ink-3); margin-left: 4px; font-family: var(--font-mono); }
+  #lr-mobile{ display: none; }
+
+  /* 详细分析折叠区 */
+  .diag-details-grid{ display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--sp-6); padding-top: var(--sp-3); }
+
+  @media (max-width: 1024px){
+    .diag-hero-grid, .ee-grid-2, .ee-grid-3, .diag-details-grid { grid-template-columns: minmax(0, 1fr); }
+  }
+  @media (max-width: 640px){
     .ee-toolbar .select { width: 100%; }
     .ee-toolbar .search-box { max-width: none; }
     .list-row { flex-wrap: wrap; row-gap: var(--sp-2); }
@@ -103,7 +148,10 @@
     #lr-mobile { display: flex; flex-direction: column; }
     .chart-plot { height: 132px; gap: var(--sp-1); }
     .chart-bar { max-width: 18px; }
-  }</style>
+    .wp-item { grid-template-columns: minmax(0, 1fr) auto auto; }
+    .wp-item .bar-track { display: none; }
+  }
+</style>
 </head>
 <body data-nav-domain="review">
 <a class="skip-link" href="#main-content">跳到主内容</a>
@@ -160,7 +208,7 @@
         <div>
           <p class="page-eyebrow">学习 / 复习</p>
           <h1 class="page-title">学习档案</h1>
-          <p class="page-sub">趋势、掌握度、薄弱点、学习计划与提分推荐</p>
+          <p class="page-sub">以学习表现、薄弱项和行动建议为核心的学习决策中心</p>
         </div>
         <div class="page-actions">
           <div class="segmented" role="radiogroup" aria-label="统计窗口" id="window-seg">
@@ -172,29 +220,30 @@
         </div>
       </div>
 
-      <!-- ============ 一、概览 ============ -->
+      <!-- ============ 一、学习表现 ============ -->
       <section class="section" aria-labelledby="ov-title">
         <div class="section-head">
-          <h2 class="section-title" id="ov-title">概览</h2>
+          <h2 class="section-title" id="ov-title">学习表现</h2>
           <span class="section-note" id="ov-window-note">统计窗口：近 14 天</span>
         </div>
         <div class="stat-row" id="ov-stats"></div>
         <p class="ee-rule">
-          正确率只统计真正作答过的客观题；未答不计入分母，也不计入累计作答。没有数据时显示「暂无数据」，不用 0% 或 100% 填充。
+          正确率只统计窗口内真正作答过的客观题；未答不计入分母，也不计入累计作答。没有数据时显示「暂无数据」，不用 0% 或 100% 填充。
         </p>
       </section>
 
-      <!-- ============ 二、学习进步：正确率趋势 + 覆盖率 ============ -->
+      <!-- ============ 二、第一屏并列决策：正确率趋势 + 接下来值得做什么 ============ -->
       <section class="section ee-sub" aria-labelledby="tr-title">
-        <div class="section-head">
-          <h2 class="section-title" id="tr-title">学习进步</h2>
-          <span class="section-note">按交卷时间归日 · 只统计已答客观题</span>
-        </div>
-        <div class="lay-main-side wide-rail">
-          <div class="lay-stack-sm">
+        <div class="diag-hero-grid">
+          <!-- 左：正确率趋势 + 题库覆盖率 -->
+          <div class="diag-panel">
+            <div class="diag-panel-head">
+              <h2 class="diag-panel-title" id="tr-title">正确率趋势与覆盖</h2>
+              <span class="section-note">按交卷时间归日</span>
+            </div>
             <div class="chart" id="trend-chart">
               <div>
-                <h3 class="chart-q">每次交卷的正确率，最近在升还是在降？</h3>
+                <h3 class="chart-q">最近交卷的已答客观题正确率变化</h3>
                 <p class="chart-note" id="trend-note"></p>
               </div>
               <div class="chart-plot" id="trend-plot" role="img" aria-label="按日期统计的已答客观题正确率"></div>
@@ -207,31 +256,117 @@
               <div class="empty-title">这个窗口里还没有交卷报告</div>
               <div class="empty-desc">交卷后，每一次的正确率会按日期画在这里；换个统计窗口也许能看到更早的记录。</div>
             </div>
-          </div>
-          <div class="lay-stack-sm cov-card">
-            <div class="rule-label">覆盖率</div>
-            <div class="cov-figure">
-              <b id="cov-learned">0</b><span class="cov-sep" aria-hidden="true">/</span><span id="cov-avail">0</span>
-              <span class="cov-unit">题</span>
+
+            <div class="lay-stack-sm cov-card">
+              <div class="rule-label">当前可练题库覆盖率</div>
+              <div class="cov-figure">
+                <b id="cov-learned">0</b><span class="cov-sep" aria-hidden="true">/</span><span id="cov-avail">0</span>
+                <span class="cov-unit">题</span>
+              </div>
+              <div class="bar-track" aria-hidden="true"><span class="bar-fill" id="cov-fill" style="width:0%"></span></div>
+              <p class="ee-note" id="cov-note">已学 / 可练</p>
+              <div class="cov-split">
+                <span>已做过 <b id="cov-learned-2">0</b></span>
+                <span>当前可练 <b id="cov-avail-2">0</b></span>
+              </div>
             </div>
-            <div class="bar-track" aria-hidden="true"><span class="bar-fill" id="cov-fill" style="width:0%"></span></div>
-            <p class="ee-note" id="cov-note">已学 / 可练</p>
-            <div class="cov-split">
-              <span>已学 <b id="cov-learned-2">0</b></span>
-              <span>可练 <b id="cov-avail-2">0</b></span>
+          </div>
+
+          <!-- 右：接下来值得做什么（行动建议） -->
+          <div class="diag-panel" id="rc-panel" aria-labelledby="rc-title">
+            <div class="diag-panel-head">
+              <h2 class="diag-panel-title" id="rc-title">接下来值得做什么</h2>
+              <span class="section-note" id="rc-note">纯确定性规则 · 即时重算</span>
+              <span class="od-spacer"></span>
+              <button class="btn btn-sm btn-primary" type="button" id="rc-start" onclick="EEdiag.startReco(this)">开始推荐组合</button>
+            </div>
+
+            <div class="reco-compact-bar" role="group" aria-label="推荐筛选">
+              <select class="select select-sm" aria-label="题库" id="rc-bank"></select>
+              <select class="select select-sm" aria-label="题型" id="rc-type"></select>
+              <select class="select select-sm" aria-label="标签" id="rc-tag"></select>
+              <select class="select select-sm" aria-label="难度" id="rc-diff"></select>
+              <select class="select select-sm" aria-label="题量" id="rc-limit">
+                <option value="5">5 题</option>
+                <option value="10" selected>10 题</option>
+                <option value="20">20 题</option>
+              </select>
+            </div>
+
+            <div class="reco-switches" role="group" aria-label="推荐来源与新题比例">
+              <label class="check"><input type="checkbox" id="rc-on-new" checked><span>新题覆盖</span></label>
+              <label class="check"><input type="checkbox" id="rc-on-weak" checked><span>薄弱</span></label>
+              <label class="check"><input type="checkbox" id="rc-on-due" checked><span>复习到期</span></label>
+              <span class="od-spacer"></span>
+              <div class="segmented" role="radiogroup" aria-label="新题比例">
+                <button type="button" class="segment" role="radio" aria-checked="false" data-ratio="0">0%</button>
+                <button type="button" class="segment" role="radio" aria-checked="false" data-ratio="25">25%</button>
+                <button type="button" class="segment" role="radio" aria-checked="true" data-ratio="50">50%</button>
+                <button type="button" class="segment" role="radio" aria-checked="false" data-ratio="75">75%</button>
+                <button type="button" class="segment" role="radio" aria-checked="false" data-ratio="100">100%</button>
+              </div>
+            </div>
+
+            <p class="hint ee-mt-4" id="rc-filter-badge" hidden></p>
+            <p class="hint ee-mt-4" id="rc-excluded" hidden></p>
+            <div class="ee-list ee-mt-4" id="rc-host"></div>
+            <div class="reco-more-wrap" id="rc-more-wrap" hidden>
+              <button class="btn btn-sm btn-quiet" type="button" id="rc-more-btn">展开全部推荐</button>
+              <span class="hint" id="rc-more-note"></span>
             </div>
           </div>
         </div>
       </section>
 
-      <!-- ============ 三、未来复习负担 ============ -->
-      <section class="section ee-sub" aria-labelledby="load-title">
+      <!-- ============ 三、薄弱知识（点击直达对应练习推荐） ============ -->
+      <section class="section ee-sub" aria-labelledby="wp-title">
         <div class="section-head">
-          <h2 class="section-title" id="load-title">未来复习负担</h2>
-          <span class="section-note" id="load-note">未来 7 天到期量</span>
+          <h2 class="section-title" id="wp-title">薄弱知识</h2>
+          <span class="section-note" id="wp-window-note">按窗口内交卷报告得分率升序 · 点击条目直接练这一项</span>
         </div>
         <div class="lay-two">
           <div class="lay-stack-sm">
+            <div class="section-head"><h3 class="sub-title">按章节</h3><span class="section-note" id="wp-chap-note">0 个</span></div>
+            <div class="bar-group" id="wp-chap-host"></div>
+            <div class="empty" id="wp-chap-empty" hidden>
+              <div class="empty-mark"><svg class="od-icon" aria-hidden="true"><use href="#i-chart"/></svg></div>
+              <div class="empty-title">当前窗口内还没有带章节的报告</div>
+              <div class="empty-desc">切换统计窗口或完成一场带章节标注的练习后，这里按得分率由低到高排序。</div>
+            </div>
+          </div>
+          <div class="lay-stack-sm">
+            <div class="section-head"><h3 class="sub-title">按标签</h3><span class="section-note" id="wp-tag-note">0 个</span></div>
+            <div class="bar-group" id="wp-tag-host"></div>
+            <div class="empty" id="wp-tag-empty" hidden>
+              <div class="empty-mark"><svg class="od-icon" aria-hidden="true"><use href="#i-target"/></svg></div>
+              <div class="empty-title">当前窗口内还没有带标签的作答</div>
+              <div class="empty-desc">给题目标注知识点标签并练习后，这里会按标签聚合成得分率。</div>
+            </div>
+          </div>
+        </div>
+        <p class="ee-rule">
+          得分率 = 章节（或标签）内客观题得分 ÷ 满分；未答按 0 分计入，仍占满分。点击任意薄弱项会自动定位右侧推荐或筛选对应题目。
+        </p>
+      </section>
+
+      <!-- ============ 四、学习计划 + 未来七天到期并列 ============ -->
+      <section class="section ee-sub" aria-labelledby="pl-title">
+        <div class="diag-hero-grid">
+          <div class="diag-panel">
+            <div class="diag-panel-head">
+              <h2 class="diag-panel-title" id="pl-title">7 日学习计划</h2>
+              <span class="section-note" id="pl-note">按每日预算拆分日程</span>
+              <span class="od-spacer"></span>
+              <button class="link-btn" type="button" onclick="eeDialog.open('dlg-plan', this)">调整计划参数</button>
+            </div>
+            <div id="plan-host"></div>
+          </div>
+
+          <div class="diag-panel" aria-labelledby="load-title">
+            <div class="diag-panel-head">
+              <h2 class="diag-panel-title" id="load-title">未来七天到期</h2>
+              <span class="section-note" id="load-note">未来 7 天到期量</span>
+            </div>
             <div class="chart">
               <div>
                 <h3 class="chart-q">未来 7 天，每天有多少题到期？</h3>
@@ -246,119 +381,23 @@
             <div class="empty" id="load-empty" hidden>
               <div class="empty-mark"><svg class="od-icon" aria-hidden="true"><use href="#i-check"/></svg></div>
               <div class="empty-title">未来 7 天没有到期题</div>
-              <div class="empty-desc">做完这一轮复习后到期量会重新排期；现在可以去提分推荐里做新题。</div>
-            </div>
-          </div>
-          <div class="lay-stack-sm">
-            <div class="section-head"><h3 class="sub-title">记忆稳定度</h3><span class="section-note" id="stab-note"></span></div>
-            <div class="hbars" id="stab-host"></div>
-            <p class="ee-note">稳定度越高，下次间隔越长。低于 1.5 的题随时可能忘，优先安排；同一稳定度数值只计一次，重复行不再累加。</p>
-          </div>
-        </div>
-      </section>
-
-      <!-- ============ 四、薄弱知识点 ============ -->
-      <section class="section ee-sub" aria-labelledby="wp-title">
-        <div class="section-head">
-          <h2 class="section-title" id="wp-title">薄弱知识点</h2>
-          <span class="section-note">按交卷报告的章节与题目标签，得分率升序</span>
-        </div>
-        <div class="lay-two">
-          <div class="lay-stack-sm">
-            <div class="section-head"><h3 class="sub-title">按章节</h3><span class="section-note" id="wp-chap-note">0 个</span></div>
-            <div class="bar-group" id="wp-chap-host"></div>
-            <div class="empty" id="wp-chap-empty" hidden>
-              <div class="empty-mark"><svg class="od-icon" aria-hidden="true"><use href="#i-chart"/></svg></div>
-              <div class="empty-title">还没有带章节的报告</div>
-              <div class="empty-desc">交卷报告会记下每道题的章节；有一两场带章节的报告后，这里按得分率从低到高排序。</div>
-            </div>
-          </div>
-          <div class="lay-stack-sm">
-            <div class="section-head"><h3 class="sub-title">按标签</h3><span class="section-note" id="wp-tag-note">0 个</span></div>
-            <div class="bar-group" id="wp-tag-host"></div>
-            <div class="empty" id="wp-tag-empty" hidden>
-              <div class="empty-mark"><svg class="od-icon" aria-hidden="true"><use href="#i-target"/></svg></div>
-              <div class="empty-title">题目还没有标签</div>
-              <div class="empty-desc">在题库里给题目加标签后，报告里的作答会按标签聚合成得分率。</div>
+              <div class="empty-desc">到期量会根据 FSRS 复习结果实时顺延排期；现在可以从推荐组合开始新题。</div>
             </div>
           </div>
         </div>
-        <p class="ee-rule">
-          得分率 = 章节（标签）内客观题得分 ÷ 满分；未答按 0 分计入，仍占满分。只统计报告里有作答记录的题，不拿演示数据补位。
-        </p>
       </section>
 
-      <!-- ============ 五、学习计划 ============ -->
-      <section class="section ee-sub" aria-labelledby="pl-title">
-        <div class="section-head">
-          <h2 class="section-title" id="pl-title">7 日计划</h2>
-          <span class="section-note" id="pl-note">按每日预算把推荐切成日程</span>
-          <span class="od-spacer"></span>
-          <button class="link-btn" type="button" onclick="eeDialog.open('dlg-plan', this)">调整计划参数</button>
-        </div>
-        <div id="plan-host"></div>
-        <p class="ee-rule">
-          <b>每日一类，不堆在同一天</b>：到期复习、错题重做、薄弱专项、新题练习各占一天，复盘与模考是可跳转的辅助条目，不作为题目来源。
-          <b>补做与顺延</b>：未完成的天可以补做，补做后该日标记完成，剩余任务按「补做日之后顺延」重排；调整参数只重排剩余任务，已完成进度保留。
-          同一道题无论从今天页、复习页、题库页还是计划入口做，完成判定一致。
-        </p>
-      </section>
-
-      <!-- ============ 五、提分推荐 ============ -->
-      <section class="section ee-sub" aria-labelledby="rc-title">
-        <div class="section-head">
-          <h2 class="section-title" id="rc-title">提分推荐</h2>
-          <span class="section-note" id="rc-note">纯确定性规则，不依赖 AI；每次调整即时重算</span>
-        </div>
-
-        <div class="ee-toolbar" role="group" aria-label="推荐筛选">
-          <select class="select" aria-label="题型" id="rc-type"></select>
-          <select class="select" aria-label="知识点标签" id="rc-tag"></select>
-          <select class="select" aria-label="数量" id="rc-limit">
-            <option>5 题</option>
-            <option selected>10 题</option>
-            <option>20 题</option>
-          </select>
-          <select class="select" aria-label="难度" id="rc-diff"></select>
-          <span class="od-spacer"></span>
-          <div class="segmented" role="radiogroup" aria-label="新题比例">
-            <button type="button" class="segment" role="radio" aria-checked="false" data-ratio="0">0%</button>
-            <button type="button" class="segment" role="radio" aria-checked="false" data-ratio="25">25%</button>
-            <button type="button" class="segment" role="radio" aria-checked="true" data-ratio="50">50%</button>
-            <button type="button" class="segment" role="radio" aria-checked="false" data-ratio="75">75%</button>
-            <button type="button" class="segment" role="radio" aria-checked="false" data-ratio="100">100%</button>
-          </div>
-        </div>
-
-        <div class="od-cluster ee-mt-4" role="group" aria-label="推荐来源开关">
-          <label class="check"><input type="checkbox" id="rc-on-new" checked><span>新题覆盖</span></label>
-          <label class="check"><input type="checkbox" id="rc-on-weak" checked><span>薄弱</span></label>
-          <label class="check"><input type="checkbox" id="rc-on-due" checked><span>复习到期</span></label>
-          <span class="od-spacer"></span>
-          <button class="btn btn-sm btn-primary" type="button" id="rc-start" onclick="EEdiag.startReco(this)">按题库分组开始</button>
-        </div>
-
-        <p class="hint ee-mt-4" id="rc-excluded" hidden></p>
-
-        <div class="ee-list ee-mt-4" id="rc-host"></div>
-        <p class="ee-rule">
-          <b>优先级</b>：错题待复习 &gt; 薄弱 &gt; 复习到期 &gt; 新题覆盖 &gt; 巩固练习。一道题命中多个原因时取最高优先级作为分组依据。
-          推荐结果<b>排除已斩杀与已归档题</b>；启用具体难度时排除未分级题，并提示已排除几道。
-        </p>
-      </section>
-
-      <!-- ============ 六、学习记录（报告可回看） ============ -->
+      <!-- ============ 五、近期学习记录 ============ -->
       <section class="section ee-sub" aria-labelledby="lr-title">
         <div class="section-head">
-          <h2 class="section-title" id="lr-title">学习记录</h2>
+          <h2 class="section-title" id="lr-title">近期学习记录</h2>
           <span class="section-note">报告落库后永久不可变，按时间倒序回看</span>
         </div>
 
-        <!-- 定位手段：关键字 + 日期 / 题库 / 学习模式，与「提分推荐」同一套工具条 -->
         <div class="ee-toolbar" role="group" aria-label="学习记录筛选">
           <label class="search-box lr-search" aria-label="搜索学习记录">
             <svg class="od-icon" aria-hidden="true"><use href="#i-search"/></svg>
-            <input class="input" type="search" id="lr-q" placeholder="搜题库或模式…">
+            <input class="input" type="search" id="lr-q" placeholder="搜题库、标题或模式…">
           </label>
           <select class="select" aria-label="日期" id="lr-date"></select>
           <select class="select" aria-label="题库" id="lr-bank"></select>
@@ -379,20 +418,34 @@
             <tbody id="lr-body"></tbody>
           </table>
         </div>
-        <!-- 手机：一场一条的专用列表 -->
         <div class="ee-list" id="lr-mobile"></div>
         <div class="od-cluster lr-foot" id="lr-foot" hidden>
           <button class="btn btn-sm btn-quiet" type="button" id="lr-more">加载更多</button>
           <span class="hint" id="lr-foot-note"></span>
         </div>
-        <p class="ee-note">报告按交卷时的题目版本判分，永久不可变；逐题明细里能看到当时的题目与我的作答，也可以用「查看该题当前版本」看题目现在长什么样。</p>
-        <details class="rep-help ee-mt-4">
+      </section>
+
+      <!-- ============ 六、详细分析（可折叠低频深入区） ============ -->
+      <section class="section ee-sub" aria-label="详细分析">
+        <details class="rep-help">
           <summary>
             <svg class="od-icon rep-help-caret" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.5 9.5 12 15l5.5-5.5"/></svg>
-            得分率与已答正确率的分母不一样，点此看口径
+            详细分析（记忆稳定度分布与统计口径说明）
           </summary>
           <div class="rep-help-body">
-            <p>得分率的分母是全场客观题满分：未答的客观题按 0 分计入得分，但仍占满分。已答正确率只统计你实际答过的客观题。两者分母不同，数值不同是正常结果。</p>
+            <div class="diag-details-grid">
+              <div class="lay-stack-sm">
+                <div class="section-head"><h3 class="sub-title">记忆稳定度分布</h3><span class="section-note" id="stab-note"></span></div>
+                <div class="hbars" id="stab-host"></div>
+                <p class="ee-note">按每道独立题目统计记忆稳定度（相同稳定度值的不同题目正常累计，同一题目只计一次）。低于 1.5 的题目遗忘风险较高，优先复习。</p>
+              </div>
+              <div class="lay-stack-sm">
+                <div class="section-head"><h3 class="sub-title">指标与推荐规则</h3></div>
+                <p class="ee-note"><b>推荐优先级</b>：错题待复习 &gt; 薄弱 &gt; 复习到期 &gt; 新题覆盖 &gt; 巩固练习。命中多条原因时取最高优先级；已斩杀与已归档题自动排除，启用具体难度时未分级题一并排除。</p>
+                <p class="ee-note"><b>得分率与已答正确率</b>：得分率分母是全场客观题满分（未答按 0 分计入但占满分）；正确率分母只含已答客观题。</p>
+                <p class="ee-note"><b>报告版本不变性</b>：交卷报告永久保留交卷时刻的题干、章节、标签与答案判定；可在报告详情内对比「当前题目版本」。</p>
+              </div>
+            </div>
           </div>
         </details>
       </section>
@@ -532,29 +585,29 @@
     <label class="field">
       <span class="label">计划天数</span>
       <select class="select" id="plan-days">
-        <option>3 天</option>
-        <option selected>7 天</option>
-        <option>14 天</option>
-        <option>30 天</option>
+        <option value="3">3 天</option>
+        <option value="7" selected>7 天</option>
+        <option value="14">14 天</option>
+        <option value="30">30 天</option>
       </select>
       <span class="hint">最多 30 天；剩余任务按新天数重新切分，已完成进度保留。</span>
     </label>
     <label class="field">
       <span class="label">每日时长预算</span>
       <select class="select" id="plan-minutes">
-        <option>15 分钟</option>
-        <option selected>30 分钟</option>
-        <option>60 分钟</option>
+        <option value="15">15 分钟</option>
+        <option value="30" selected>30 分钟</option>
+        <option value="60">60 分钟</option>
       </select>
       <span class="hint">按题型系数折算预估时长，上限 600 分钟。</span>
     </label>
     <label class="field">
       <span class="label">题库范围</span>
       <select class="select" id="plan-banks"></select>
-      <span class="hint">只影响本机；跨设备不同步（个人偏好）。</span>
+      <span class="hint">按账号保存在当前学习档案内。</span>
     </label>
     <div class="kv">
-      <span class="kv-key">已排时长</span><span class="kv-val mono" id="plan-sum-min">42 分钟</span>
+      <span class="kv-key">已排时长</span><span class="kv-val mono" id="plan-sum-min">0 分钟</span>
       <span class="kv-key">总预算</span><span class="kv-val mono" id="plan-sum-total">210 分钟</span>
     </div>
   </div>
@@ -588,7 +641,7 @@
     <button type="button" class="icon-btn" data-dlg-close aria-label="关闭"><svg class="od-icon" aria-hidden="true"><use href="#i-x"/></svg></button>
   </div>
   <div class="dlg-body">
-    <p class="hint" id="dg-start-hint">继续上次的进度，或结束它并开始新的会话。结束只影响同模式的会话，其他模式的会话不受牵连。</p>
+    <p class="hint" id="dg-start-hint">继续上次的进度，或结束旧会话并按当前组合开始新会话。仅同一冲突域内的会话受影响。</p>
     <div class="panel">
       <div class="list" id="dg-start-list"></div>
     </div>
@@ -600,7 +653,7 @@
   <div class="dlg-foot">
     <button type="button" class="btn btn-quiet" data-dlg-close data-autofocus>取消</button>
     <button type="button" class="btn" id="dg-start-resume">继续</button>
-    <button type="button" class="btn btn-primary" id="dg-start-new">结束并新建</button>
+    <button type="button" class="btn btn-primary" id="dg-start-new">结束旧会话并新建</button>
   </div>
 </dialog>
 
@@ -610,20 +663,34 @@
 <script src="../../assets/nav.js"></script>
 <script src="../../assets/spec-boot.js"></script>
 <script>
-/* ==========================================================================
-   学习档案 · /review/diagnosis（独立路由，不是复习页的第五个页签）
-   固定六区：概览 / 学习进步（两张图各回答一个问题）/ 薄弱点 / 学习计划 /
-             提分推荐 / 学习记录
-   · 可执行复习集合与复习页、侧栏角标同一口径：到期 ∧ 未斩杀 ∧ 未归档 ∧ 有访问权
-   · 覆盖率不含斩杀与归档；没有数据时显示「暂无数据」，不用 0% / 100% 填充
-   · 推荐是纯确定性规则，不依赖 AI；排除斩杀与归档题
-   · 学习记录按日期 / 题库 / 学习模式收窄定位，一屏先给一页，剩下「加载更多」；
-     筛选变化回到第一屏（条件收窄时不翻页）；「回看」直达那一份报告，不停在列表页
-   ========================================================================== */
 window.EEdiag = (function () {
   var S = window.eeStore;
-  var state = { window: 14, ratio: 50, type: '', tag: '', limit: 10, diff: '不限难度', onNew: true, onWeak: true, onDue: true };
-  /* 学习记录：一屏先给 LR_PAGE 条，剩下的靠「加载更多」；筛选变化不翻页（见 renderRecords） */
+  var savedPlan = (S.studyPlan && S.studyPlan()) || {};
+  var state = {
+    window: 14,
+    ratio: 50,
+    bank: '',
+    type: '',
+    tag: '',
+    chapter: '',
+    limit: 10,
+    diff: '不限难度',
+    onNew: true,
+    onWeak: true,
+    onDue: true,
+    recoExpanded: false,
+    currentReco: [],
+    planDays: Number(savedPlan.days) || 7,
+    planMinutes: Number(savedPlan.minutes) || 30,
+    planBank: savedPlan.bankId || 'all',
+    lrDate: 'all',
+    lrBank: 'all',
+    lrMode: 'all',
+    lrShown: 20,
+    lrQ: '',
+    lrTimer: null
+  };
+
   var LR_PAGE = 20;
   var LR_RANGES = [
     { v: 'all', t: '全部时间' }, { v: '7', t: '近 7 天' },
@@ -633,65 +700,33 @@ window.EEdiag = (function () {
     { v: 'all', t: '全部模式' }, { v: 'exam', t: '模考' },
     { v: 'practice', t: '练习' }, { v: 'review', t: '复习' }, { v: 'live', t: '进行中' }
   ];
-  state.lrDate = 'all'; state.lrBank = 'all'; state.lrMode = 'all'; state.lrShown = LR_PAGE; state.lrQ = ''; state.lrTimer = null;
-
-  /* ---- 样本载荷：与复习 / 练习同一批软考真题，档案只额外带统计字段 ---- */
-  var QUESTIONS = [
-    { id: 'q1', bankId: 'b_rk', stem: 'OSI 的（ ）不适合提供相应的安全服务。', type: '单选题', tag: '信息安全', difficulty: 2, mistakes: 2, correct: 3, last: '2026-11-24', stability: 2.4, due: '2026-11-25', minutes: 1 },
-    { id: 'q2', bankId: 'b_rk', stem: '关于范围基准，以下说法不正确的是（）。', type: '单选题', tag: '范围管理', difficulty: 3, mistakes: 1, correct: 2, last: '2026-11-22', stability: 1.2, due: '2026-11-28', minutes: 1 },
-    { id: 'q3', bankId: 'b_rk', stem: '（ ）属于融合基础设施。', type: '单选题', tag: '信息化战略', difficulty: 3, mistakes: 0, correct: 1, last: '2026-11-20', stability: 3.1, due: '2026-11-27', minutes: 1 },
-    { id: 'q4', bankId: 'b_rk', stem: '让（ ）干系人积极参与，确保成功。（ ）干系人知晓但抵制。', type: '单选题', tag: '沟通管理', difficulty: 2, mistakes: 0, correct: 2, last: '2026-11-23', stability: 0.9, due: '2026-11-30', minutes: 1 },
-    { id: 'q5', bankId: 'b_rk', stem: '当出现异常时软件需要有持续提供服务，属于（）。', type: '单选题', tag: '架构设计', difficulty: 3, mistakes: 0, correct: 1, last: '2026-11-21', stability: 2.0, due: '2026-11-25', minutes: 1 },
-    { id: 'q6', bankId: 'b_acc', stem: '每周一学校开展直播课程，在直播中实时回复学生问题属于（ ）', type: '单选题', tag: '沟通管理', difficulty: 1, mistakes: 0, correct: 2, last: '2026-11-24', stability: null, due: null, minutes: 1 },
-    { id: 'q7', bankId: 'b_acc', stem: '以下不属于“临时性”的是（）', type: '单选题', tag: '项目管理基础', difficulty: 1, mistakes: 0, correct: 1, last: '2026-11-19', stability: null, due: null, minutes: 1 },
-    { id: 'q8', bankId: 'b_acc', stem: '（ ）按照业务功能聚合性进行应用规划，建设与应用组件对应的应用系统。', type: '单选题', tag: '架构设计', difficulty: 4, mistakes: 0, correct: 0, last: null, stability: null, due: null, minutes: 1 }
-  ];
-  var TYPES = ['单选题', '多选题', '填空题', '判断题', '简答题'];
   var DIFFS = ['不限难度', '1 · 基础', '2 · 入门', '3 · 进阶', '4 · 困难', '5 · 专家'];
   var WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  var MODE_NAMES = { exam: '模考', practice: '练习', review: '复习' };
 
   function esc(s) {
     return String(s == null ? '' : s).replace(/[&<>"']/g, function (c) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
   }
-  function bankName(id) { var b = S.bank(id); return b ? b.name : '未知题库'; }
-  function pct(n) { return Math.round(n * 100) + '%'; }
+  function bankName(id) { return S.bankName ? S.bankName(id) : ((S.bank(id) && S.bank(id).name) || '未知题库'); }
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
   function ymd(d) { return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
   function md(d) { return pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
-  function byId(qid) {
-    for (var i = 0; i < QUESTIONS.length; i++) if (QUESTIONS[i].id === qid) return QUESTIONS[i];
-    return null;
-  }
+  function addDays(d, n) { var x = new Date(d.getTime()); x.setDate(x.getDate() + n); return x; }
 
-  /* ---- 到期与集合口径：不在这里重写，直接调 store 的单一判定（CR-05） ----
-     本页原来自写了一遍 dueTime / isDueNow / bankReachable / executableRows，
-     注释写着「与复习页同一把尺子」，实际却是第二把尺子：store 改了这里不会跟着改。
-     侧栏角标、复习页待复习视图、题库页计数都走 S.executableReview()，本页必须同源。 */
   function dueTime(row) { return S.reviewDueAt(row); }
-  function isDueNow(row) { return S.reviewDue(row); }
-  function executableRows() { return S.executableReview(); }
-  function scheduledRows() { return S.scheduledReview(); }
-  /* 题库可达：判据在 store（题库存在且未归档），本页不再各写一份 */
   function bankReachable(bankId) { return S.reviewReachable(bankId); }
-  function mistakeRows() { return S.reviewQueue().filter(function (r) { return r.reasons.indexOf('mistakes') > -1 && r.reasons.indexOf('killed') < 0; }); }
-  function weakRows() { return S.reviewQueue().filter(function (r) { return r.reasons.indexOf('weak') > -1 && r.reasons.indexOf('killed') < 0; }); }
-  function killedRows() { return S.reviewQueue().filter(function (r) { return r.reasons.indexOf('killed') > -1; }); }
-  function killedStems() { return killedRows().map(function (r) { return r.stem; }); }
+  function executableRows() { return S.executableReview(); }
+  /* 三组集合由 store 定义一次，学习档案与复习页读到的是同一批行。 */
+  function mistakeRows() { return S.mistakes(); }
+  function weakRows() { return S.weak(); }
+  function killedRows() { return S.killed(); }
 
-  /* ---- 可用题数：不含斩杀、不含归档 ---- */
-  function availableCount() {
-    var killed = killedStems();
-    var n = 0;
-    S.banks({ archived: false }).forEach(function (b) {
-      var listed = S.questions(b.id).filter(function (q) { return !q.archived && killed.indexOf(q.stem) < 0; });
-      n += listed.length || (b.count || 0);
-    });
-    return n;
+  function accessibleList(bankId) {
+    return S.accessibleQuestions ? S.accessibleQuestions(bankId || undefined) : [];
   }
 
-  /* ---- 窗口内样本 ---- */
   function inWindow(dateStr) {
     if (!dateStr) return false;
     var t = new Date(String(dateStr).replace(' ', 'T')).getTime();
@@ -699,11 +734,6 @@ window.EEdiag = (function () {
     var from = Date.now() - state.window * 86400000;
     return t >= from && t <= Date.now() + 86400000;
   }
-  function windowSample() { return QUESTIONS.filter(function (q) { return inWindow(q.last); }); }
-
-  /* ---------- 报告数据：统计口径统一从这里取 ----------
-     历史报告只读：统计只聚合报告里存下的判定与字段，不重新判分。
-     未答（correctness = BLANK）不计入正确率分母，也不计入累计作答。 */
   function reportsInWindow() {
     return S.reports().filter(function (r) { return inWindow(r.at); });
   }
@@ -723,6 +753,7 @@ window.EEdiag = (function () {
     if (it.correctness === 'PARTIAL') return 0.5;
     return 0;
   }
+
   function windowAccuracy() {
     var correct = 0, answered = 0;
     reportsInWindow().forEach(function (r) {
@@ -734,7 +765,7 @@ window.EEdiag = (function () {
     });
     return answered ? Math.round(correct / answered * 100) : null;
   }
-  /* 累计作答：只加真正作答过的题。没有逐题明细的老报告用交卷时记下的 answered（同样不含未答）。 */
+
   function cumulativeAnswered() {
     var n = 0;
     S.reports().forEach(function (r) {
@@ -746,22 +777,15 @@ window.EEdiag = (function () {
     });
     return n;
   }
+
   function coverageData() {
-    /* 覆盖率 = 已学 ÷ 可练。分母只含当前可练的题，分子也必须落在同一集合里：
-       报告里出现、但现在已归档 / 不在可访问题库的题，不算「已学」——
-       否则分子能超过分母，覆盖率会出现 300% 这种读不通的数。 */
-    var learned = {};
-    S.reports().forEach(function (r) {
-      (r.items || []).forEach(function (it) {
-        if (!isAnsweredItem(it)) return;
-        var q = S.questionByStem && S.questionByStem(it.stem);
-        if (!q || q.archived) return;
-        if (!bankReachable(q.bankId)) return;
-        learned['q:' + q.id] = 1;
-      });
-    });
-    return { learned: Object.keys(learned).length, avail: availableCount() };
+    var pool = accessibleList();
+    var seen = S.seenQuestionIds ? S.seenQuestionIds() : {};
+    var learned = 0;
+    pool.forEach(function (q) { if (seen[q.id]) learned++; });
+    return { learned: learned, avail: pool.length };
   }
+
   function trendData() {
     var groups = {};
     reportsInWindow().forEach(function (r) {
@@ -782,25 +806,25 @@ window.EEdiag = (function () {
     }).filter(function (g) { return g.rate != null; });
   }
 
-  /* ---------- 概览 ---------- */
-  function renderOverview() {
-    var rate = windowAccuracy();
-    var cov = coverageData();
-    var covPct = cov.avail ? Math.round(cov.learned / cov.avail * 100) : null;
-    var weak = weakChapters().length;
-    document.getElementById('ov-window-note').textContent =
-      '统计窗口：近 ' + state.window + ' 天 · 期内交卷 ' + reportsInWindow().length + ' 场';
-    document.getElementById('ov-stats').innerHTML =
-      stat(rate == null ? '暂无数据' : rate + '%', '近期正确率 · 只算已答客观题') +
-      stat(cumulativeAnswered(), '累计作答 · 不含未答') +
-      stat(covPct == null ? '暂无数据' : covPct + '%', '覆盖率 · 已学 / 可练') +
-      stat(executableRows().length, '当前可执行复习');
-  }
   function stat(num, cap) {
     return '<div class="stat"><div class="stat-num">' + num + '</div><div class="stat-cap">' + cap + '</div></div>';
   }
 
-  /* ---------- 学习进步：正确率趋势 ---------- */
+  function renderOverview() {
+    var rate = windowAccuracy();
+    var cov = coverageData();
+    var covPct = cov.avail ? Math.round(cov.learned / cov.avail * 100) : null;
+    document.getElementById('ov-window-note').textContent =
+      '统计窗口：近 ' + state.window + ' 天 · 期内交卷 ' + reportsInWindow().length + ' 场';
+    var wpNote = document.getElementById('wp-window-note');
+    if (wpNote) wpNote.textContent = '近 ' + state.window + ' 天报告得分率升序 · 点击直接筛选对应薄弱项';
+    document.getElementById('ov-stats').innerHTML =
+      stat(rate == null ? '暂无数据' : rate + '%', '近期正确率 · 只算已答客观题') +
+      stat(cumulativeAnswered(), '累计作答 · 不含未答') +
+      stat(covPct == null ? '暂无数据' : covPct + '%', '覆盖率 · ' + cov.learned + ' / ' + cov.avail + ' 题') +
+      stat(executableRows().length, '今日待复习');
+  }
+
   function renderTrend() {
     var days = trendData();
     var host = document.getElementById('trend-plot');
@@ -810,7 +834,7 @@ window.EEdiag = (function () {
     if (chart) chart.hidden = !has;
     if (empty) empty.hidden = has;
     if (!has) {
-      document.getElementById('trend-note').textContent = '这个窗口里还没有交卷报告';
+      document.getElementById('trend-note').textContent = '近 ' + state.window + ' 天还没有交卷报告';
       host.innerHTML = '';
       return;
     }
@@ -824,10 +848,9 @@ window.EEdiag = (function () {
     }).join('');
     var sum = days.reduce(function (a, d) { return a + d.n; }, 0);
     document.getElementById('trend-note').textContent =
-      '最近 ' + days.length + ' 个有作答的日子 · 共 ' + sum + ' 道已答客观题 · 柱顶为该日正确率';
+      '近 ' + days.length + ' 个有作答的日子 · 共 ' + sum + ' 道已答客观题 · 柱顶为该日正确率';
   }
 
-  /* ---------- 覆盖率 ---------- */
   function renderCoverage() {
     var cov = coverageData();
     var pct = cov.avail ? Math.min(100, Math.round(cov.learned / cov.avail * 100)) : 0;
@@ -837,13 +860,12 @@ window.EEdiag = (function () {
     document.getElementById('cov-avail-2').textContent = cov.avail;
     document.getElementById('cov-fill').style.width = pct + '%';
     document.getElementById('cov-note').textContent = cov.avail
-      ? '覆盖率 ' + pct + '% · 可练题数不含已斩杀、已归档，也不含你还没有访问权的题库'
-      : '还没有可练的题：可练题数不含已斩杀、已归档的题库';
+      ? '已覆盖 ' + pct + '% · 已排除已斩杀、已归档与无权访问题库'
+      : '当前没有可练的题目';
   }
 
-  /* ---------- 未来复习负担：未来 7 天到期量 ---------- */
   function renderLoad() {
-    var rows = S.reviewQueue().filter(function (r) { return r.reasons.indexOf('killed') < 0 && bankReachable(r.bankId); });
+    var rows = S.reviewQueue().filter(function (r) { return !S.reviewKilled(r) && bankReachable(r.bankId); });
     var today = new Date(); today.setHours(0, 0, 0, 0);
     var dayStart = today.getTime();
     var overdue = rows.filter(function (r) { var t = dueTime(r); return t != null && t < dayStart; }).length;
@@ -870,65 +892,64 @@ window.EEdiag = (function () {
         '<div class="chart-bar" style="--v:' + h + 'px">' +
         (overH ? '<span class="chart-bar-over" style="height:' + overH + 'px"></span>' : '') +
         '</div>' +
-        '<span class="chart-x">' + (iDayLabel(x.d)) + '</span></div>';
+        '<span class="chart-x">' + x.d.getDate() + '</span></div>';
     }).join('');
     document.getElementById('load-chart-note').textContent =
-      '今天到期 ' + (days[0].n + days[0].over) + ' 题' + (overdue ? '（含 ' + overdue + ' 题之前就该复习）' : '') +
-      ' · 未来 7 天共 ' + total + ' 题 · 横轴为日期，' + md(today) + ' 起';
-    document.getElementById('load-note').textContent = '未来 7 天共 ' + total + ' 题到期';
+      '今天到期 ' + (days[0].n + days[0].over) + ' 题' + (overdue ? '（含 ' + overdue + ' 题更早逾期顺延）' : '') +
+      ' · 未来 7 天共 ' + total + ' 题（' + md(today) + ' 起）';
+    document.getElementById('load-note').textContent = '未来 7 天共 ' + total + ' 题';
   }
-  function iDayLabel(d) { return d.getDate(); }
 
-  /* ---------- 记忆稳定度：按数值去重，重复行不再累加 ---------- */
+  /* ---------- 记忆稳定度：按独立题目 ID 去重，不再按稳定度数值去重 ---------- */
   function renderStability() {
     var bands = [
-      { label: '还没调度', test: function (s) { return s == null; }, cls: '' },
+      { label: '未进入调度', test: function (s) { return s == null; }, cls: '' },
       { label: '低于 1.5', test: function (s) { return s != null && s < 1.5; }, cls: 'is-bad' },
       { label: '1.5 – 2.4', test: function (s) { return s != null && s >= 1.5 && s < 2.4; }, cls: 'is-warn' },
       { label: '2.4 – 3.1', test: function (s) { return s != null && s >= 2.4 && s < 3.1; }, cls: '' },
       { label: '3.1 以上', test: function (s) { return s != null && s >= 3.1; }, cls: '' }
     ];
-    var vals = [], seen = {}, unscheduled = 0;
-    function add(v) {
-      if (v == null) { unscheduled++; return; }
-      var n = Number(v);
-      if (!isFinite(n)) { unscheduled++; return; }
-      if (seen[n]) return;          /* 同一稳定度数值只计一次，重复行不再累加 */
-      seen[n] = 1; vals.push(n);
-    }
-    S.reviewQueue().forEach(function (r) {
-      if (r.reasons.indexOf('killed') > -1 || !bankReachable(r.bankId)) return;
-      add(r.stability);
+    var qMap = {};
+    accessibleList().forEach(function (q) {
+      qMap['id:' + q.id] = null;
     });
-    QUESTIONS.forEach(function (q) { add(q.stability); });
-    var all = vals.slice();
-    for (var u = 0; u < unscheduled; u++) all.push(null);
+    S.reviewQueue().forEach(function (r) {
+      if (S.reviewKilled(r) || !bankReachable(r.bankId)) return;
+      var q = r.questionId ? S.question(r.questionId) : S.questionByStem(r.stem, r.bankId);
+      var key = q ? ('id:' + q.id) : ('row:' + r.bankId + '::' + S.normStem(r.stem));
+      var stab = r.stability != null ? Number(r.stability) : null;
+      if (qMap[key] == null || (stab != null && stab < qMap[key])) qMap[key] = stab;
+    });
+    var vals = Object.keys(qMap).map(function (k) { return qMap[k]; });
     var counts = bands.map(function (b) {
-      return { label: b.label, cls: b.cls, n: all.filter(function (v) { return b.test(v); }).length };
+      return { label: b.label, cls: b.cls, n: vals.filter(function (v) { return b.test(v); }).length };
     });
     var max = Math.max.apply(null, counts.map(function (c) { return c.n; }).concat([1]));
     var shaky = counts[1].n + counts[2].n;
+    var scheduled = vals.filter(function (v) { return v != null; }).length;
     document.getElementById('stab-host').innerHTML = counts.map(function (c) {
       return '<div class="hbar-row"><span class="hbar-label">' + esc(c.label) + '</span>' +
         '<span class="hbar-track"><span class="hbar-fill ' + c.cls + '" style="width:' + Math.round(c.n / max * 100) + '%"></span></span>' +
         '<span class="hbar-n">' + c.n + ' 题</span></div>';
     }).join('');
     document.getElementById('stab-note').textContent =
-      '共 ' + vals.length + ' 个稳定度数值' + (unscheduled ? ' · ' + unscheduled + ' 道还没调度' : '') +
-      ' · 不足 2.4 的 ' + shaky + ' 档';
+      '已调度 ' + scheduled + ' 题 · 稳定度不足 2.4 共 ' + shaky + ' 题';
   }
 
-  /* ---------- 薄弱知识点：按章节 / 标签的得分率 ---------- */
+  /* ---------- 薄弱知识点：按窗口内报告聚合，兼容快照字段与按题库精确匹配 ---------- */
   function knowledgeData(dim) {
     var map = {};
-    S.reports().forEach(function (r) {
+    reportsInWindow().forEach(function (r) {
       (r.items || []).forEach(function (it) {
         if (!isObjItem(it)) return;
+        var q = it.questionId ? S.question(it.questionId) : (S.questionByStem ? S.questionByStem(it.stem, r.bankId) : null);
         var keys = [];
-        if (dim === 'chapter') keys = [it.chapter || '未分章'];
-        else {
-          var q = S.questionByStem && S.questionByStem(it.stem);
-          keys = (q && q.tags && q.tags.length) ? q.tags : [];
+        if (dim === 'chapter') {
+          var ch = it.chapter || (q && q.chapter) || '';
+          if (ch) keys = [ch];
+        } else {
+          if (it.tags && it.tags.length) keys = it.tags;
+          else if (q && q.tags && q.tags.length) keys = q.tags;
         }
         keys.forEach(function (k) {
           var g = map[k] || (map[k] = { n: 0, full: 0, earned: 0 });
@@ -940,14 +961,13 @@ window.EEdiag = (function () {
       var g = map[k];
       return { label: k, n: g.n, rate: g.full ? Math.round(g.earned / g.full * 100) : null };
     }).filter(function (g) { return g.rate != null; })
-      .sort(function (a, b) { return a.rate - b.rate || a.label.localeCompare(b.label); });
+      .sort(function (a, b) { return a.rate - b.rate || b.n - a.n || a.label.localeCompare(b.label); });
   }
-  function weakChapters() { return knowledgeData('chapter'); }
   function renderWeakPoints() {
-    renderWeakBars('wp-chap-host', 'wp-chap-note', 'wp-chap-empty', knowledgeData('chapter'));
-    renderWeakBars('wp-tag-host', 'wp-tag-note', 'wp-tag-empty', knowledgeData('tag'));
+    renderWeakBars('wp-chap-host', 'wp-chap-note', 'wp-chap-empty', 'chapter', knowledgeData('chapter'));
+    renderWeakBars('wp-tag-host', 'wp-tag-note', 'wp-tag-empty', 'tag', knowledgeData('tag'));
   }
-  function renderWeakBars(hostId, noteId, emptyId, list) {
+  function renderWeakBars(hostId, noteId, emptyId, kind, list) {
     document.getElementById(noteId).textContent = list.length + ' 个';
     var host = document.getElementById(hostId);
     var empty = document.getElementById(emptyId);
@@ -956,158 +976,217 @@ window.EEdiag = (function () {
     if (empty) empty.hidden = true;
     host.innerHTML = list.slice(0, 6).map(function (g) {
       var cls = g.rate < 50 ? 'bad' : (g.rate < 80 ? 'warn' : 'ok');
-      return '<div class="bar-row"><span class="bar-label">' + esc(g.label) + '<span class="rpt-bar-sub">' + g.n + ' 题</span></span>' +
-        '<span class="bar-track"><i class="bar-fill ' + cls + '" style="width:' + g.rate + '%"></i></span>' +
-        '<span class="bar-val">' + g.rate + '%</span></div>';
+      var fn = 'EEdiag.jumpReco(\'' + kind + '\',\'' + esc(g.label).replace(/'/g, '\\&#39;') + '\')';
+      return '<button type="button" class="wp-item" onclick="' + fn + '">' +
+        '<span class="wp-name">' + esc(g.label) + '<span class="wp-sub">' + g.n + ' 题</span></span>' +
+        '<span class="bar-track" aria-hidden="true"><i class="bar-fill ' + cls + '" style="width:' + g.rate + '%"></i></span>' +
+        '<span class="bar-val">' + g.rate + '%</span>' +
+        '<span class="wp-action">筛出重练 →</span>' +
+        '</button>';
     }).join('');
   }
 
-  /* ---------- 学习计划：日期 + 星期 + 数量 + 时间 ---------- */
-  function planParams() {
-    return {
-      days: parseInt(document.getElementById('plan-days').value, 10) || 7,
-      minutes: parseInt(document.getElementById('plan-minutes').value, 10) || 30,
-      bank: document.getElementById('plan-banks').value
-    };
+  /* ---------- 学习计划：持久化参数 + 真实未学新题计算 ---------- */
+  function planScope(bankId) {
+    if (!bankId || bankId === 'all') return function () { return true; };
+    return function (r) { return r.bankId === bankId; };
   }
-  function planScope(bankNameSel) {
-    if (!bankNameSel || bankNameSel === '全部可访问题库') return function () { return true; };
-    return function (r) { return bankName(r.bankId) === bankNameSel; };
+  function unseenForPlan(bankId) {
+    var seen = S.seenQuestionIds ? S.seenQuestionIds() : {};
+    return accessibleList(bankId === 'all' ? undefined : bankId).filter(function (q) { return !seen[q.id]; });
+  }
+  function planDefs() {
+    var keep = planScope(state.planBank);
+    return [
+      { title: '到期复习', why: 'FSRS 到期且在可执行集合内的题目', mode: '到期复习', kind: 'review',
+        rows: function () { return executableRows().filter(keep); } },
+      { title: '错题重做', why: '全部未清除错题（连续答对 2 次后归档巩固）', mode: '错题重做', kind: 'review',
+        rows: function () { return mistakeRows().filter(keep); } },
+      { title: '薄弱专项', why: '已标记为薄弱的题，优先加固低稳定度卡片', mode: '薄弱练习', kind: 'practice',
+        rows: function () { return weakRows().filter(keep); } },
+      { title: '新题覆盖', why: '还没作答过的可练新题，按题库顺序切分', mode: '顺序练习', kind: 'practice',
+        questions: function () { return unseenForPlan(state.planBank); } },
+      { title: '错题复盘日', why: '去复习页整理笔记与错因解释，不安排新题', aux: true, href: 'review.html' },
+      { title: '查漏补缺', why: '回顾已斩杀题；作答错误时自动恢复调度', mode: '查漏补缺', kind: 'practice',
+        rows: function () { return killedRows().filter(keep); } },
+      { title: '模考自测', why: '去模考中心按章节配额组卷并限时交卷', aux: true, href: 'exams.html' }
+    ];
   }
   function renderPlan() {
-    var p = planParams();
-    var keep = planScope(p.bank);
-    var defs = [
-      { title: '到期复习', why: 'FSRS 安排到今天到期，属于当前可执行复习集合', mode: '到期复习',
-        get: function () { return executableRows().filter(keep); } },
-      { title: '错题重做', why: '全部未清除错题，不受是否到期限制', mode: '错题重做',
-        get: function () { return mistakeRows().filter(keep); } },
-      { title: '薄弱专项', why: '主动标记的薄弱题，含未到期', mode: '薄弱练习',
-        get: function () { return weakRows().filter(keep); } },
-      { title: '新题练习', why: '还没做过的题，按题库顺序取', mode: '顺序练习',
-        get: function () { return []; }, n: function () { return QUESTIONS.filter(function (q) { return !q.last; }).length; } },
-      { title: '复盘日', why: '回看错题与解释，不安排新题', aux: true, href: 'review.html' },
-      { title: '查漏补缺', why: '斩杀题库回顾：答错一次会自动恢复', mode: '查漏补缺',
-        get: function () { return killedRows().filter(keep); } },
-      { title: '模考', why: '去模考中心组卷；本场是否纳入学习记录在开始前确认', aux: true, href: 'exams.html' }
-    ];
+    var defs = planDefs();
+    var days = state.planDays || 7;
+    var minsPerDay = state.planMinutes || 30;
     var rows = [];
-    for (var i = 0; i < p.days; i++) {
-      if (i < 7) rows.push({ def: defs[i], date: addDays(new Date(), i), week: 1 });
-      else rows.push({ def: defs[i % 7], date: addDays(new Date(), i), week: Math.floor(i / 7) + 1 });
+    for (var i = 0; i < days; i++) {
+      rows.push({ def: defs[i % 7], date: addDays(new Date(), i), week: Math.floor(i / 7) + 1, idx: i });
     }
     var planned = 0;
-    document.getElementById('pl-title').textContent = p.days + ' 日计划';
-    document.getElementById('plan-host').innerHTML = rows.map(function (r, i) {
+    document.getElementById('pl-title').textContent = days + ' 日学习计划';
+    document.getElementById('plan-host').innerHTML = rows.map(function (r) {
       var d = r.def;
-      var n = d.n ? d.n() : (d.get ? d.get().length : 0);
-      var mins = n ? Math.max(1, Math.round(n * 1.2)) : 0;
+      var count = d.questions ? d.questions().length : (d.rows ? d.rows().length : 0);
+      var capCount = d.aux ? 0 : Math.min(count, Math.max(5, Math.round(minsPerDay / 1.2)));
+      var mins = capCount ? Math.max(2, Math.round(capCount * 1.2)) : 0;
       planned += mins;
       var dateCell = '<span class="plan-day"><span class="plan-date">' + md(r.date) + '</span>' +
         '<span class="plan-wd">' + WEEKDAYS[r.date.getDay()] + '</span>' +
         (r.week > 1 ? '<span class="plan-wk">第 ' + r.week + ' 周</span>' : '') + '</span>';
+      var metaText = d.aux ? d.why
+        : (count ? ('建议 ' + capCount + ' / 可用 ' + count + ' 题 · 约 ' + mins + ' 分钟 · ' + d.why) : ('当前没有可用题 · ' + d.why));
       var inner = '<span class="plan-index">' + dateCell + '</span>' +
         '<span class="list-main"><span class="plan-title">' + esc(d.title) + '</span>' +
-        '<span class="plan-meta">' + (n ? (n + ' 题 · 约 ' + mins + ' 分钟 · ' + esc(d.why)) : esc(d.why)) + '</span></span>' +
-        '<span class="od-spacer"></span>';
+        '<span class="plan-meta">' + esc(metaText) + '</span></span><span class="od-spacer"></span>';
       if (d.aux) {
         return '<a class="plan-row" href="' + d.href + '">' + inner +
           '<span class="plan-arrow"><svg class="od-icon" aria-hidden="true"><use href="#i-chevron-right"/></svg></span></a>';
       }
-      if (!n) {
+      if (!count) {
         return '<div class="plan-row">' + inner +
-          '<button class="btn btn-sm btn-quiet" type="button" disabled title="今天没有安排">开始</button></div>';
+          '<button class="btn btn-sm btn-quiet" type="button" disabled title="这一项暂无题">开始</button></div>';
       }
-      return '<button type="button" class="plan-row" onclick="EEdiag.startPlan(' + i + ', this)">' + inner +
+      return '<button type="button" class="plan-row" onclick="EEdiag.startPlan(' + r.idx + ', this)">' + inner +
         '<span class="plan-arrow"><svg class="od-icon" aria-hidden="true"><use href="#i-chevron-right"/></svg></span></button>';
     }).join('');
-    var budget = p.minutes * Math.min(p.days, 7);
+    var budget = minsPerDay * days;
     document.getElementById('pl-note').textContent =
-      '已排 ' + planned + ' 分钟 · 日预算 ' + p.minutes + ' 分钟 · 差额 ' + Math.max(0, budget - planned) + ' 分钟';
+      '已排 ' + planned + ' 分钟 · 日预算 ' + minsPerDay + ' 分钟 · ' + (state.planBank === 'all' ? '全部可访问题库' : bankName(state.planBank));
     document.getElementById('plan-sum-min').textContent = planned + ' 分钟';
     document.getElementById('plan-sum-total').textContent = budget + ' 分钟';
   }
-  function addDays(d, n) { var x = new Date(d.getTime()); x.setDate(x.getDate() + n); return x; }
 
-  /* ---------- 提分推荐 ---------- */
-  function recoPool() {
-    var diffNum = state.diff === '不限难度' ? 0 : parseInt(state.diff, 10);
-    return QUESTIONS.filter(function (q) {
-      if (state.type && q.type !== state.type) return false;
-      if (state.tag && q.tag !== state.tag) return false;
-      if (diffNum && q.difficulty !== diffNum) return false;   /* 启用具体难度时排除未分级题 */
-      return true;
+  /* ---------- 提分推荐：基于真实 250+ 题库与 reviewQueue ---------- */
+  function reviewByQuestionMap() {
+    var map = {};
+    S.reviewQueue().forEach(function (r) {
+      if (r.questionId) map['id:' + r.questionId] = r;
+      if (r.stem) map['st:' + r.bankId + '::' + S.normStem(r.stem)] = r;
     });
+    return map;
   }
-  function priorityOf(q) {
-    if (q.mistakes > 0) return { p: 100 + Math.min(q.mistakes, 20), reason: '错题待复习', cls: 'bad' };
-    if (q.stability != null && q.stability < 1.5) return { p: 90, reason: '薄弱', cls: 'warn' };
-    if (q.due) return { p: 80, reason: '复习到期', cls: 'brand' };
-    if (!q.last) return { p: 50, reason: '新题覆盖', cls: 'plain' };
-    return { p: 20, reason: '巩固练习', cls: 'plain' };
+  function findRowForQuestion(q, rmap) {
+    return rmap['id:' + q.id] || rmap['st:' + q.bankId + '::' + S.normStem(q.stem)] || null;
+  }
+  function priorityOf(q, row, seen) {
+    if (row && row.reasons.indexOf('mistakes') > -1 && !S.reviewKilled(row)) {
+      return { p: 100 + Math.min(row.mistakeCount || 1, 20), reason: '错题待复习', cls: 'bad', bucket: 'due' };
+    }
+    var weak = row && ((row.reasons.indexOf('weak') > -1) || (row.stability != null && row.stability < 1.5));
+    if (weak && !S.reviewKilled(row)) {
+      return { p: 90, reason: '薄弱', cls: 'warn', bucket: 'weak' };
+    }
+    if (row && S.reviewDue(row)) {
+      return { p: 80, reason: '复习到期', cls: 'brand', bucket: 'due' };
+    }
+    if (!seen[q.id]) {
+      return { p: 50, reason: '新题覆盖', cls: 'plain', bucket: 'new' };
+    }
+    return { p: 20, reason: '巩固练习', cls: 'plain', bucket: 'weak' };
   }
   function renderReco() {
-    var pool = recoPool();
-    var excluded = QUESTIONS.length - pool.length;
+    var diffNum = state.diff === '不限难度' ? 0 : parseInt(state.diff, 10);
+    var seen = S.seenQuestionIds ? S.seenQuestionIds() : {};
+    var rmap = reviewByQuestionMap();
+    var allAvail = accessibleList(state.bank || undefined);
+    var excludedByDiff = 0;
+
+    var pool = [];
+    allAvail.forEach(function (q) {
+      if (state.type && q.type !== state.type) return;
+      if (state.chapter && (q.chapter || '') !== state.chapter) return;
+      if (state.tag && (!(q.tags && q.tags.indexOf(state.tag) > -1))) return;
+      if (diffNum && Number(q.difficulty) !== diffNum) { excludedByDiff++; return; }
+      var row = findRowForQuestion(q, rmap);
+      if (row && S.reviewKilled(row)) return;
+      var pr = priorityOf(q, row, seen);
+      if (pr.bucket === 'new' && !state.onNew) return;
+      if (pr.bucket === 'weak' && !state.onWeak) return;
+      if (pr.bucket === 'due' && !state.onDue) return;
+      pool.push({ q: q, row: row, pr: pr });
+    });
+
+    pool.sort(function (a, b) {
+      return (b.pr.p - a.pr.p) || String(a.q.id).localeCompare(String(b.q.id));
+    });
+
+    var limit = Math.max(1, Number(state.limit) || 10);
+    var wantNew = Math.round(limit * state.ratio / 100);
+    var news = pool.filter(function (x) { return x.pr.bucket === 'new'; });
+    var reviews = pool.filter(function (x) { return x.pr.bucket !== 'new'; });
+    var chosen = [];
+    var takeNew = Math.min(news.length, wantNew);
+    var takeRev = Math.min(reviews.length, limit - takeNew);
+    chosen = reviews.slice(0, takeRev).concat(news.slice(0, takeNew));
+    if (chosen.length < limit) {
+      var used = {}; chosen.forEach(function (x) { used[x.q.id] = 1; });
+      pool.forEach(function (x) {
+        if (chosen.length < limit && !used[x.q.id]) chosen.push(x);
+      });
+    }
+    chosen.sort(function (a, b) { return b.pr.p - a.pr.p; });
+    state.currentReco = chosen;
+
+    var badge = document.getElementById('rc-filter-badge');
+    if (state.chapter) {
+      badge.hidden = false;
+      badge.innerHTML = '当前按薄弱章节筛选：<b>' + esc(state.chapter) + '</b> <button class="link-btn" type="button" onclick="EEdiag.clearChapter()">清除章节筛选</button>';
+    } else badge.hidden = true;
+
     var ex = document.getElementById('rc-excluded');
-    if (state.diff !== '不限难度' && excluded > 0) {
+    if (diffNum && excludedByDiff > 0) {
       ex.hidden = false;
-      ex.textContent = '已排除 ' + excluded + ' 道不满足筛选的题（启用具体难度时，未分级题一并排除）。';
+      ex.textContent = '启用难度筛选后已排除 ' + excludedByDiff + ' 道其他难度或未分级题。';
     } else ex.hidden = true;
 
-    var keep = { new: state.onNew, weak: state.onWeak, due: state.onDue };
-    var list = pool.filter(function (q) {
-      var r = priorityOf(q).reason;
-      if (r === '新题覆盖' && !keep.new) return false;
-      if ((r === '薄弱' || r === '巩固练习') && !keep.weak) return false;
-      if ((r === '复习到期' || r === '错题待复习') && !keep.due) return false;
-      return true;
-    });
-    var newCount = list.filter(function (q) { return !q.last; }).length;
-    var wantNew = Math.round(state.limit * state.ratio / 100);
-    if (newCount > wantNew) list = list.filter(function (q, i) { return q.last || i < wantNew; });
-    list.sort(function (a, b) { return priorityOf(b).p - priorityOf(a).p; });
-    list = list.slice(0, state.limit);
+    document.getElementById('rc-note').textContent = chosen.length + ' 题 · 新题占比 ' + state.ratio + '% · 可直达练习';
+    var startBtn = document.getElementById('rc-start');
+    startBtn.disabled = !chosen.length;
+    startBtn.textContent = chosen.length ? ('开始推荐 ' + chosen.length + ' 题') : '暂无推荐';
 
-    document.getElementById('rc-note').textContent = list.length + ' 题 · 新题占比 ' + state.ratio + '% · 纯确定性规则';
-    document.getElementById('rc-start').disabled = !list.length;
-    document.getElementById('rc-host').innerHTML = list.length ? list.map(function (q) {
-      var pr = priorityOf(q);
-      var facts = [];
-      if (q.mistakes) facts.push('错题 <b>' + q.mistakes + '</b> 次');
-      if (q.correct) facts.push('连续对 <b>' + q.correct + '</b> 次');
-      if (q.last) facts.push('上次作答 <b>' + q.last + '</b>'); else facts.push('从未作答');
-      facts.push('稳定度 <b>' + (q.stability == null ? '—' : q.stability.toFixed(1)) + '</b>');
-      facts.push('到期 <b>' + (q.due || '未调度') + '</b>');
-      facts.push('难度 <b>' + q.difficulty + '</b>');
+    var showLimit = state.recoExpanded ? chosen.length : 5;
+    var visible = chosen.slice(0, showLimit);
+    var moreWrap = document.getElementById('rc-more-wrap');
+    var moreBtn = document.getElementById('rc-more-btn');
+    var moreNote = document.getElementById('rc-more-note');
+    if (chosen.length > 5) {
+      moreWrap.hidden = false;
+      moreBtn.textContent = state.recoExpanded ? '收起列表' : ('展开剩余 ' + (chosen.length - 5) + ' 题');
+      moreNote.textContent = '「开始推荐」会带走全部 ' + chosen.length + ' 道组合题';
+    } else {
+      moreWrap.hidden = true;
+    }
+
+    document.getElementById('rc-host').innerHTML = visible.length ? visible.map(function (item) {
+      var q = item.q, row = item.row, pr = item.pr;
+      var facts = ['<span>' + esc(bankName(q.bankId)) + '</span>'];
+      if (row && row.mistakeCount) facts.push('错题 <b>' + row.mistakeCount + '</b> 次');
+      if (row && row.consecutiveCorrect) facts.push('连对 <b>' + row.consecutiveCorrect + '</b>');
+      if (row && row.stability != null) facts.push('稳定度 <b>' + Number(row.stability).toFixed(1) + '</b>');
+      else facts.push(seen[q.id] ? '已做过' : '未做过');
+      facts.push('难度 <b>' + (q.difficulty || '—') + '</b>');
       return '<div class="list-row ee-row-top" data-q="' + esc(q.id) + '">' +
         '<span class="ee-qno">' + esc(q.type) + '</span>' +
         '<span class="list-main"><span class="list-title ee-stem od-clamp-2">' + esc(q.stem) + '</span>' +
-        '<span class="reco-reason"><span class="tag ' + pr.cls + '">' + pr.reason + '</span></span>' +
+        '<span class="reco-reason"><span class="tag ' + pr.cls + '">' + esc(pr.reason) + '</span>' +
+        (q.chapter ? '<span>' + esc(q.chapter) + '</span>' : '') + '</span>' +
         '<span class="reco-facts">' + facts.join('<span aria-hidden="true">·</span>') + '</span></span>' +
         '<span class="list-side">' +
         '<button class="btn btn-sm btn-quiet" type="button" onclick="EEdiag.openDetail(\'' + esc(q.id) + '\', this)">详情</button>' +
-        '<button class="btn btn-sm" type="button" onclick="EEdiag.startOne(\'' + esc(q.id) + '\', this)">开始</button>' +
+        '<button class="btn btn-sm" type="button" onclick="EEdiag.startOne(\'' + esc(q.id) + '\', this)">练习</button>' +
         '</span></div>';
     }).join('') : '<div class="empty">' +
       '<div class="empty-mark"><svg class="od-icon" aria-hidden="true"><use href="#i-target"/></svg></div>' +
       '<div class="empty-title">当前筛选下没有推荐</div>' +
-      '<div class="empty-desc">三个来源开关都关掉，或筛选条件太窄。打开任一开关，或把筛选放宽。</div>' +
+      '<div class="empty-desc">来源开关关闭或筛选条件过窄。点击下方重置筛选即可恢复推荐。</div>' +
       '<div class="empty-actions"><button class="btn btn-sm" type="button" onclick="EEdiag.resetReco()">重置筛选</button></div></div>';
   }
 
-  /* ---------- 学习记录：桌面表格 + 手机专用列表 ---------- */
-  var MODE_NAMES = { exam: '模考', practice: '练习', review: '复习' };
-  /* 两个率与报告页同一把尺子（CR-06）：得分率分母是全场客观题满分（含未作答），
-     正确率分母只含已答客观题。缺分母时显示「暂无数据」，不用 0% / 100% 填充。 */
+  /* ---------- 学习记录 ---------- */
   function rateOf(r) {
     if (r.rate != null) return r.rate + '%';
-    if (r.full != null && r.score != null) return Math.round(r.score / r.full * 100) + '%';
-    /* 早期练习报告把 score 存成百分比、没有 full；仅在这种情况下沿用旧语义 */
+    if (r.full != null && r.score != null && r.full > 0) return Math.round(r.score / r.full * 100) + '%';
     if (r.full == null && r.score != null && r.total != null) return Math.round(r.score) + '%';
     return '—';
   }
-  /* 客观题数量不沿用旧字段：有逐题明细就按 items 重算，没有才退回 objTotal。 */
   function objCountOf(r) {
     var items = r.items || [];
     if (items.length) return items.filter(function (it) { return isObjItem(it); }).length;
@@ -1130,7 +1209,6 @@ window.EEdiag = (function () {
       return answered ? Math.round(ok / answered * 100) + '%' : '暂无数据';
     }
     if (r.accObj != null) return r.accObj + '%';
-    if (r.answeredObj) return Math.round((Number(r.answeredObjCorrect) || 0) / Number(r.answeredObj) * 100) + '%';
     return '暂无数据';
   }
   function scoreOf(r) {
@@ -1143,14 +1221,14 @@ window.EEdiag = (function () {
     var rows = [];
     S.reports().forEach(function (r) {
       rows.push({
-        at: r.at, kind: r.kind || 'practice', bank: bankName(r.bankId), bankId: r.bankId,
+        at: r.at, kind: r.kind || 'practice', title: r.title || '', bank: bankName(r.bankId), bankId: r.bankId,
         objN: objCountOf(r), totalN: totalCountOf(r),
         score: scoreOf(r), rate: rateOf(r), acc: accOf(r), id: r.id, live: false
       });
     });
     S.sessions().forEach(function (s) {
       rows.push({
-        at: s.updatedAt || s.startedAt, kind: s.kind, mode: '进行中 · ' + (s.mode || '顺序练习'),
+        at: s.updatedAt || s.startedAt, kind: s.kind, title: s.title || '', mode: '进行中 · ' + (s.mode || '顺序练习'),
         bank: bankName(s.bankId), bankId: s.bankId,
         objN: null, totalN: s.total || 0, score: '—', rate: '—', acc: '—', id: s.id, live: true
       });
@@ -1159,7 +1237,6 @@ window.EEdiag = (function () {
     rows.sort(function (a, b) { return String(b.at).localeCompare(String(a.at)); });
     return rows;
   }
-  /* 定位手段：关键字 + 日期范围 + 题库 + 学习模式，与模考成绩报告同一套筛选语义 */
   function inRecordRange(r) {
     if (state.lrDate === 'all') return true;
     var t = new Date(String(r.at || '').replace(' ', 'T')).getTime();
@@ -1179,7 +1256,7 @@ window.EEdiag = (function () {
       if (!inRecordRange(r)) return false;
       if (state.lrBank !== 'all' && r.bankId !== state.lrBank) return false;
       if (!inRecordMode(r)) return false;
-      if (q && (r.bank + ' ' + r.mode + ' ' + r.at).toLowerCase().indexOf(q) < 0) return false;
+      if (q && (r.bank + ' ' + r.title + ' ' + r.mode + ' ' + r.at).toLowerCase().indexOf(q) < 0) return false;
       return true;
     });
   }
@@ -1193,7 +1270,6 @@ window.EEdiag = (function () {
     var loading = document.getElementById('lr-loading');
     var tableWrap = document.getElementById('lr-table-wrap');
     var mobile = document.getElementById('lr-mobile');
-    /* 几百条记录时，筛一次要重排整张表：先给出明确的加载态，再在同一帧之后渲染 */
     if (showLoading) {
       if (loading) loading.hidden = false;
       if (tableWrap) tableWrap.hidden = true;
@@ -1208,21 +1284,18 @@ window.EEdiag = (function () {
 
     var all = recordRows();
     var list = filteredRecords();
-    /* 条件收窄时不翻页：筛选一变就回到第一屏，不保留上一次加载出来的页 */
     var shown = Math.min(state.lrShown, list.length);
     var rows = list.slice(0, shown);
     var emptyText = all.length
-      ? '没有符合当前筛选的学习记录。放宽日期、换一个题库、清空关键字，或把模式切回「全部模式」。'
-      : '还没有已交卷的记录。做一组练习或一场模考，报告会落库并在这里按时间倒序回看。';
-    var countText = function (r) {
-      return r.objN == null ? '— / ' + r.totalN : r.objN + ' / ' + r.totalN;
-    };
+      ? '没有符合当前筛选的学习记录。'
+      : '还没有已交卷的记录。完成一次练习或模考后会保存在这里。';
+    var countText = function (r) { return r.objN == null ? '— / ' + r.totalN : r.objN + ' / ' + r.totalN; };
 
     document.getElementById('lr-body').innerHTML = rows.length ? rows.map(function (r) {
       return '<tr>' +
         '<td data-label="时间" class="mono col-date">' + esc(r.at) + '</td>' +
         '<td data-label="模式" class="col-status">' + esc(r.mode) + '</td>' +
-        '<td data-label="题库" class="col-name">' + esc(r.bank) + '</td>' +
+        '<td data-label="题库" class="col-name">' + esc(r.title || r.bank) + '</td>' +
         '<td data-label="题数（客观 / 共）" class="num col-num">' + countText(r) + '</td>' +
         '<td data-label="得分" class="num col-num">' + esc(r.score) + '</td>' +
         '<td data-label="得分率" class="num col-num">' + esc(r.rate) + '</td>' +
@@ -1233,10 +1306,10 @@ window.EEdiag = (function () {
 
     document.getElementById('lr-mobile').innerHTML = rows.length ? rows.map(function (r) {
       return '<div class="list-row ee-row-top">' +
-        '<span class="list-main"><span class="list-title">' + esc(r.mode) + '</span>' +
+        '<span class="list-main"><span class="list-title">' + esc(r.title || r.mode) + '</span>' +
         '<span class="list-meta"><span class="mono">' + esc(r.at) + '</span><span>' + esc(r.bank) + '</span></span>' +
         '<span class="list-meta"><span>' + countText(r) + '</span>' +
-        (r.live ? '<span>得分待交卷</span>' : '<span>得分 ' + esc(r.score) + '</span><span>得分率 ' + esc(r.rate) + '</span><span>正确率 ' + esc(r.acc) + '</span>') +
+        (r.live ? '<span>进行中</span>' : '<span>得分 ' + esc(r.score) + '</span><span>得分率 ' + esc(r.rate) + '</span>') +
         '</span></span>' +
         '<span class="list-side"><a class="btn btn-sm btn-quiet" href="' + recordHref(r) + '">' + (r.live ? '继续' : '回看') + '</a></span>' +
         '</div>';
@@ -1254,11 +1327,8 @@ window.EEdiag = (function () {
     var rest = list.length - shown;
     foot.hidden = !list.length;
     more.hidden = rest <= 0;
-    note.textContent = rest > 0
-      ? '还有 ' + rest + ' 条未显示'
-      : (list.length < all.length ? '已显示全部 ' + list.length + ' 条命中记录' : '');
+    note.textContent = rest > 0 ? '还有 ' + rest + ' 条未显示' : '';
   }
-  /* 空态里的「重置筛选」与三个下拉、关键字是同一组条件，不引入第二份筛选状态 */
   function resetRecords() {
     state.lrDate = 'all'; state.lrBank = 'all'; state.lrMode = 'all'; state.lrQ = ''; state.lrShown = LR_PAGE;
     document.getElementById('lr-date').value = 'all';
@@ -1270,25 +1340,35 @@ window.EEdiag = (function () {
 
   /* ---------- 详情抽屉 ---------- */
   function openDetail(qid, trigger) {
-    var q = byId(qid);
+    var q = S.question(qid);
     if (!q) return;
-    var pr = priorityOf(q);
+    var rmap = reviewByQuestionMap();
+    var row = findRowForQuestion(q, rmap);
+    var seen = S.seenQuestionIds ? S.seenQuestionIds() : {};
+    var pr = priorityOf(q, row, seen);
+    var optsHtml = (q.options && q.options.length)
+      ? '<div class="opts ee-mt-4">' + q.options.map(function (op, i) {
+          var key = String.fromCharCode(65 + i);
+          var isAns = q.answer && q.answer.indexOf(key) > -1;
+          return '<div class="opt' + (isAns ? ' is-right' : '') + '"><span class="opt-key">' + key + '</span><span class="opt-text">' + esc(op) + '</span></div>';
+        }).join('') + '</div>' : '';
+
     document.getElementById('detail-title').textContent = '题目详情';
     document.getElementById('detail-body').innerHTML =
-      '<div class="q-meta"><span>' + esc(q.type) + '</span><span>' + esc(bankName(q.bankId)) + '</span><span>' + esc(q.tag) + '</span></div>' +
+      '<div class="q-meta"><span>' + esc(q.type) + '</span><span>' + esc(bankName(q.bankId)) + '</span>' +
+      (q.chapter ? '<span>' + esc(q.chapter) + '</span>' : '') + '</div>' +
       '<p class="q-stem">' + esc(q.stem) + '</p>' +
-      '<div><div class="rule-label">推荐依据</div>' +
-      '<p class="explain-body"><span class="tag ' + pr.cls + '">' + pr.reason + '</span> ' + reasonText(q, pr) + '</p></div>' +
-      '<div><div class="rule-label">可核查细节</div><div class="kv ee-mt-4">' +
-      '<span class="kv-key">错题次数</span><span class="kv-val mono">' + q.mistakes + '</span>' +
-      '<span class="kv-key">连续答对</span><span class="kv-val mono">' + q.correct + '</span>' +
-      '<span class="kv-key">上次作答</span><span class="kv-val mono">' + (q.last || '从未作答') + '</span>' +
-      '<span class="kv-key">稳定度</span><span class="kv-val mono">' + (q.stability == null ? '—' : q.stability.toFixed(1)) + '</span>' +
-      '<span class="kv-key">到期日</span><span class="kv-val mono">' + (q.due || '未调度') + '</span>' +
-      '<span class="kv-key">难度</span><span class="kv-val mono">' + q.difficulty + '</span>' +
-      '</div></div>' +
-      '<div class="notice info"><svg class="od-icon" aria-hidden="true"><use href="#i-info"/></svg>' +
-      '<div class="notice-body">难度只依据题目标注，不按你的作答推断；已斩杀与已归档的题不会出现在推荐里。</div></div>';
+      optsHtml +
+      '<div class="ee-mt-4"><div class="rule-label">推荐依据</div>' +
+      '<p class="explain-body"><span class="tag ' + pr.cls + '">' + esc(pr.reason) + '</span> ' + esc(reasonText(q, row, pr)) + '</p></div>' +
+      '<div class="ee-mt-4"><div class="rule-label">当前状态</div><div class="kv ee-mt-4">' +
+      '<span class="kv-key">累计错误</span><span class="kv-val mono">' + (row ? (row.mistakeCount || 0) : 0) + ' 次</span>' +
+      '<span class="kv-key">连续答对</span><span class="kv-val mono">' + (row ? (row.consecutiveCorrect || 0) : 0) + ' 次</span>' +
+      '<span class="kv-key">记忆稳定度</span><span class="kv-val mono">' + (row && row.stability != null ? Number(row.stability).toFixed(1) : '未调度') + '</span>' +
+      '<span class="kv-key">下次到期</span><span class="kv-val mono">' + (row && row.due ? row.due : '—') + '</span>' +
+      '<span class="kv-key">标签</span><span class="kv-val">' + esc((q.tags || []).join(' / ') || '无') + '</span>' +
+      '</div></div>';
+
     var go = document.getElementById('detail-go');
     go.textContent = '开始这道题';
     go.onclick = function () { closeDetail(); startOne(qid, trigger); };
@@ -1299,79 +1379,66 @@ window.EEdiag = (function () {
     drawer.hidden = false;
     drawer.querySelector('button').focus();
   }
-  function reasonText(q, pr) {
-    if (pr.reason === '错题待复习') return '这道题错了 ' + q.mistakes + ' 次仍未清除，优先级最高。';
-    if (pr.reason === '薄弱') return '稳定度只有 ' + q.stability.toFixed(1) + '，记忆不牢，先巩固再推新题。';
-    if (pr.reason === '复习到期') return 'FSRS 卡片 ' + q.due + ' 到期，属于当前可执行复习集合。';
-    if (pr.reason === '新题覆盖') return '还没做过这道题，按题库顺序纳入新题覆盖。';
-    return '这道题已经稳定掌握，作为低优先级巩固练习。';
+  function reasonText(q, row, pr) {
+    if (pr.reason === '错题待复习') return '这道题累计错了 ' + ((row && row.mistakeCount) || 1) + ' 次仍未清除，优先安排重做。';
+    if (pr.reason === '薄弱') return '当前已标薄弱或稳定度低于 1.5，建议先巩固。';
+    if (pr.reason === '复习到期') return 'FSRS 卡片到期（' + ((row && row.due) || '今天') + '），已计入可执行复习集合。';
+    if (pr.reason === '新题覆盖') return '这道题还没有作答记录，按覆盖计划排入。';
+    return '作为巩固练习，帮你保持高难度题的手感。';
   }
   function closeDetail() {
-    var scrim = document.getElementById('detail-scrim');
-    var drawer = document.getElementById('detail-drawer');
-    scrim.hidden = true;
-    drawer.hidden = true;
-    var t = drawer._trigger;
+    document.getElementById('detail-scrim').hidden = true;
+    document.getElementById('detail-drawer').hidden = true;
+    var t = document.getElementById('detail-drawer')._trigger;
     if (t && t.isConnected) t.focus();
   }
-  document.addEventListener('click', function (e) {
-    if (e.target && e.target.id === 'detail-scrim') closeDetail();
-  });
+  document.addEventListener('click', function (e) { if (e.target && e.target.id === 'detail-scrim') closeDetail(); });
   document.addEventListener('keydown', function (e) {
-    if (e.key !== 'Escape') return;
-    if (document.querySelector('dialog[open]')) return;
+    if (e.key !== 'Escape' || document.querySelector('dialog[open]')) return;
     var d = document.getElementById('detail-drawer');
     if (d && !d.hidden) closeDetail();
   });
 
-  /* ---------- 开始：统一走同一个开始决策门 ---------- */
-  /* 统一 ctx 构造（三处 reviewCtx 同构：home / review / diagnosis）。
-     字段固定为 kind / mode / bankId / rowIds / total / title / scope；
-     mode 是冲突判定键（CR-14 只按 mode）。原来这里缺 mode 字段，且 bankId 硬写成 b_rk
-     ——冲突判定拿不到 mode 就永远对不上，复习页发起的会话因此被判成「不冲突」。 */
-  function reviewCtx(mode, ids, scope) {
+  /* ---------- 开始会话统一入口（支持跨库 'multi' + questionIds + CR-14 决策） ---------- */
+  function resolveBankId(items) {
+    var ids = {};
+    items.forEach(function (it) { if (it && it.bankId) ids[it.bankId] = 1; });
+    var keys = Object.keys(ids);
+    if (!keys.length) return 'b_rk';
+    return keys.length === 1 ? keys[0] : 'multi';
+  }
+  function buildSessionPayload(ctx, replace) {
     return {
-      kind: mode === '薄弱练习' ? 'practice' : 'review',
-      mode: mode,
-      bankId: bankIdOfRows(ids) || 'b_rk',
-      rowIds: ids,
-      total: ids.length,
-      title: mode + ' · ' + ids.length + ' 题 · 学习档案',
-      scope: scope || (mode + ' · ' + ids.length + ' 题')
+      kind: ctx.kind,
+      bankId: ctx.bankId,
+      mode: ctx.mode,
+      title: ctx.title || (ctx.mode + ' · ' + ctx.total + ' 题'),
+      total: ctx.total,
+      rowIds: ctx.rowIds || [],
+      questionIds: ctx.questionIds || [],
+      index: 0, done: 0,
+      answers: {}, selections: {}, ratings: {}, flags: {}, elapsed: 0,
+      params: { mode: ctx.mode, scope: ctx.scope },
+      origin: { page: 'diagnosis.html', href: 'diagnosis.html' + location.search, label: '学习档案' },
+      replace: !!replace
     };
   }
-  function bankIdOfRows(ids) {
-    for (var i = 0; i < (ids || []).length; i++) {
-      var row = S.reviewRow(ids[i]);
-      if (row) return row.bankId;
-    }
-    return null;
-  }
   function openStart(ctx, trigger) {
-    /* 冲突判定走 store 的唯一实现（S.sessionConflicts，只按 mode），
-       与本页原来那句 「S.sessions('review') 里筛 mode」不再各写一份 */
     var same = S.sessionConflicts(ctx);
     if (!same.length) {
-      var s = S.startSession({
-        kind: ctx.kind, bankId: ctx.bankId, mode: ctx.mode, title: ctx.title || '',
-        total: ctx.total, rowIds: ctx.rowIds, index: 0, done: 0,
-        answers: {}, selections: {}, ratings: {}, flags: {}, elapsed: 0,
-        params: { mode: ctx.mode, scope: ctx.scope },
-        origin: { page: 'diagnosis.html', href: 'diagnosis.html' + location.search, label: '学习档案' },
-        replace: true
-      });
-      if (!s || !s.id) { eeToast('这次学习没能建立，稍后再试'); return; }
+      var s = S.startSession(buildSessionPayload(ctx, false));
+      if (!s || !s.id) { eeToast('会话建立失败，请重试'); return; }
       location.href = 'practice.html?sid=' + encodeURIComponent(s.id);
       return;
     }
     document.getElementById('dg-start-scope').textContent = ctx.scope || '—';
-    document.getElementById('dg-start-mode').textContent = ctx.mode;
+    document.getElementById('dg-start-mode').textContent = S.canonMode ? (S.canonMode(ctx.mode) + '（' + ctx.mode + '）') : ctx.mode;
     document.getElementById('dg-start-list').innerHTML = same.map(function (s) {
-      return '<div class="list-row static"><span class="list-main"><span class="list-title">' + esc(bankName(s.bankId)) + '</span>' +
+      return '<div class="list-row static"><span class="list-main"><span class="list-title">' + esc(s.title || bankName(s.bankId)) + '</span>' +
         '<span class="list-meta"><span>' + esc(s.mode) + '</span><span class="mono">已答 ' + (s.done || 0) + ' / ' + (s.total || 0) + '</span></span></span>' +
-        '<span class="list-side"><span class="tag brand">复习</span></span></div>';
+        '<span class="list-side"><span class="tag brand">进行中</span></span></div>';
     }).join('');
-    document.getElementById('dlg-start-title').textContent = '有未完成的学习会话';
+    document.getElementById('dlg-start-title').textContent = '有同模式未完成会话';
     document.getElementById('dg-start-resume').onclick = function () {
       var last = same[same.length - 1];
       eeDialog.close(document.getElementById('dlg-start'));
@@ -1379,74 +1446,118 @@ window.EEdiag = (function () {
     };
     document.getElementById('dg-start-new').onclick = function () {
       eeDialog.close(document.getElementById('dlg-start'));
-      var ns = S.startSession({
-        kind: ctx.kind, bankId: ctx.bankId, mode: ctx.mode, title: ctx.title || '',
-        total: ctx.total, rowIds: ctx.rowIds, index: 0, done: 0,
-        answers: {}, selections: {}, ratings: {}, flags: {}, elapsed: 0,
-        params: { mode: ctx.mode, scope: ctx.scope },
-        origin: { page: 'diagnosis.html', href: 'diagnosis.html' + location.search, label: '学习档案' },
-        replace: true
-      });
-      if (!ns || !ns.id) { eeToast('这次学习没能建立，稍后再试'); return; }
+      var ns = S.startSession(buildSessionPayload(ctx, true));
+      if (!ns || !ns.id) { eeToast('会话建立失败，请重试'); return; }
       location.href = 'practice.html?sid=' + encodeURIComponent(ns.id);
     };
     eeDialog.open('dlg-start', trigger || document.activeElement);
   }
+
   function startPlan(i, btn) {
-    var p = planParams();
-    var keep = planScope(p.bank);
-    var defs = [
-      { mode: '到期复习', get: function () { return executableRows().filter(keep); } },
-      { mode: '错题重做', get: function () { return mistakeRows().filter(keep); } },
-      { mode: '薄弱练习', get: function () { return weakRows().filter(keep); } },
-      { mode: '顺序练习', get: function () { return []; } },
-      { mode: '', get: function () { return []; } },
-      { mode: '查漏补缺', get: function () { return killedRows().filter(keep); } },
-      { mode: '', get: function () { return []; } }
-    ];
-    var d = defs[i % 7];
-    if (!d || !d.mode) { eeToast('这个条目只是跳转入口，不直接开始会话'); return; }
-    var rows = d.get();
-    if (!rows.length) { eeToast('今天这一项没有安排'); return; }
-    openStart(reviewCtx(d.mode, rows.map(function (r) { return r.id; }), d.mode + ' · ' + rows.length + ' 题 · 学习档案'), btn);
+    var d = planDefs()[i % 7];
+    if (!d || d.aux) { eeToast('该日程为跳转入口'); return; }
+    var cap = Math.max(5, Math.round((state.planMinutes || 30) / 1.2));
+    if (d.questions) {
+      var qs = d.questions().slice(0, cap);
+      if (!qs.length) { eeToast('当前范围内没有未做过的新题'); return; }
+      openStart({
+        kind: d.kind,
+        mode: d.mode,
+        bankId: resolveBankId(qs),
+        questionIds: qs.map(function (q) { return q.id; }),
+        rowIds: [],
+        total: qs.length,
+        title: d.title + ' · ' + qs.length + ' 题',
+        scope: '计划 · ' + d.title + ' · ' + qs.length + ' 题'
+      }, btn);
+      return;
+    }
+    var rows = d.rows ? d.rows().slice(0, cap) : [];
+    if (!rows.length) { eeToast('这一项今天没有安排题目'); return; }
+    openStart({
+      kind: d.kind,
+      mode: d.mode,
+      bankId: resolveBankId(rows),
+      rowIds: rows.map(function (r) { return r.id; }),
+      questionIds: rows.map(function (r) { return r.questionId; }).filter(Boolean),
+      total: rows.length,
+      title: d.title + ' · ' + rows.length + ' 题',
+      scope: '计划 · ' + d.title + ' · ' + rows.length + ' 题'
+    }, btn);
   }
+
   function startReco(btn) {
-    var rows = S.reviewQueue().filter(function (r) { return r.reasons.indexOf('killed') < 0 && bankReachable(r.bankId); });
-    if (!rows.length) { eeToast('现在没有可开始的题'); return; }
-    openStart(reviewCtx('错题重做', rows.map(function (r) { return r.id; }), '提分推荐 · ' + rows.length + ' 题'), btn);
+    var list = state.currentReco || [];
+    if (!list.length) { eeToast('当前筛选下没有可开始的推荐题'); return; }
+    var hasReview = list.some(function (x) { return x.pr.bucket === 'due' || x.pr.bucket === 'weak'; });
+    openStart({
+      kind: hasReview ? 'review' : 'practice',
+      mode: hasReview ? '错题重做' : '顺序练习',
+      bankId: resolveBankId(list.map(function (x) { return x.q; })),
+      questionIds: list.map(function (x) { return x.q.id; }),
+      rowIds: list.map(function (x) { return x.row ? x.row.id : null; }).filter(Boolean),
+      total: list.length,
+      title: '提分推荐 · ' + list.length + ' 题',
+      scope: '提分推荐 · ' + list.length + ' 题'
+    }, btn);
   }
+
   function startOne(qid, btn) {
-    var q = byId(qid);
+    var q = S.question(qid);
     if (!q) return;
-    var rows = S.reviewQueue().filter(function (r) { return r.stem === q.stem && r.reasons.indexOf('killed') < 0; });
-    if (!rows.length) { eeToast('这道题还没进入复习队列，先从今天页做一次就会进来'); return; }
-    openStart(reviewCtx('错题重做', rows.map(function (r) { return r.id; }), '这道题 · ' + q.stem.slice(0, 18)), btn);
+    var row = findRowForQuestion(q, reviewByQuestionMap());
+    var isRev = row && !S.reviewKilled(row);
+    openStart({
+      kind: isRev ? 'review' : 'practice',
+      mode: isRev ? '错题重做' : '顺序练习',
+      bankId: q.bankId,
+      questionIds: [q.id],
+      rowIds: row ? [row.id] : [],
+      total: 1,
+      title: '单题强化 · ' + q.stem.slice(0, 16),
+      scope: bankName(q.bankId) + ' · ' + q.stem.slice(0, 18)
+    }, btn);
   }
-  /* 薄弱点一行 → 直接定位到提分推荐的对应筛选，不停在列表页 */
+
   function jumpReco(kind, value) {
     if (kind === 'tag') {
       state.tag = value;
+      state.chapter = '';
       var t = document.getElementById('rc-tag');
       if (t) t.value = value;
+    } else if (kind === 'chapter') {
+      state.chapter = value;
     } else {
       state.type = value;
       var y = document.getElementById('rc-type');
       if (y) y.value = value;
     }
     renderReco();
-    var sec = document.getElementById('rc-title');
-    if (sec && sec.scrollIntoView) sec.scrollIntoView({ block: 'start' });
-    var focus = document.getElementById(kind === 'tag' ? 'rc-tag' : 'rc-type');
-    if (focus) focus.focus();
+    var sec = document.getElementById('rc-panel') || document.getElementById('rc-title');
+    if (sec) {
+      var rect = sec.getBoundingClientRect();
+      window.scrollTo({ top: Math.max(0, window.scrollY + rect.top - 72), behavior: 'smooth' });
+    }
+    eeToast('已按「' + value + '」定位提分推荐');
   }
+  function clearChapter() { state.chapter = ''; renderReco(); }
+
   function applyPlan() {
+    state.planDays = parseInt(document.getElementById('plan-days').value, 10) || 7;
+    state.planMinutes = parseInt(document.getElementById('plan-minutes').value, 10) || 30;
+    state.planBank = document.getElementById('plan-banks').value || 'all';
+    if (S.updateStudyPlan) {
+      S.updateStudyPlan({ days: state.planDays, minutes: state.planMinutes, bankId: state.planBank });
+    }
     eeDialog.close(document.getElementById('dlg-plan'));
     renderPlan();
-    eeToast('已按新参数重算剩余任务，已完成进度保留');
+    eeToast('已按新参数重算并保存学习计划');
   }
+
   function resetReco() {
-    state.type = ''; state.tag = ''; state.diff = '不限难度'; state.ratio = 50;
+    state.bank = ''; state.type = ''; state.tag = ''; state.chapter = ''; state.diff = '不限难度'; state.ratio = 50;
     state.onNew = state.onWeak = state.onDue = true;
+    document.getElementById('rc-bank').value = '';
     document.getElementById('rc-type').value = '';
     document.getElementById('rc-tag').value = '';
     document.getElementById('rc-diff').value = '不限难度';
@@ -1458,36 +1569,62 @@ window.EEdiag = (function () {
     });
     renderReco();
   }
-  function retry() { renderAll(); eeToast('已重新计算趋势'); }
+  function retry() { renderAll(); eeToast('已重新计算学习统计'); }
 
-  /* ---------- 控件联动 ---------- */
   function fillSelects() {
-    var typeSel = document.getElementById('rc-type');
-    typeSel.innerHTML = '<option value="">不限题型</option>' + TYPES.map(function (t) { return '<option>' + t + '</option>'; }).join('');
-    var tags = {};
-    QUESTIONS.forEach(function (q) { tags[q.tag] = 1; });
-    var tagSel = document.getElementById('rc-tag');
-    tagSel.innerHTML = '<option value="">不限标签</option>' + Object.keys(tags).map(function (t) { return '<option>' + t + '</option>'; }).join('');
-    var diffSel = document.getElementById('rc-diff');
-    diffSel.innerHTML = DIFFS.map(function (d) { return '<option>' + d + '</option>'; }).join('');
-    var bankSel = document.getElementById('plan-banks');
-    bankSel.innerHTML = '<option>全部可访问题库</option>' + S.banks({ archived: false }).map(function (b) {
-      return '<option>' + esc(b.name) + '</option>';
+    var avail = accessibleList();
+    var types = {}, tags = {};
+    avail.forEach(function (q) {
+      if (q.type) types[q.type] = 1;
+      (q.tags || []).forEach(function (t) { tags[t] = 1; });
+    });
+    var bankSel = document.getElementById('rc-bank');
+    var prevBank = state.bank;
+    bankSel.innerHTML = '<option value="">全部题库</option>' + S.banks({ archived: false }).map(function (b) {
+      return '<option value="' + esc(b.id) + '">' + esc(b.name) + '</option>';
     }).join('');
-    fillRecordSelects();
-  }
-  /* 学习记录三组筛选：日期 / 题库 / 学习模式，选项来自真实记录，不写死 */
-  function fillRecordSelects() {
+    bankSel.value = prevBank;
+
+    var typeSel = document.getElementById('rc-type');
+    typeSel.innerHTML = '<option value="">不限题型</option>' + Object.keys(types).map(function (t) {
+      return '<option value="' + esc(t) + '">' + esc(t) + '</option>';
+    }).join('');
+    typeSel.value = state.type;
+
+    var tagSel = document.getElementById('rc-tag');
+    tagSel.innerHTML = '<option value="">不限标签</option>' + Object.keys(tags).sort().map(function (t) {
+      return '<option value="' + esc(t) + '">' + esc(t) + '</option>';
+    }).join('');
+    tagSel.value = state.tag;
+
+    var diffSel = document.getElementById('rc-diff');
+    diffSel.innerHTML = DIFFS.map(function (d) { return '<option value="' + esc(d) + '">' + esc(d) + '</option>'; }).join('');
+    diffSel.value = state.diff;
+
+    var pBankSel = document.getElementById('plan-banks');
+    pBankSel.innerHTML = '<option value="all">全部可访问题库</option>' + S.banks({ archived: false }).map(function (b) {
+      return '<option value="' + esc(b.id) + '">' + esc(b.name) + '</option>';
+    }).join('');
+    pBankSel.value = state.planBank || 'all';
+    document.getElementById('plan-days').value = String(state.planDays || 7);
+    document.getElementById('plan-minutes').value = String(state.planMinutes || 30);
+
     document.getElementById('lr-date').innerHTML = LR_RANGES.map(function (r) {
       return '<option value="' + r.v + '">' + r.t + '</option>';
     }).join('');
+    document.getElementById('lr-date').value = state.lrDate;
+
     document.getElementById('lr-bank').innerHTML = '<option value="all">全部题库</option>' + S.banks().map(function (b) {
       return '<option value="' + esc(b.id) + '">' + esc(b.name) + '</option>';
     }).join('');
+    document.getElementById('lr-bank').value = state.lrBank;
+
     document.getElementById('lr-mode').innerHTML = LR_MODES.map(function (m) {
       return '<option value="' + m.v + '">' + m.t + '</option>';
     }).join('');
+    document.getElementById('lr-mode').value = state.lrMode;
   }
+
   document.getElementById('window-seg').addEventListener('click', function (e) {
     var b = e.target.closest ? e.target.closest('[data-window]') : null;
     if (!b) return;
@@ -1498,6 +1635,7 @@ window.EEdiag = (function () {
     renderOverview();
     renderTrend();
     renderCoverage();
+    renderWeakPoints();
   });
   document.querySelectorAll('[data-ratio]').forEach(function (b) {
     b.addEventListener('click', function () {
@@ -1508,10 +1646,13 @@ window.EEdiag = (function () {
       renderReco();
     });
   });
-  ['rc-type', 'rc-tag', 'rc-limit', 'rc-diff'].forEach(function (id) {
+  ['rc-bank', 'rc-type', 'rc-tag', 'rc-limit', 'rc-diff'].forEach(function (id) {
     document.getElementById(id).addEventListener('change', function (e) {
-      if (id === 'rc-limit') state.limit = parseInt(e.target.value, 10);
-      else state[id === 'rc-type' ? 'type' : id === 'rc-tag' ? 'tag' : 'diff'] = e.target.value;
+      if (id === 'rc-limit') state.limit = parseInt(e.target.value, 10) || 10;
+      else if (id === 'rc-bank') state.bank = e.target.value;
+      else if (id === 'rc-type') state.type = e.target.value;
+      else if (id === 'rc-tag') state.tag = e.target.value;
+      else if (id === 'rc-diff') state.diff = e.target.value;
       renderReco();
     });
   });
@@ -1521,11 +1662,18 @@ window.EEdiag = (function () {
       renderReco();
     });
   });
-  ['plan-days', 'plan-minutes', 'plan-banks'].forEach(function (id) {
-    document.getElementById(id).addEventListener('change', renderPlan);
+  document.getElementById('rc-more-btn').addEventListener('click', function () {
+    state.recoExpanded = !state.recoExpanded;
+    renderReco();
   });
-  /* 学习记录：筛选一变就回到第一屏（条件收窄时不翻页），「加载更多」只往后追加。
-     记录多时先给加载态，再渲染；筛选与加载都不改变「回看」链接的精确落点。 */
+  ['plan-days', 'plan-minutes', 'plan-banks'].forEach(function (id) {
+    document.getElementById(id).addEventListener('change', function () {
+      var days = parseInt(document.getElementById('plan-days').value, 10) || 7;
+      var mins = parseInt(document.getElementById('plan-minutes').value, 10) || 30;
+      document.getElementById('plan-sum-total').textContent = (days * mins) + ' 分钟';
+    });
+  });
+
   function recordsAreLarge() { return (S.reports().length + S.sessions().length) > 40; }
   ['lr-date', 'lr-bank', 'lr-mode'].forEach(function (id) {
     document.getElementById(id).addEventListener('change', function (e) {
@@ -1547,7 +1695,6 @@ window.EEdiag = (function () {
   document.getElementById('lr-more').addEventListener('click', function () {
     state.lrShown += LR_PAGE;
     renderRecords(recordsAreLarge());
-    /* 追加后按钮可能消失：焦点移回计数，不停在一个已不存在的控件上 */
     if (document.getElementById('lr-more').hidden) document.getElementById('lr-count').focus();
   });
 
@@ -1563,6 +1710,8 @@ window.EEdiag = (function () {
     renderReco();
     renderRecords(false);
     document.getElementById('side-due').textContent = String(executableRows().length);
+    var sm = document.getElementById('side-mistakes');
+    if (sm) sm.textContent = String(mistakeRows().length);
     document.getElementById('side-sessions').textContent = String(S.sessions().length);
   }
 
@@ -1571,8 +1720,8 @@ window.EEdiag = (function () {
 
   return {
     openDetail: openDetail, closeDetail: closeDetail, startPlan: startPlan, startReco: startReco,
-    startOne: startOne, jumpReco: jumpReco, applyPlan: applyPlan, resetReco: resetReco,
-    resetRecords: resetRecords, retry: retry, renderAll: renderAll
+    startOne: startOne, jumpReco: jumpReco, clearChapter: clearChapter, applyPlan: applyPlan,
+    resetReco: resetReco, resetRecords: resetRecords, retry: retry, renderAll: renderAll
   };
 })();
 </script>

@@ -570,7 +570,7 @@ window.EEreview = (function () {
   var batchCtx = null;
   var selection = {};      /* 选择集：按题目行 id 记住，与当前筛选解耦 */
   var limits = {};         /* view:bank → 已显示的题数 */
-  var collapsed = {};      /* view:bank → true 时收起题目列表 */
+  var expanded = {};       /* view:bank → true 时展开题目列表（默认折叠以防多库长列表） */
 
   /* 题干 → 选项 / 答案 / 解析（与练习 runner 同一份真题载荷） */
   var PAYLOAD = {
@@ -591,22 +591,30 @@ window.EEreview = (function () {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
   }
-  function bankName(id) { var b = S.bank(id); return b ? b.name : '未知题库'; }
+  function bankName(id) { return S.bankName ? S.bankName(id) : ((S.bank(id) && S.bank(id).name) || '未知题库'); }
   /* 集合口径全产品唯一（CR-05）：到期 / 斩杀 / 归档 / 访问权四个判定都在 store 里 */
   function dueTime(row) { return S.reviewDueAt(row); }
   function isDueNow(row) { return S.reviewDue(row); }
-  function alive(row) { return !S.reviewKilled(row); }
-
-  /* 每个视图、每个题库的题量都直接取自 store 的同一组方法。 */
+  /* 每个视图、每个题库的题量都直接取自 store 的同一组方法（CR-05 四腿只在 store 定义一次：
+     到期 / 斩杀 / 归档 / 访问权；错题、薄弱、斩杀三组同样剔除失去访问权的库）。 */
   function viewRows(view, bankId) {
     if (view === 'due') return S.executableReview(bankId || undefined);
-    if (view === 'mistakes') return S.reviewQueue(bankId || null, 'mistakes').filter(alive);
-    if (view === 'weak') return S.reviewQueue(bankId || null, 'weak').filter(alive);
-    return S.reviewQueue(bankId || null).filter(function (r) { return S.reviewKilled(r); });
+    if (view === 'mistakes') return S.mistakes(bankId);
+    if (view === 'weak') return S.weak(bankId);
+    return S.killed(bankId);
   }
-  function allRows(view) { return viewRows(view, state.bank); }
+  function allRows(view) {
+    var base = viewRows(view, state.bank);
+    if (view === 'due') return refineDue(base);
+    if (view === 'mistakes') {
+      var cause = document.getElementById('mistakes-cause');
+      var want = cause ? cause.value : '全部错因';
+      if (want && want !== '全部错因') return base.filter(function (r) { return (r.cause || '未标注') === want; });
+    }
+    return base;
+  }
   function totalRows(view) { return viewRows(view, null); }
-  /* 分组顺序：可访问题库按题库顺序在前；已归档但有行的题库附在后面 */
+  /* 分组顺序：仅展示有当前视图题目的可访问题库（定向焦点时保留焦点库），已归档但有行的附在后面 */
   function banksFor(view) {
     var accessible = S.banks({ archived: false });
     var rows = totalRows(view);
@@ -618,8 +626,8 @@ window.EEreview = (function () {
       if (b) extras.push(b);
     });
     var list = accessible.concat(extras);
-    if (state.bank) list = list.filter(function (b) { return b.id === state.bank; });
-    return list;
+    if (state.bank) return list.filter(function (b) { return b.id === state.bank; });
+    return list.filter(function (b) { return groupRows(view, b.id).length > 0; });
   }
   /* 待复习的搜索与原因筛选是页内细化，不改变分组来源的计数口径 */
   function refineDue(rows) {
@@ -702,18 +710,22 @@ window.EEreview = (function () {
   function unweak(rowId) {
     var row = S.reviewRow(rowId);
     if (!row) return;
-    setReason(rowId, 'weak', false);
-    var left = S.reviewRow(rowId).reasons.filter(function (r) { return r !== 'weak'; });
-    eeToast(left.length ? '已取消薄弱标记' : '已取消薄弱标记，这道题暂时不在任何复习视图里');
+    var next = S.clearWeak ? S.clearWeak(rowId) : null;
+    if (!next) setReason(rowId, 'weak', false);
+    var cur = S.reviewRow(rowId);
+    var left = cur ? cur.reasons.filter(function (r) { return r !== 'weak'; }) : [];
+    eeToast(left.length ? '已取消薄弱标记（保留原有错题/到期状态）' : '已取消薄弱标记');
     renderAll();
   }
   function restore(rowId) {
     var row = S.reviewRow(rowId);
     if (!row) return;
-    var reasons = row.reasons.filter(function (r) { return r !== 'killed'; });
-    if (!reasons.length) reasons = ['weak'];
-    S.updateReviewRow(row.id, { reasons: reasons, killed_at: null });
-    eeToast('已恢复，题目回到复习队列');
+    if (S.restoreRow) S.restoreRow(row.id);
+    else {
+      var reasons = row.reasons.filter(function (r) { return r !== 'killed'; });
+      S.updateReviewRow(row.id, { reasons: reasons, killed_at: null });
+    }
+    eeToast('已恢复，按原有状态继续调度');
     renderAll();
   }
   function rowActions(view, row) {
@@ -785,7 +797,8 @@ window.EEreview = (function () {
   function renderGroup(view, bank) {
     var base = viewRows(view, bank.id);
     var list = groupRows(view, bank.id);
-    var hidden = !!collapsed[view + ':' + bank.id];
+    var isOpen = !!state.bank || !!expanded[view + ':' + bank.id];
+    var hidden = !isOpen;
     var limit = limits[view + ':' + bank.id] || PAGE;
     var shown = list.slice(0, limit);
     var rest = list.length - shown.length;
@@ -947,9 +960,9 @@ window.EEreview = (function () {
     var el = document.getElementById('side-sessions');
     if (el) el.textContent = String(n);
   }
-  /* 题库被删后会话已无法继续，与今天页 / 模考页口径一致 */
+  /* 题库被删后会话已无法继续；'multi' 跨库会话保留 */
   function liveSessions() {
-    return S.sessions().filter(function (s) { return !!S.bank(s.bankId); });
+    return S.sessions().filter(function (s) { return s.bankId === 'multi' || !!S.bank(s.bankId); });
   }
 
   function renderAll() {
@@ -975,7 +988,7 @@ window.EEreview = (function () {
   }
   function toggleGroup(view, bankId) {
     var key = view + ':' + bankId;
-    collapsed[key] = !collapsed[key];
+    expanded[key] = !expanded[key];
     renderGroups(view);
   }
 
@@ -1085,28 +1098,38 @@ window.EEreview = (function () {
     var usable = paramsUsable(ctx);
     var r = usable ? syncStart() : { ok: true, count: ctx.rowIds.length, order: null };
     if (!r.ok) return;                    /* 非法题量留在面板里说明，不进入下一步 */
+    var liveCtx = usable ? Object.assign({}, ctx, { mode: startParams.order }) : ctx;
+    var conflicts = conflictsFor(liveCtx);
     eeDialog.close(document.getElementById('dlg-start'));
     var rows = ctx.rowIds.slice();
     if (usable && r.count < rows.length) rows = rows.slice(0, r.count);
+    var qids = rows.map(function (id) {
+      var row = S.reviewRow(id);
+      return row ? row.questionId : null;
+    }).filter(Boolean);
     var created = S.startSession({
-      kind: ctx.kind || 'review', bankId: ctx.bankId, mode: ctx.mode,
+      kind: ctx.kind || 'review', bankId: ctx.bankId, mode: usable ? startParams.order : ctx.mode,
       order: r.order || undefined,
       title: ctx.title || '',
-      total: rows.length, rowIds: rows, index: 0, done: 0,
+      total: rows.length, rowIds: rows, questionIds: qids, index: 0, done: 0,
       answers: {}, selections: {}, ratings: {}, flags: {}, elapsed: 0,
-      params: { mode: ctx.mode, scope: ctx.scope, count: rows.length, order: r.order || '' },
+      params: { mode: usable ? startParams.order : ctx.mode, scope: ctx.scope, count: rows.length, order: r.order || '' },
       origin: { page: 'review.html', href: 'review.html' + location.search, label: '复习页' },
-      replace: true
+      replace: conflicts.length > 0
     });
     if (!created || !created.id) { eeToast('这次复习没能建立，稍后再试'); return; }
     location.href = 'practice.html?sid=' + encodeURIComponent(created.id);
   }
   function reviewCtx(mode, rowList, scope) {
     var ids = rowList.map(function (r) { return r.id; });
+    var banks = {};
+    rowList.forEach(function (r) { if (r.bankId) banks[r.bankId] = 1; });
+    var keys = Object.keys(banks);
+    var bankId = !keys.length ? 'b_rk' : (keys.length === 1 ? keys[0] : 'multi');
     return {
       kind: kindForMode(mode),
       mode: mode,
-      bankId: rowList.length ? rowList[0].bankId : 'b_rk',
+      bankId: bankId,
       rowIds: ids,
       total: ids.length,
       title: mode + ' · ' + ids.length + ' 题 · 复习',
@@ -1124,7 +1147,7 @@ window.EEreview = (function () {
     openStart(reviewCtx(VIEW_MODE[view], rows, (state.bank ? bankName(state.bank) : '全部库') + ' · ' + VIEW_LABEL[view] + ' ' + rows.length + ' 题'), btn);
   }
   function startBank(view, bankId, btn) {
-    var rows = viewRows(view, bankId);
+    var rows = groupRows(view, bankId);
     if (!rows.length) return;
     openStart(reviewCtx(VIEW_MODE[view], rows, bankName(bankId) + ' · ' + VIEW_LABEL[view] + ' ' + rows.length + ' 题'), btn);
   }
@@ -1138,18 +1161,33 @@ window.EEreview = (function () {
   function openDetail(rowId, trigger) {
     var row = S.reviewRow(rowId);
     if (!row) return;
-    var p = payloadFor(row.stem);
-    var html = '<div class="q-meta"><span>' + esc(typeLabel(row)) + '</span><span>' + esc(bankName(row.bankId)) + '</span></div>' +
-      '<p class="q-stem">' + esc(row.stem) + '</p>' +
+    var q = (row.questionId && S.question(row.questionId)) || (S.questionByStem ? S.questionByStem(row.stem, row.bankId) : null);
+    var p = q ? null : payloadFor(row.stem);
+    var html = '<div class="q-meta"><span>' + esc(q ? q.type : typeLabel(row)) + '</span><span>' + esc(bankName(row.bankId)) + '</span>' +
+      (q && q.chapter ? '<span>' + esc(q.chapter) + '</span>' : '') + '</div>' +
+      '<p class="q-stem">' + esc(q ? q.stem : row.stem) + '</p>' +
       '<div><div class="rule-label">复习状态</div>' +
       '<div class="kv ee-mt-4">' +
-      '<span class="kv-key">原因</span><span class="kv-val">' + (reasonKeys(row).map(function (k) { return REASON_LABEL[k]; }).join('、') || '已斩杀') + '</span>' +
+      '<span class="kv-key">原因</span><span class="kv-val">' + (reasonKeys(row).map(function (k) { return REASON_LABEL[k]; }).join('、') || (S.reviewKilled(row) ? '已斩杀' : '巩固')) + '</span>' +
       '<span class="kv-key">到期</span><span class="kv-val mono">' + esc(dueText(row)) + '</span>' +
-      '<span class="kv-key">状态</span><span class="kv-val">' + (row.reasons.indexOf('killed') > -1 ? '已斩杀' : (isDueNow(row) ? '已到期' : '未到期')) + '</span>' +
+      '<span class="kv-key">状态</span><span class="kv-val">' + (S.reviewKilled(row) ? '已斩杀' : (isDueNow(row) ? '已到期' : '未到期')) + '</span>' +
       '<span class="kv-key">稳定度</span><span class="kv-val mono">' + rowStability(row) + '</span>' +
-      '<span class="kv-key">错题次数</span><span class="kv-val mono">' + (row.mistake_count || 0) + '</span>' +
+      '<span class="kv-key">错题次数</span><span class="kv-val mono">' + (row.mistake_count || row.mistakeCount || 0) + '</span>' +
+      '<span class="kv-key">连续答对</span><span class="kv-val mono">' + (row.consecutive_correct || row.consecutiveCorrect || 0) + ' / 2</span>' +
       '</div></div>';
-    if (p) {
+    if (q && q.options && q.options.length) {
+      html += '<div><div class="rule-label">选项与解析</div><div class="ee-mt-4">' +
+        q.options.map(function (op, i) {
+          var key = String.fromCharCode(65 + i);
+          var isRight = q.answer && q.answer.indexOf(key) > -1;
+          return '<div class="opt' + (isRight ? ' is-right' : '') + '"><span class="opt-key">' + key + '</span><span class="opt-text">' + esc(op) + '</span></div>';
+        }).join('') + '</div></div>' +
+        '<div><div class="rule-label">标准答案</div><p class="explain-body"><span class="mono">' + esc(q.answer || '—') + '</span></p></div>' +
+        (q.explain ? '<div><div class="rule-label">解析</div><p class="explain-body">' + esc(q.explain) + '</p></div>' : '');
+    } else if (q) {
+      html += '<div><div class="rule-label">参考答案</div><p class="explain-body"><span class="mono">' + esc(q.answer || '—') + '</span></p></div>' +
+        (q.explain ? '<div><div class="rule-label">解析</div><p class="explain-body">' + esc(q.explain) + '</p></div>' : '');
+    } else if (p) {
       html += '<div><div class="rule-label">选项</div><div class="ee-mt-4">' +
         p.options.map(function (o) {
           return '<div class="opt"><span class="opt-key">' + o[0] + '</span><span class="opt-text">' + esc(o[1]) + '</span></div>';
@@ -1158,7 +1196,7 @@ window.EEreview = (function () {
         '<div><div class="rule-label">官方解析</div><p class="explain-body">' + esc(p.explain) + '</p></div>';
     } else {
       html += '<div class="notice info"><svg class="od-icon" aria-hidden="true"><use href="#i-info"/></svg>' +
-        '<div class="notice-body">这道题的选项与解析在练习会话里查看；此处只呈现它的复习调度状态。</div></div>';
+        '<div class="notice-body">这道题未关联完整题面，仅保留个人复习状态。</div></div>';
     }
     document.getElementById('detail-body').innerHTML = html;
     var go = document.getElementById('detail-go');
@@ -1202,8 +1240,11 @@ window.EEreview = (function () {
   function confirmKill() {
     var row = S.reviewRow(killId);
     eeDialog.close(document.getElementById('dlg-kill'));
-    if (row) S.updateReviewRow(row.id, { reasons: ['killed'], killed_at: nowStamp() });
-    eeToast('已斩杀，题目离开复习队列');
+    if (row) {
+      if (S.killRow) S.killRow(row.id);
+      else S.updateReviewRow(row.id, { killed_at: nowStamp(), reasons: row.reasons.concat(['killed']) });
+    }
+    eeToast('已斩杀（原有错因、错题次数与排期已保留，恢复后自动延续）');
     killId = null;
     renderAll();
   }
@@ -1278,7 +1319,8 @@ window.EEreview = (function () {
         ok++;
       } else if (kind === 'kill') {
         if (S.reviewKilled(row)) { noop++; return; }
-        S.updateReviewRow(id, { reasons: ['killed'], killed_at: nowStamp() });
+        if (S.killRow) S.killRow(id);
+        else S.updateReviewRow(id, { reasons: row.reasons.concat(['killed']), killed_at: nowStamp() });
         ok++;
       } else if (kind === 'weak') {
         if (row.reasons.indexOf('weak') > -1) { noop++; return; }
@@ -1300,17 +1342,18 @@ window.EEreview = (function () {
     renderAll();
   }
   function unweakSilent(id, add) {
+    if (!add && S.clearWeak) { S.clearWeak(id); return; }
     var row = S.reviewRow(id);
     if (!row) return;
     var reasons = row.reasons.filter(function (r) { return r !== 'weak'; });
-    if (add) reasons.push('weak');
+    if (add && reasons.indexOf('weak') < 0) reasons.push('weak');
     S.updateReviewRow(id, { reasons: reasons });
   }
   function restoreSilent(id) {
+    if (S.restoreRow) { S.restoreRow(id); return; }
     var row = S.reviewRow(id);
     if (!row) return;
     var reasons = row.reasons.filter(function (r) { return r !== 'killed'; });
-    if (!reasons.length) reasons = ['weak'];
     S.updateReviewRow(id, { reasons: reasons, killed_at: null });
   }
 
@@ -1455,21 +1498,19 @@ window.EEreview = (function () {
     var hostId = HOSTS[tabName];
     var host = hostId ? document.getElementById(hostId) : null;
     if (!host) return false;
-    var el = host.querySelector('[data-row="' + rowId + '"]');
-    if (!el) {
-      var row = S.reviewRow(rowId);
-      if (row) {
-        var key = tabName + ':' + row.bankId;
-        limits[key] = Math.max(limits[key] || PAGE, groupRows(tabName, row.bankId).length);
-        collapsed[key] = false;
-        renderGroups(tabName);
-        el = host.querySelector('[data-row="' + rowId + '"]');
-      }
+    var row = S.reviewRow(rowId);
+    if (row) {
+      var key = tabName + ':' + row.bankId;
+      limits[key] = Math.max(limits[key] || PAGE, groupRows(tabName, row.bankId).length);
+      expanded[key] = true;
+      renderGroups(tabName);
     }
+    var el = host.querySelector('[data-row="' + rowId + '"]');
     if (!el) return false;
     el.classList.add('is-target');
     el.setAttribute('tabindex', '-1');
-    el.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    var rect = el.getBoundingClientRect();
+    window.scrollTo({ top: Math.max(0, window.scrollY + rect.top - Math.round(window.innerHeight / 3)), behavior: 'smooth' });
     el.focus({ preventScroll: true });
     return true;
   }

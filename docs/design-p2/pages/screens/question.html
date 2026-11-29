@@ -263,6 +263,11 @@
           <p class="page-sub" id="q-sub">—</p>
         </div>
         <div class="page-actions">
+          <div class="od-cluster" id="q-seq-nav" aria-label="上下题切换">
+            <a class="btn btn-sm btn-quiet" id="q-prev-btn" href="#">上一题</a>
+            <span class="hint mono" id="q-seq-pos">—</span>
+            <a class="btn btn-sm btn-quiet" id="q-next-btn" href="#">下一题</a>
+          </div>
           <a class="btn btn-primary" id="q-practice" href="practice.html">
             <svg class="od-icon" aria-hidden="true"><use href="#i-play"/></svg>练习这道题
           </a>
@@ -1311,6 +1316,9 @@
     $('#q-archive-label').textContent = archived ? '恢复' : '归档';
     $('#q-archive-btn').querySelector('use').setAttribute('href', archived ? '#i-restore' : '#i-archive');
 
+    /* 上一题 / 下一题（遵循工作区最近保存的筛选与排序） */
+    renderSeqNav();
+
     /* 练习入口 */
     $('#q-practice').setAttribute('href', practiceUrl(current.bankId, current.id));
 
@@ -1323,6 +1331,58 @@
 
     renderConflict();
     gateAll();
+  }
+
+  function workspaceSequence() {
+    if (!current) return [];
+    var bankId = current.bankId;
+    var ws = S.view.load(S.view.key('workspace', bankId)) || {};
+    var qs = S.questions(bankId, { archived: ws.showArchived ? undefined : false });
+    if (ws.q) {
+      var k = String(ws.q).trim().toLowerCase();
+      qs = qs.filter(function (q) {
+        return (q.stem || '').toLowerCase().indexOf(k) > -1 || (q.chapter || '').toLowerCase().indexOf(k) > -1;
+      });
+    }
+    if (ws.type && ws.type !== 'all') qs = qs.filter(function (q) { return q.type === ws.type; });
+    if (ws.diff && ws.diff !== 'all') qs = qs.filter(function (q) { return String(q.difficulty) === String(ws.diff); });
+    if (ws.chapter && ws.chapter !== 'all') {
+      if (ws.chapter === '__none__') qs = qs.filter(function (q) { return !q.chapter; });
+      else qs = qs.filter(function (q) { return (q.chapter || '') === ws.chapter || (q.chapter || '').indexOf(ws.chapter + '/') === 0; });
+    }
+    if (ws.tag && ws.tag !== 'all') qs = qs.filter(function (q) { return q.tags && q.tags.indexOf(ws.tag) > -1; });
+    if (!qs.some(function (q) { return q.id === current.id; })) {
+      qs = S.questions(bankId);
+    }
+    return qs;
+  }
+  function renderSeqNav() {
+    var prevBtn = $('#q-prev-btn'), nextBtn = $('#q-next-btn'), posEl = $('#q-seq-pos');
+    if (!prevBtn || !nextBtn || !posEl) return;
+    var list = workspaceSequence();
+    var idx = -1;
+    for (var i = 0; i < list.length; i++) if (list[i].id === current.id) { idx = i; break; }
+    if (idx < 0 || !list.length) {
+      posEl.textContent = '1 / 1';
+      prevBtn.classList.add('is-disabled'); prevBtn.setAttribute('aria-disabled', 'true'); prevBtn.href = '#';
+      nextBtn.classList.add('is-disabled'); nextBtn.setAttribute('aria-disabled', 'true'); nextBtn.href = '#';
+      return;
+    }
+    posEl.textContent = (idx + 1) + ' / ' + list.length;
+    var p = idx > 0 ? list[idx - 1] : null;
+    var n = idx < list.length - 1 ? list[idx + 1] : null;
+    if (p) {
+      prevBtn.href = 'question.html?id=' + encodeURIComponent(p.id) + '&bank=' + encodeURIComponent(p.bankId);
+      prevBtn.classList.remove('is-disabled'); prevBtn.removeAttribute('aria-disabled');
+    } else {
+      prevBtn.href = '#'; prevBtn.classList.add('is-disabled'); prevBtn.setAttribute('aria-disabled', 'true');
+    }
+    if (n) {
+      nextBtn.href = 'question.html?id=' + encodeURIComponent(n.id) + '&bank=' + encodeURIComponent(n.bankId);
+      nextBtn.classList.remove('is-disabled'); nextBtn.removeAttribute('aria-disabled');
+    } else {
+      nextBtn.href = '#'; nextBtn.classList.add('is-disabled'); nextBtn.setAttribute('aria-disabled', 'true');
+    }
   }
 
   /* ---------- 冲突渲染与处置 ---------- */
@@ -1342,43 +1402,54 @@
     conflict = null;
     editDraft = null;
     render();
-    toast('已载入对方版本（' + (current.version || 'v1') + '）');
+    /* 「使用对方版本」只在真的有这道题时才有对象；题目链接失效或没有当前题时
+       给准确说明，而不是拼一个 v1 的假版本号。 */
+    var cur = current && current.version;
+    toast(cur ? ('已载入对方版本（' + cur + '）') : '这道题已不可用；版本无法载入，先回到题库重选一道题');
   });
   $('#q-conflict-resume').addEventListener('click', function () {
     openEdit(this, editDraft);
   });
   $('#ver-conflict-open').addEventListener('click', function () {
-    $('#q-conflict-notice').scrollIntoView({ block: 'center' });
+    var box = $('#q-conflict-notice');
+    if (box) { var r = box.getBoundingClientRect(); window.scrollTo({ top: Math.max(0, window.scrollY + r.top - 80), behavior: 'smooth' }); }
     $('#q-conflict-mine').focus();
   });
 
   /* ---------- 权限 ---------- */
   function gateAll() {
-    var canEdit = S.can('question.edit');
-    var canArch = S.can('question.archive');
+    var bid = current ? current.bankId : undefined;
+    var canEdit = S.canInBank ? S.canInBank(bid, 'question.edit') : S.can('question.edit', bid);
+    var canArch = S.canInBank ? S.canInBank(bid, 'question.archive') : S.can('question.archive', bid);
+    var archRel = S.relevantInBank ? S.relevantInBank(bid, 'question.archive') : S.relevant('question.archive', bid);
+    var canCreate = S.can('question.create');
     var reasonEl = $('#q-gate-reason');
     var reasons = [];
-    if (!canEdit) reasons.push(S.denyReason('question.edit'));
-    if (!canArch) reasons.push(S.denyReason('question.archive'));
+    if (!canEdit) reasons.push(S.denyReason('question.edit', bid));
+    if (!canArch && archRel) reasons.push(S.denyReason('question.archive', bid));
     $('#q-edit-btn').disabled = !canEdit;
-    if (!canEdit) $('#q-edit-btn').title = S.denyReason('question.edit');
+    if (!canEdit) $('#q-edit-btn').title = S.denyReason('question.edit', bid);
+    $('#q-archive-btn').hidden = !archRel;
     $('#q-archive-btn').disabled = !canArch;
-    if (!canArch) $('#q-archive-btn').title = S.denyReason('question.archive');
-    reasonEl.textContent = reasons.join('；');
-    reasonEl.hidden = reasons.length === 0;
+    if (!canArch) $('#q-archive-btn').title = S.denyReason('question.archive', bid);
+    var restoreBtn = $('#q-restore-inline');
+    if (restoreBtn) restoreBtn.disabled = !canArch;
+    reasonEl.textContent = reasons.filter(Boolean).join('；');
+    reasonEl.hidden = reasons.filter(Boolean).length === 0;
     $('#qe-save').disabled = !canEdit;
-    if (!canEdit) $('#qe-save').title = S.denyReason('question.edit');
-    $('#copy-go').disabled = others0() || !S.can('question.create');
+    if (!canEdit) $('#qe-save').title = S.denyReason('question.edit', bid);
+    $('#copy-go').disabled = others0() || !canCreate;
   }
   function others0() {
-    return S.banks({ archived: false }).filter(function (b) { return b.id !== (current && current.bankId) && !b.readonly; }).length === 0;
+    return S.banks({ archived: false }).filter(function (b) { return b.id !== (current && current.bankId) && S.canInBank(b.id, 'question.create'); }).length === 0;
   }
 
   /* ---------- 行内绑定（每次渲染后重绑） ---------- */
   function bindInline() {
+    var bid = current ? current.bankId : undefined;
     $$('#kp-list .kp-del').forEach(function (b) {
       b.onclick = function () {
-        if (!S.can('question.edit')) { toast(S.denyReason('question.edit'), 'bad'); return; }
+        if (!S.canInBank(bid, 'question.edit')) { toast(S.denyReason('question.edit', bid), 'bad'); return; }
         var k = b.getAttribute('data-kp');
         var arr = kpOf(current.id);
         var i = arr.indexOf(k);
@@ -1664,10 +1735,11 @@
   }
   function doSave() {
     if (!current) return false;
-    if (!S.can('question.edit')) { toast(S.denyReason('question.edit'), 'bad'); return false; }
+    var bid = current.bankId;
+    if (!S.canInBank(bid, 'question.edit')) { toast(S.denyReason('question.edit', bid), 'bad'); return false; }
     if (!validateEdit()) {
       var firstErr = editDrawer.querySelector('.field-err:not([hidden])');
-      if (firstErr) firstErr.scrollIntoView({ block: 'center' });
+      if (firstErr) { var eb = $('#edit-drawer .drawer-body'); if (eb) eb.scrollTop = Math.max(0, firstErr.offsetTop - 48); }
       toast('请按提示补全必填项', 'bad');
       return false;
     }
@@ -1678,7 +1750,8 @@
       editDraft = d;
       closeDrawer(editDrawer, editScrim);
       render();
-      $('#q-conflict-notice').scrollIntoView({ block: 'center' });
+      var cb = $('#q-conflict-notice');
+      if (cb) { var r = cb.getBoundingClientRect(); window.scrollTo({ top: Math.max(0, window.scrollY + r.top - 80), behavior: 'smooth' }); }
       $('#q-conflict-mine').focus();
       return false;
     }
@@ -1813,7 +1886,7 @@
   var archDlg = $('#dlg-question-archive');
   $('#q-archive-btn').addEventListener('click', function () {
     if (!current) return;
-    if (!S.can('question.archive')) { toast(S.denyReason('question.archive'), 'bad'); return; }
+    if (!S.canInBank(current.bankId, 'question.archive')) { toast(S.denyReason('question.archive', current.bankId), 'bad'); return; }
     var archived = !!current.archived;
     var exams = S.sessions('exam').filter(function (s) { return s.bankId === current.bankId; });
     $('#qa-eyebrow').textContent = archived ? '恢复 · 重新参与练习' : '可恢复 · 移出练习';
@@ -1978,7 +2051,7 @@
   /* ---------- 跨端改动检测（file:// 下同源 storage 事件可用） ---------- */
   var lastSeen = current ? (current.version || 'v1') : null;
   window.addEventListener('storage', function (e) {
-    if (e.key !== 'eeStore.v3' || !current) return;
+    if (e.key !== 'eeStore.v4' || !current) return;
     var now = S.question(current.id);
     if (!now) return;
     var v = now.version || 'v1';

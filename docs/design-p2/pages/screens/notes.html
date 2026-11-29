@@ -248,6 +248,9 @@
               <svg class="od-icon" aria-hidden="true"><use href="#i-search"/></svg>
               <input class="input" type="search" placeholder="搜索标题与正文" aria-label="搜索资料" id="note-search">
             </label>
+            <select class="select select-sm" id="note-bank-filter" aria-label="按题库筛选">
+              <option value="all">全部题库</option>
+            </select>
             <!-- 资料类型是过滤条件（IA §三：segmented + URL），不是视图页签 -->
             <div class="segmented ee-filter" role="radiogroup" aria-label="资料类型" id="type-seg">
               <button class="segment" type="button" role="radio" aria-checked="true" data-panel="all">全部<span class="count" id="cnt-all">0</span></button>
@@ -860,18 +863,22 @@
     }
     function bankName(id) { return S.bankName(id); }
     function questionStem(qid) { var q = S.question(qid); return q ? q.stem : ''; }
-    function bodyOf(n) { return BODY[n.id] || (n.body && n.body.trim() ? n.body : n.title); }
+    function bodyOf(n) { return (n && n.body && n.body.trim()) ? n.body : ((n && BODY[n.id]) || (n && n.title) || ''); }
+    function relOf(n) {
+      if (!n) return { qid: '', tags: [] };
+      var seed = REL[n.id] || { qid: '', tags: [] };
+      return {
+        qid: n.qid !== undefined ? n.qid : (seed.qid || ''),
+        tags: Array.isArray(n.kpTags) ? n.kpTags : (seed.tags || [])
+      };
+    }
 
-    /* ---------- 视图状态（搜索词 / 类型筛选 / 选中资料） ----------
-       键按作用域写（规则 §4）：列表用 notes:list，单条资料用 notes:<noteId>。
-       列表的滚动位置记在 notes:list 的 y；单条资料的阅读位置记在它自己的键。
-       返回列表时恢复这两样，所以列表位置与选中态都留在原处。
-       深链 ?note=<id>：直接打开并高亮那一条，滚到它。 */
     var SCOPE_LIST = 'notes:list';
     var saved = S.view.load(SCOPE_LIST);
     var urlq = new URLSearchParams(location.search);
     var st = {
       q: urlq.get('q') != null ? urlq.get('q') : (saved.q || ''),
+      bank: urlq.get('bank') || saved.bank || 'all',
       tab: saved.tab || 'all',
       selected: urlq.get('note') || saved.selected || null,
       listY: saved.y || 0
@@ -894,7 +901,7 @@
     if (urlType && URL_PANEL[urlType]) st.tab = URL_PANEL[urlType];
     else if (urlType) { try { urlq.delete('type'); } catch (e) {} }
     function saveView() {
-      S.view.save(SCOPE_LIST, { q: st.q, tab: st.tab, selected: st.selected, y: st.listY });
+      S.view.save(SCOPE_LIST, { q: st.q, bank: st.bank, tab: st.tab, selected: st.selected, y: st.listY });
     }
     /* 筛选、搜索与选中都进 URL：刷新 / 后退 / 分享链接恢复同一视图（CR-16 / OP-502）。
        ?note= 只在阅读一条资料时出现，关闭阅读或返回列表即移除。 */
@@ -1169,7 +1176,7 @@
         return;
       }
       var km = KIND_META[kindOf(n)];
-      var rel = REL[n.id] || { qid: '', tags: [] };
+      var rel = relOf(n);
       titleEl.textContent = n.title;
       metaEl.textContent = km.label + ' · ' + (n.updatedAt || '') + ' · ' + bankName(n.bankId) + (n.starred ? ' · 已收藏' : '');
       body.textContent = bodyOf(n);
@@ -1246,7 +1253,7 @@
       if (!nid) { window.eeToast('先选一条资料', 'bad'); return; }
       if (!reader.hidden) { reader.hidden = true; }
       var n = S.note(nid);
-      var rel = REL[nid] || { qid: '', tags: [] };
+      var rel = relOf(n);
       currentId = nid;
       st.selected = nid;
       saveView();
@@ -1306,7 +1313,7 @@
     function renderAI() {
       var n = currentId ? S.note(currentId) : null;
       if (!n) { aiBody.innerHTML = '<div class="notice warn"><svg class="od-icon" aria-hidden="true"><use href="#i-alert-triangle"/></svg><div class="notice-body">先选一条资料。</div></div>'; return; }
-      var rel = REL[n.id] || { qid: '', tags: [] };
+      var rel = relOf(n);
       var html = '';
 
       /* 非 AI 替代路径（P-8 / FN-518）：常驻，不依赖配置 */
@@ -1332,7 +1339,19 @@
 
       var ctx = AI[rel.qid];
       if (!ctx) {
-        html += '<div class="notice warn" role="status"><svg class="od-icon" aria-hidden="true"><use href="#i-alert-triangle"/></svg><div class="notice-body"><div class="notice-title">这道题还没有解释版本</div><div>生成第一版，或先读官方解析。</div></div></div>';
+        var linkedQ = S.question(rel.qid);
+        if (linkedQ) {
+          ctx = AI[rel.qid] = {
+            stem: linkedQ.stem,
+            official: linkedQ.explain || ('标准答案：' + (linkedQ.answer || '—')),
+            versions: [
+              { id: 'o_' + rel.qid, source: 'OFFICIAL', at: linkedQ.updatedAt || '2026-11-20 10:00', text: linkedQ.explain || ('标准答案：' + (linkedQ.answer || '—')), adopted: true }
+            ]
+          };
+        }
+      }
+      if (!ctx) {
+        html += '<div class="notice warn" role="status"><svg class="od-icon" aria-hidden="true"><use href="#i-alert-triangle"/></svg><div class="notice-body"><div class="notice-title">这道题还没有解释版本</div><div>关联题目不存在或暂无解析。</div></div></div>';
         aiBody.innerHTML = html;
         return;
       }
@@ -1379,18 +1398,29 @@
       }
       html += '</div>';
 
-      /* 生成区：可选提问 + 两个入口（结果都写进版本列表，可见即可回看） */
-      html += '<div class="rule-label ee-mt-5">生成</div>' +
-        '<label class="field ee-mt-3">' +
-        '<span class="label">提问（可选）</span>' +
-        '<textarea class="textarea" id="ai-ask" rows="2" placeholder="例如：会话层和表示层的区别是什么？"></textarea>' +
-        '<span class="hint">每次生成都新起一版，历史版本一字不改。</span>' +
-        '</label>' +
-        '<div class="od-cluster ee-mt-3">' +
-        '<button class="btn btn-sm btn-primary" type="button" id="ai-gen-btn">生成解释</button>' +
-        '<button class="btn btn-sm" type="button" id="ai-web-btn">联网核查</button>' +
-        '<a class="btn btn-sm btn-quiet" href="settings.html?section=ai">去配置 AI</a>' +
-        '</div>';
+      var stCfg = (S.settings && S.settings()) || {};
+      var defsCfg = (S.instanceDefaults && S.instanceDefaults()) || {};
+      var aiMode = stCfg.aiMode || 'default';
+      var aiReady = aiMode === 'custom' ? !!(stCfg.aiKey || stCfg.aiEndpoint) : (aiMode === 'default' && defsCfg.aiEnabled !== false);
+      html += '<div class="rule-label ee-mt-5">生成</div>';
+      if (aiMode === 'off') {
+        html += '<div class="notice info ee-mt-3"><svg class="od-icon" aria-hidden="true"><use href="#i-info"/></svg>' +
+          '<div class="notice-body"><div class="notice-title">你已在设置中关闭 AI</div><div>历史版本、官方解析与个人资料仍可正常浏览。<a class="link-btn" href="settings.html">AI 设置</a></div></div></div>';
+      } else if (!aiReady) {
+        html += '<div class="notice info ee-mt-3"><svg class="od-icon" aria-hidden="true"><use href="#i-cpu"/></svg>' +
+          '<div class="notice-body"><div class="notice-title">尚未配置 AI 服务</div><div>配置模型地址或密钥后可生成补充解释与联网核查。<a class="link-btn" href="settings.html">去配置</a></div></div></div>';
+      } else {
+        html += '<label class="field ee-mt-3">' +
+          '<span class="label">提问（可选）</span>' +
+          '<textarea class="textarea" id="ai-ask" rows="2" placeholder="例如：核心考点和常见干扰项怎么区分？"></textarea>' +
+          '<span class="hint">每次生成都新起一版，历史版本一字不改。</span>' +
+          '</label>' +
+          '<div class="od-cluster ee-mt-3">' +
+          '<button class="btn btn-sm btn-primary" type="button" id="ai-gen-btn">生成解释</button>' +
+          '<button class="btn btn-sm" type="button" id="ai-web-btn">联网核查</button>' +
+          '<a class="btn btn-sm btn-quiet" href="settings.html?section=ai">AI 设置</a>' +
+          '</div>';
+      }
 
       aiBody.innerHTML = html;
     }
@@ -1399,14 +1429,17 @@
     document.addEventListener('click', function (e) {
       var gen = e.target.closest ? e.target.closest('#ai-gen-btn') : null;
       if (gen) {
+        if (!navigator.onLine) { window.eeToast('当前处于离线状态，无法发起 AI 生成', 'bad'); return; }
         if (!aiQid || !AI[aiQid]) { window.eeToast('先关联一道题目', 'bad'); return; }
         var ask = document.getElementById('ai-ask');
         var q = ask && ask.value.trim() ? ask.value.trim() : '';
         var ctx = AI[aiQid];
+        var mdl = (S.settings && S.settings().aiModel) || '默认模型';
         ctx.versions.unshift({
-          id: 'a' + Date.now(), source: 'AI', at: '2026-11-25 09:58', provider: '兼容 OpenAI 接口 · gpt-4o-mini',
-          adopted: false, text: q ? ('针对提问「' + q + '」：会话层管对话控制与同步，不定义安全机制；安全服务定义在网络层、传输层与应用层。本题选会话层。') : '重新生成：选会话层。网络层（IPSec）、传输层（TLS）与应用层可提供安全服务，会话层只负责对话控制与同步。',
-          refs: [{ note: currentId, seg: '正文', frag: '会话层：不适合提供相应的安全服务' }]
+          id: 'a' + Date.now(), source: 'AI', at: '刚刚', provider: mdl,
+          adopted: false,
+          text: (q ? ('针对提问「' + q + '」：') : '') + '结合官方解析：' + (ctx.official || '重点核对题干关键词与易混选项差异。'),
+          refs: currentId ? [{ note: currentId, seg: '资料正文', frag: bodyOf(S.note(currentId)).slice(0, 24) }] : []
         });
         if (ask) ask.value = '';
         renderAI();
@@ -1415,6 +1448,7 @@
       }
       var web = e.target.closest ? e.target.closest('#ai-web-btn') : null;
       if (web) {
+        if (!navigator.onLine) { window.eeToast('当前离线，联网核查需要网络连接', 'bad'); return; }
         if (!aiQid || !AI[aiQid]) { window.eeToast('先关联一道题目', 'bad'); return; }
         AI[aiQid].versions.unshift({
           id: 'w' + Date.now(), source: 'WEB', at: '2026-11-25 10:02', status: 'VERIFIED',
@@ -1457,7 +1491,8 @@
       }
       if ((t = e.target.closest('[data-cite-jump]'))) {
         var cites = document.getElementById('ai-cites');
-        if (cites) cites.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        var bodyBox = aiDrawer ? aiDrawer.querySelector('.drawer-body') : null;
+        if (cites && bodyBox) bodyBox.scrollTop = Math.max(0, cites.offsetTop - 16);
         return;
       }
       if ((t = e.target.closest('[data-adopt]'))) {
@@ -1503,7 +1538,7 @@
       if (idx < 0) { body.textContent = text; return; }
       body.innerHTML = esc(text.slice(0, idx)) + '<span class="cite-hit">' + esc(frag) + '</span>' + esc(text.slice(idx + frag.length));
       var hit = body.querySelector('.cite-hit');
-      if (hit) hit.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      if (hit && readerScroll) readerScroll.scrollTop = Math.max(0, hit.offsetTop - 80);
     }
 
     /* ---------- 列表渲染 ---------- */
@@ -1552,7 +1587,9 @@
     }
 
     function render() {
-      var all = S.notes();
+      var all = S.notes().filter(function (n) {
+        return !st.bank || st.bank === 'all' || n.bankId === st.bank;
+      });
       var q = st.q.trim().toLowerCase();
       var hit = {};
       PANELS.forEach(function (p) { hit[p] = 0; });
@@ -1604,10 +1641,7 @@
       var misEl = document.getElementById('side-mistakes');
       if (dueEl) dueEl.textContent = String(S.executableReview().length);
       if (misEl) {
-        misEl.textContent = String(S.reviewQueue().filter(function (r) {
-          if (S.reviewKilled && S.reviewKilled(r)) return false;
-          return (r.reasons || []).indexOf('mistakes') > -1;
-        }).length);
+        misEl.textContent = String(S.mistakes().length);
       }
 
       if (st.selected && !S.note(st.selected)) { st.selected = null; currentId = null; saveView(); }
@@ -1717,12 +1751,26 @@
 
     /* ---------- 新建笔记 ---------- */
     var bankSel = document.getElementById('note-bank');
+    var bankFilter = document.getElementById('note-bank-filter');
     function fillBanks() {
-      if (!bankSel) return;
       var live = S.banks({ archived: false });
-      bankSel.innerHTML = live.map(function (b) {
-        return '<option value="' + esc(b.id) + '"' + (b.id === 'b_acc' ? ' selected' : '') + '>' + esc(b.name) + ' · ' + b.count + ' 题</option>';
-      }).join('');
+      if (bankSel) {
+        bankSel.innerHTML = live.map(function (b) {
+          return '<option value="' + esc(b.id) + '"' + (b.id === 'b_acc' ? ' selected' : '') + '>' + esc(b.name) + ' · ' + b.count + ' 题</option>';
+        }).join('');
+      }
+      if (bankFilter) {
+        bankFilter.innerHTML = '<option value="all">全部题库</option>' + live.map(function (b) {
+          return '<option value="' + esc(b.id) + '"' + (b.id === st.bank ? ' selected' : '') + '>' + esc(b.name) + '</option>';
+        }).join('');
+        bankFilter.value = st.bank || 'all';
+      }
+    }
+    if (bankFilter) {
+      bankFilter.addEventListener('change', function () {
+        st.bank = bankFilter.value || 'all';
+        saveView(); resetPaging(); render();
+      });
     }
 
     /* ---------- 关联题目：可搜索选择器 ----------
@@ -1763,7 +1811,7 @@
         li.setAttribute('aria-selected', on ? 'true' : 'false');
       });
       var on = qList.children[qIdx];
-      if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest' });
+      if (on && qList) qList.scrollTop = Math.max(0, on.offsetTop - qList.clientHeight / 2);
     }
     function renderPick(term) {
       var all = pickMatches(term);
@@ -1871,21 +1919,19 @@
       noteBodyErr.classList.toggle('is-off', !badBody);
       if (badTitle || badBody) { (badTitle ? noteTitle : noteBody).focus(); return; }
       var type = noteType.value;
+      var qid = qHidden.value;
+      var tagText = document.getElementById('note-tag').value.trim();
+      var kpList = tagText ? tagText.split(/[,，]/).map(function (s) { return s.trim(); }).filter(Boolean) : [];
       var n = editingId ? S.note(editingId) : null;
       if (n) {
-        S.updateNote(n.id, { title: title, tags: [type], body: text });
+        S.updateNote(n.id, { title: title, tags: [type], body: text, qid: qid, kpTags: kpList });
         BODY[n.id] = text;
       } else {
         n = S.addNote({ title: title, bankId: bankSel.value, tags: [type], starred: false });
-        S.updateNote(n.id, { body: text });
+        S.updateNote(n.id, { body: text, qid: qid, kpTags: kpList });
         BODY[n.id] = text;
       }
-      var qid = qHidden.value;
-      var tagText = document.getElementById('note-tag').value.trim();
-      REL[n.id] = {
-        qid: qid,
-        tags: tagText ? tagText.split(/[,，]/).map(function (s) { return s.trim(); }).filter(Boolean) : []
-      };
+      REL[n.id] = { qid: qid, tags: kpList };
       resetNoteDialog();
       window.eeDialog.close(document.getElementById('dlg-note'));
       window.eeToast('资料已保存');
@@ -1995,7 +2041,7 @@
         if (n) {
           noteTitle.value = n.title;
           noteBody.value = bodyOf(n);
-          var rel = REL[n.id] || { qid: '', tags: [] };
+          var rel = relOf(n);
           setPickValue(rel.qid || '');
           document.getElementById('note-tag').value = (rel.tags || []).join('、');
           var kind = kindOf(n);

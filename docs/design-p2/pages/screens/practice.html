@@ -319,10 +319,9 @@
             <button type="button" class="icon-btn" data-menu-trigger aria-label="更多" aria-haspopup="true" aria-expanded="false" onclick="EErun.toggleMenu(this)"><svg class="od-icon" aria-hidden="true"><use href="#i-more"/></svg></button>
             <div class="menu ft-menu" hidden>
               <button type="button" class="menu-item" onclick="EErun.closeMenu(); EErun.jumpToUnanswered()"><svg class="od-icon" aria-hidden="true"><use href="#i-arrow-right"/></svg>跳到下一道未答</button>
-              <button type="button" class="menu-item" onclick="EErun.closeMenu(); EErun.openRunSettings(this)"><svg class="od-icon" aria-hidden="true"><use href="#i-settings"/></svg>本场设置</button>
+              <button type="button" class="menu-item" onclick="EErun.closeMenu(); eeDialog.open('dlg-keys', this)"><svg class="od-icon" aria-hidden="true"><use href="#i-command"/></svg>快捷键说明</button>
               <span class="menu-sep"></span>
               <button type="button" class="menu-item" onclick="EErun.closeMenu(); EErun.openCompleteBtn(this)"><svg class="od-icon" aria-hidden="true"><use href="#i-check"/></svg>完成练习</button>
-              <button type="button" class="menu-item" onclick="EErun.closeMenu(); eeDialog.open('dlg-keys', this)"><svg class="od-icon" aria-hidden="true"><use href="#i-command"/></svg>快捷键说明</button>
             </div>
           </div>
         </div>
@@ -1323,13 +1322,19 @@ window.EErun = (function () {
     var opts = (Array.isArray(src.options) && src.options.length) ? src.options : p.options;
     var ans = src.answer;
     var hasAns = ans != null && ans !== '' && !(Array.isArray(ans) && !ans.length);
+    var type = src.type || p.type || '单选题';
+    /* 填空题按 P1 OP-202 / BR-110 走文本作答：输入后提交，只保存不自动判分。
+       它没有选项，把它当客观题会让答题器既没有输入框、也没有可选答案，
+       主按钮永远禁用——用户根本答不了这道题。 */
+    var isFill = type === '填空题';
     return {
-      type: src.type || p.type || '单选题',
-      subjective: src.subjective != null ? !!src.subjective : !!p.subjective,
+      type: type,
+      fill: isFill,
+      subjective: isFill || (src.subjective != null ? !!src.subjective : !!p.subjective),
       options: opts,
       answer: hasAns ? ans : p.answer,
       explain: src.explain || p.explain,
-      placeholder: !opts.length && !hasAns,
+      placeholder: !isFill && !opts.length && !hasAns,
       demo: !stored && !PAPER[norm(q.stem)]
     };
   }
@@ -1372,12 +1377,9 @@ window.EErun = (function () {
     if (s && s.order) return modeOf(s) + ' · ' + s.order;
     return (s && s.mode) || '练习';
   }
-  /* 会话冲突按「学习模式」判：练习与复习互不牵连，顺序 / 随机不再各算一种模式。 */
+  /* 会话冲突按「学习模式」冲突域判（CR-14）：委托 store.sessionConflicts 唯一实现。 */
   function conflictsFor(mode) {
-    return S.sessions().filter(function (s) {
-      if (s.kind === 'exam') return false;
-      return modeOf(s) === mode;
-    });
+    return S.sessionConflicts ? S.sessionConflicts({ kind: mode === '复习' ? 'review' : 'practice', mode: mode }) : [];
   }
   function shortcutsOn() {
     var v = S.settings() ? S.settings().showShortcuts : undefined;
@@ -1394,7 +1396,7 @@ window.EErun = (function () {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
     });
   }
-  function bankName(id) { var b = S.bank(id); return b ? b.name : '未知题库'; }
+  function bankName(id) { return S.bankName ? S.bankName(id) : ((S.bank(id) && S.bank(id).name) || '未知题库'); }
   function mmss(sec) {
     var s = Math.max(0, Math.floor(sec));
     var m = Math.floor(s / 60), r = s % 60;
@@ -1556,23 +1558,39 @@ window.EErun = (function () {
     if (!c) return null;
     if (c.kind === 'r') {
       var row = c.row;
-      var qid = questionIdForStem(row.stem);
-      var p = paperForQuestion({ id: qid, stem: row.stem });
-      return { rowId: row.id, id: qid, stem: row.stem, type: p.type || '单选题', chapter: '', subjective: !!p.subjective, placeholder: !!p.placeholder, options: p.options, answer: p.answer, explain: p.explain };
+      var qid = row.questionId || questionIdForStem(row.stem, row.bankId);
+      var rq = qid ? S.question(qid) : null;
+      var p = rq ? paperForQuestion(rq) : paperForQuestion({ id: qid, stem: row.stem });
+      return {
+        rowId: row.id, id: qid, bankId: row.bankId || (rq && rq.bankId) || null,
+        stem: row.stem, type: p.type || '单选题', chapter: (rq && rq.chapter) || '',
+        version: rq ? (rq.version || 'v1') : null, verAt: rq ? (rq.verAt || null) : null,
+        subjective: !!p.subjective, fill: !!p.fill, placeholder: !!p.placeholder, options: p.options, answer: p.answer, explain: p.explain
+      };
     }
     if (c.kind === 'd') {
       var d = QBANK[c.i];
-      return { id: 'qb' + c.i, stem: d.stem, type: d.type || '单选题', chapter: '未分章', subjective: !!d.subjective, placeholder: !d.options.length && d.answer === '', options: d.options, answer: d.answer, explain: d.explain };
+      return { id: 'qb' + c.i, bankId: null, stem: d.stem, type: d.type || '单选题', chapter: '未分章', subjective: !!d.subjective, fill: (d.type === '填空题'), placeholder: (d.type !== '填空题') && !d.options.length && d.answer === '', options: d.options, answer: d.answer, explain: d.explain };
     }
     var q = c.q;
     var pp = paperForQuestion(q);
-    return { id: q.id, stem: q.stem, type: pp.type || q.type || '单选题', chapter: q.chapter || '', subjective: !!pp.subjective, placeholder: !!pp.placeholder, options: pp.options, answer: pp.answer, explain: pp.explain };
+    return { id: q.id, bankId: q.bankId || null, stem: q.stem, type: pp.type || q.type || '单选题', chapter: q.chapter || '',
+      version: q.version || 'v1', verAt: q.verAt || null,
+      subjective: !!pp.subjective, fill: !!pp.fill || q.type === '填空题', placeholder: !!pp.placeholder, options: pp.options, answer: pp.answer, explain: pp.explain };
   }
+  /* 会话快照里记下每道题的判分版本：之后题目被改过，报告才能说清「判分按哪一版」。
+     只记题目真实存在的题（复习行 / 演示卷没有稳定 id，不记）。 */
   function candidateRef(c) {
     if (!c) return null;
-    if (c.kind === 'r') return { t: 'r', id: c.row.id };
-    if (c.kind === 'd') return { t: 'd', i: c.i };
-    return { t: 'q', id: c.q.id };
+    if (c.kind === 'r') {
+      var rowId = c.row.id;
+      var qid = c.row.questionId || questionIdForStem(c.row.stem, c.row.bankId);
+      var rq = qid ? S.question(qid) : null;
+      return { t: 'r', id: rowId, qid: qid || null, ver: rq ? (rq.version || 'v1') : null };
+    }
+    if (c.kind === 'd') return { t: 'd', i: c.i, ver: null };
+    var q = S.question(c.q.id);
+    return { t: 'q', id: c.q.id, ver: q ? (q.version || 'v1') : null };
   }
   function refItem(ref) {
     if (!ref) return null;
@@ -1588,7 +1606,31 @@ window.EErun = (function () {
   }
   function orderedCandidates(ctx) {
     var list;
-    if (ctx.mode === '复习') list = reviewCandidates(ctx.bankId, ctx.rowIds, ctx);
+    /* 指定题目优先：会话已经把「这一场要哪几道题」写成了 questionIds。
+       复习模式同样如此——学习档案的「提分推荐」是一场复习会话，但里面既有复习行
+       也有新题；只按 rowIds 重建会把新题整段丢掉（进去 0 / 5，而会话写着 10 题）。
+       两条清单都有时按指定题目在前、未覆盖到的复习行在后，题量与会话一致。 */
+    if (ctx.questionIds && ctx.questionIds.length) {
+      list = [];
+      var seenQid = {};
+      /* 顺序＝调用方给的题目顺序；复习行映射到同一题目时不再重复加入。 */
+      ctx.questionIds.forEach(function (qid) {
+        var q = S.question(qid);
+        if (q) { list.push({ kind: 'q', q: q }); seenQid[qid] = 1; }
+      });
+      (ctx.rowIds || []).forEach(function (id) {
+        var row = S.reviewRow(id);
+        if (!row || S.reviewKilled(row)) return;
+        var qid2 = row.questionId || questionIdForStem(row.stem, row.bankId);
+        if (qid2 && seenQid[qid2]) return;
+        if (qid2) {
+          var rq = S.question(qid2);
+          if (rq) { list.push({ kind: 'q', q: rq }); seenQid[qid2] = 1; return; }
+        }
+        list.push({ kind: 'r', row: row });
+      });
+      if (!list.length) list = ctx.mode === '复习' ? reviewCandidates(ctx.bankId, ctx.rowIds, ctx) : practiceCandidates(ctx.bankId, ctx);
+    } else if (ctx.mode === '复习') list = reviewCandidates(ctx.bankId, ctx.rowIds, ctx);
     else if (ctx.rowIds && ctx.rowIds.length) {
       list = [];
       ctx.rowIds.forEach(function (id) {
@@ -1596,7 +1638,7 @@ window.EErun = (function () {
         if (!q) {
           var byRow = S.reviewRow(id);
           if (byRow) {
-            var qid = questionIdForStem(byRow.stem);
+            var qid = byRow.questionId || questionIdForStem(byRow.stem, byRow.bankId);
             q = qid ? S.question(qid) : null;
           }
         }
@@ -1625,8 +1667,8 @@ window.EErun = (function () {
     var s = S.startSession({
       kind: kind, bankId: ctx.bankId, mode: ctx.mode, order: ctx.order,
       title: ctx.mode + ' · ' + ctx.order + ' · ' + bankName(ctx.bankId),
-      total: refs.length, rowIds: ctx.rowIds || [], paperRefs: refs,
-      params: prm, replace: true,
+      total: refs.length, rowIds: ctx.rowIds || [], questionIds: ctx.questionIds || [], paperRefs: refs,
+      params: prm, replace: !!ctx.replace,
       index: 0, done: 0, answers: {}, selections: {}, ratings: {}, flags: {}, elapsed: 0,
       origin: {
         page: ctx.from || '',
@@ -1640,8 +1682,7 @@ window.EErun = (function () {
   function fromLabel(from) {
     return { banks: '题库列表', workspace: '题库工作区', question: '题目详情', review: '复习页', home: '今天页' }[from] || '来源页';
   }
-  /* 会话恢复：优先按交卷/开始时保存的题目 id 顺序重建（刷新、暂存、重考都不重新洗牌）。
-     老会话没有 paperRefs 时按参数组一次卷，并立即把顺序写回会话。 */
+  /* 会话恢复：优先按交卷/开始时保存的题目 id 顺序重建（刷新、暂存、重考都不重新洗牌）。 */
   function buildPaper(s) {
     if (s.paperRefs && s.paperRefs.length) {
       var out = [];
@@ -1653,7 +1694,8 @@ window.EErun = (function () {
     }
     var ctx = {
       bankId: s.bankId, mode: modeOf(s), order: orderOf(s),
-      rowIds: s.rowIds || [], type: (s.params && s.params.type) || '不限',
+      rowIds: s.rowIds || [], questionIds: s.questionIds || [],
+      type: (s.params && s.params.type) || '不限',
       chapter: (s.params && s.params.chapter) || '不限',
       tag: (s.params && s.params.tag) || '不限', diff: (s.params && s.params.diff) || '不限',
       q: (s.params && s.params.q) || '', total: s.total || 0
@@ -1669,8 +1711,8 @@ window.EErun = (function () {
     return items;
   }
   /* 复习行 → 题库题目 id（报告「查看该题当前版本」要真实 id；派生行没有时留空）。 */
-  function questionIdForStem(stem) {
-    var q = S.questionByStem ? S.questionByStem(stem) : null;
+  function questionIdForStem(stem, bankId) {
+    var q = S.questionByStem ? S.questionByStem(stem, bankId) : null;
     return q ? q.id : null;
   }
   function persist(extra) {
@@ -1929,7 +1971,7 @@ window.EErun = (function () {
       bankId: START.bankId, mode: START.mode, order: START.order,
       rowIds: START.rowIds, qid: START.qid, type: START.type, chapter: START.chapter,
       tag: START.tag, diff: START.diff, q: START.q, total: START.count, scope: START.scope,
-      from: START.from, fromHref: START.fromHref
+      from: START.from, fromHref: START.fromHref, replace: true
     });
     if (!s || !s.id) {
       var err = document.getElementById('start-count-err');
@@ -2065,7 +2107,7 @@ window.EErun = (function () {
       opts = '<div class="field"><span class="label">我的作答</span>' +
         '<textarea class="textarea" id="run-essay" placeholder="写下你的答案；保存后即为「已作答」，不自动判分" aria-label="我的作答">' +
         esc(R.selected || '') + '</textarea>' +
-        '<span class="hint">主观题保存答案即为「已作答」，判分状态为「未判分」，不计入客观题得分。</span></div>';
+        '<span class="hint">' + (q.fill ? '填空题' : '主观题') + '保存答案即为「已作答」，判分状态为「未判分」，不计入客观题得分。</span></div>';
     } else if (q.placeholder) {
       opts = '<div class="notice warn"><svg class="od-icon" aria-hidden="true"><use href="#i-alert-triangle"/></svg>' +
         '<div class="notice-body"><span class="notice-title">这道题暂未收录选项与答案</span>' +
@@ -2134,10 +2176,7 @@ window.EErun = (function () {
             ? '<p class="hint">已按「' + RATING_NAME[R.rating] + '」记录，下次到期 ' + (dueDateFor(R.index, R.rating) || '未调度') + '。</p>'
             : '<p class="hint">答错时预选「重来」；点选后显示按当前卡片快照算出的实际到期日期，算不出真实到期日时不显示间隔。</p>') + '</div>';
       }
-      html += '<div class="ai-entry"><div class="ai-entry-text">' +
-        '<span class="ai-entry-title"><svg class="od-icon" aria-hidden="true"><use href="#i-cpu"/></svg>AI 解释</span>' +
-        '<span class="hint">未配置 AI 助教：' + (canRate() ? '判分、标准答案、官方解析、评级与错题记录' : '判分、标准答案、官方解析与错题记录') + '全部不受影响。</span></div>' +
-        '<a class="btn btn-sm" href="settings.html">去配置</a></div>';
+      html += renderAiEntry(q, canRate());
       verdict.innerHTML = html;
     } else {
       verdict.hidden = true;
@@ -2247,7 +2286,7 @@ window.EErun = (function () {
     } else {
       submit.disabled = !hasAnswer();
       submit.textContent = '提交答案';
-      reason.textContent = hasAnswer() ? '按 Enter 也可提交' : (q.subjective ? '请先写下答案' : '请先选择一个答案');
+      reason.textContent = hasAnswer() ? '按 Enter 也可提交' : (q.subjective ? (q.fill ? '请先填写答案' : '请先写下答案') : '请先选择一个答案');
       skip.hidden = false;
       skip.textContent = '跳过';
       skip.classList.remove('btn-primary', 'btn-hero');
@@ -2278,38 +2317,95 @@ window.EErun = (function () {
   function instantJudge() {
     return !!(window.eeStore && S.settings && S.settings().judgeMode === 'instant');
   }
+  function aiState() {
+    var st = (S.settings && S.settings()) || {};
+    var defaults = (S.instanceDefaults && S.instanceDefaults()) || {};
+    var mode = st.aiMode || 'default';
+    if (mode === 'off') return { status: 'off', label: '已关闭 AI' };
+    if (mode === 'custom') {
+      if (st.aiKey || st.aiEndpoint) return { status: 'ready', model: st.aiModel || defaults.aiModel || '自定义模型', source: '个人配置' };
+      return { status: 'unconfigured', label: '个人 AI 未填完整' };
+    }
+    if (defaults.aiEnabled === false && mode !== 'custom') return { status: 'unconfigured', label: '未配置实例默认 AI' };
+    return { status: 'ready', model: defaults.aiModel || st.aiModel || '实例默认模型', source: '继承实例默认' };
+  }
+  function renderAiEntry(q, withRate) {
+    var ai = aiState();
+    if (R.aiCache && R.aiCache[R.index]) {
+      return '<div class="ai-box" id="run-ai-box"><div class="ai-head">' +
+        '<span class="ai-entry-title"><svg class="od-icon" aria-hidden="true"><use href="#i-cpu"/></svg>AI 解释</span>' +
+        '<span class="tag plain">' + esc(ai.model || 'AI') + '</span></div>' +
+        '<div class="explain-body">' + R.aiCache[R.index] + '</div></div>';
+    }
+    if (ai.status === 'off') {
+      return '<div class="ai-entry"><div class="ai-entry-text">' +
+        '<span class="ai-entry-title"><svg class="od-icon" aria-hidden="true"><use href="#i-cpu"/></svg>AI 解释已关闭</span>' +
+        '<span class="hint">个人偏好已显式关闭 AI 助教；判分与官方解析不受影响。</span></div>' +
+        '<a class="btn btn-sm btn-quiet" href="settings.html">AI 设置</a></div>';
+    }
+    if (ai.status === 'unconfigured') {
+      return '<div class="ai-entry"><div class="ai-entry-text">' +
+        '<span class="ai-entry-title"><svg class="od-icon" aria-hidden="true"><use href="#i-cpu"/></svg>AI 解释</span>' +
+        '<span class="hint">未配置 AI 助教：' + (withRate ? '判分、标准答案、官方解析、评级与错题记录' : '判分、标准答案、官方解析与错题记录') + '全部不受影响。</span></div>' +
+        '<a class="btn btn-sm" href="settings.html">去配置</a></div>';
+    }
+    return '<div class="ai-entry"><div class="ai-entry-text">' +
+      '<span class="ai-entry-title"><svg class="od-icon" aria-hidden="true"><use href="#i-cpu"/></svg>AI 解释</span>' +
+      '<span class="hint">' + esc(ai.source) + ' · ' + esc(ai.model) + '（提交后按需请求，不阻塞正常答题）</span></div>' +
+      '<button type="button" class="btn btn-sm" onclick="EErun.explainWithAi()">查看 AI 解析</button></div>';
+  }
+  function explainWithAi() {
+    if (!navigator.onLine) { eeToast('当前处于离线状态，恢复联网后可查看 AI 解析'); return; }
+    var q = R.paper[R.index];
+    if (!q) return;
+    R.aiCache = R.aiCache || {};
+    var g = grade(R.index);
+    var ans = q.subjective ? '参考要点' : answerText(q);
+    var verdictHint = g.graded
+      ? (g.correctness === 'CORRECT' ? '你已选对本题。' : ('你的选择（' + esc(answerText(q, R.selected)) + '）与标准答案（' + esc(ans) + '）存在偏差。'))
+      : '主观题重在得分点覆盖。';
+    R.aiCache[R.index] =
+      '<p><b>解题思路：</b>' + verdictHint + '核心考点位于「' + esc(q.chapter || '综合考点') + '」。</p>' +
+      '<p><b>结合本题：</b>' + esc(q.explain || ('标准答案为 ' + ans + '，建议重点对比题干关键词与易混选项差异。')) + '</p>';
+    render();
+  }
+  function qBankId(q) { return (q && q.bankId) || (R.s && R.s.bankId) || 'b_rk'; }
   function submit() {
     if (R.submitted || !hasAnswer() || !R.s) return;
     var q = R.paper[R.index];
+    var bid = qBankId(q);
     R.submitted = true;
     R.answers[R.index] = R.selected;
-    /* 提交后 selections 里这一条已经由 answers 承担，避免两处各留一份而不同步 */
     delete R.selections[R.index];
     var g = grade(R.index);
-    /* 答错时 Again 自动提交（减少一次无意义点击）；答对时不预选 */
     R.rating = (g.graded && g.correctness !== 'CORRECT') ? 1 : null;
     R.ratings[R.index] = R.rating;
+    if (S.touchBankStudied && bid !== 'multi') S.touchBankStudied(bid);
     if (R.s.kind === 'review' && q.rowId) {
       var row = S.reviewRow(q.rowId);
-      if (row) {
-        if (!g.graded) { /* 主观题不判分：不动错题与调度 */ }
-        else if (g.correctness === 'CORRECT') S.updateReviewRow(row.id, { stability: 2.4, due_at: dueLater(3) });
-        else S.reflowRow(row.id, 1);
+      if (row && g.graded) {
+        if (g.correctness === 'CORRECT') {
+          if (S.reflowRow) S.reflowRow(row.id, 3, { correct: true });
+          else S.updateReviewRow(row.id, { stability: 2.4, due_at: dueLater(3) });
+        } else {
+          if (S.reflowRow) S.reflowRow(row.id, 1, { wrong: true, autoRestore: true });
+        }
       }
-    } else if (g.graded && g.correctness !== 'CORRECT' && S.recordOutcome) {
-      /* 普通练习答错也要回流错题队列——报告明写「答错的题已进入错题」，
-         只在复习会话里写就成了一句空话。被斩杀的题答错一次就恢复。 */
-      var oldRow = S.rowForStem ? S.rowForStem(R.s.bankId, q.stem) : null;
-      if (oldRow && S.reviewKilled(oldRow)) {
-        S.updateReviewRow(oldRow.id, { reasons: ['mistakes'], killed_at: null });
-        S.reflowRow(oldRow.id, 1);
+    } else if (g.graded && S.recordOutcome) {
+      if (g.correctness !== 'CORRECT') {
+        var oldRow = q.rowId ? S.reviewRow(q.rowId) : (S.rowForStem ? S.rowForStem(bid, q.stem, q.id) : null);
+        if (oldRow && S.reviewKilled(oldRow) && S.restoreRow) {
+          S.restoreRow(oldRow.id);
+          S.reflowRow(oldRow.id, 1, { wrong: true, autoRestore: true });
+        } else {
+          S.recordOutcome(bid, q.stem, 'mistake', q.id);
+        }
       } else {
-        S.recordOutcome(R.s.bankId, q.stem, 'mistake', q.id);
+        S.recordOutcome(bid, q.stem, 'correct', q.id);
       }
     }
     persist();
     render();
-    /* 判分结果已经由选项自身的对/错/漏选标记和下方判定区表达，不再弹一条重复的 toast */
   }
   function rate(r) {
     if (!R.submitted) return;
@@ -2319,13 +2415,12 @@ window.EErun = (function () {
     if (g.graded && g.correctness === 'INCORRECT' && r > 1) return;
     R.rating = r;
     R.ratings[R.index] = r;
-    if (R.s.kind === 'review' && q.rowId) {
-      var row = S.reviewRow(q.rowId);
-      if (row && g.graded) S.updateReviewRow(row.id, { stability: stabilityFor(r), due_at: dueLater(r) });
+    if (R.s.kind === 'review' && q.rowId && g.graded) {
+      if (S.reflowRow) S.reflowRow(q.rowId, r);
+      else S.updateReviewRow(q.rowId, { stability: stabilityFor(r), due_at: dueLater(r) });
     }
     persist();
     render();
-    /* 评级结果已写进下方「已按『X』记录，下次到期 …」，不再重复弹 toast */
   }
   function stabilityFor(r) { return { 1: 1.2, 2: 1.8, 3: 2.4, 4: 3.1 }[r]; }
   function dueLater(rating) {
@@ -2389,26 +2484,28 @@ window.EErun = (function () {
     var on = !R.flags[R.index];
     if (on) R.flags[R.index] = true; else delete R.flags[R.index];
     var q = R.paper[R.index];
+    var bid = qBankId(q);
     if (q && S.recordOutcome) {
       if (on) {
-        /* 「标记薄弱」的承诺是「出现在复习队列的薄弱视图」——必须真的写队列。 */
-        S.recordOutcome(R.s.bankId, q.stem, 'weak', q.id);
+        S.recordOutcome(bid, q.stem, 'weak', q.id);
       } else {
-        var row = q.rowId ? S.reviewRow(q.rowId) : (S.rowForStem ? S.rowForStem(R.s.bankId, q.stem) : null);
-        if (row && row.reasons && row.reasons.indexOf('weak') > -1) {
-          S.updateReviewRow(row.id, { reasons: row.reasons.filter(function (x) { return x !== 'weak'; }) });
+        var row = q.rowId ? S.reviewRow(q.rowId) : (S.rowForStem ? S.rowForStem(bid, q.stem, q.id) : null);
+        if (row) {
+          if (S.clearWeak) S.clearWeak(row.id);
+          else if (row.reasons && row.reasons.indexOf('weak') > -1) {
+            S.updateReviewRow(row.id, { reasons: row.reasons.filter(function (x) { return x !== 'weak'; }) });
+          }
         }
       }
     }
     persist();
     render();
-    /* 顶栏旗标按钮的选中态与题干区的「薄弱」标签已经说明结果，不再弹 toast */
   }
   function askKill() {
     if (!R.s || !R.paper.length) return;
     var q = R.paper[R.index];
     document.getElementById('kill-stem').textContent = q.stem;
-    document.getElementById('kill-bank').textContent = bankName(R.s.bankId);
+    document.getElementById('kill-bank').textContent = bankName(qBankId(q));
     document.getElementById('kill-confirm').onclick = confirmKill;
     eeDialog.open('dlg-kill', document.activeElement);
   }
@@ -2416,15 +2513,15 @@ window.EErun = (function () {
     var q = R.paper[R.index];
     eeDialog.close(document.getElementById('dlg-kill'));
     if (!q) return;
-    /* 普通练习也真的写斩杀：没有复习行就先建一行，再改成 killed。
-       复用现有 recordOutcome + updateReviewRow，不新增 store 方法。 */
-    var row = q.rowId ? S.reviewRow(q.rowId) : (S.rowForStem ? S.rowForStem(R.s.bankId, q.stem) : null);
-    if (!row && S.recordOutcome) row = S.recordOutcome(R.s.bankId, q.stem, 'weak', q.id);
+    var bid = qBankId(q);
+    var row = q.rowId ? S.reviewRow(q.rowId) : (S.rowForStem ? S.rowForStem(bid, q.stem, q.id) : null);
+    if (!row && S.recordOutcome) row = S.recordOutcome(bid, q.stem, 'weak', q.id);
     if (!row) {
       eeToast('这道题没能写进复习队列，稍后再试', 'bad');
       return;
     }
-    S.updateReviewRow(row.id, { reasons: ['killed'], killed_at: nowStamp() });
+    if (S.killRow) S.killRow(row.id);
+    else S.updateReviewRow(row.id, { reasons: row.reasons.concat(['killed']), killed_at: nowStamp() });
     R.killedNotice = q.stem;
     persist();
     if (R.index + 1 >= R.paper.length) openComplete(); else next();
@@ -2468,7 +2565,7 @@ window.EErun = (function () {
     if (first < 0) { eeToast('没有需要补评级的题：已答的题都已有评级'); return; }
     jumpTo(first);
     var stem = document.getElementById('run-stem');
-    if (stem && stem.scrollIntoView) stem.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (stem) { var rect = stem.getBoundingClientRect(); window.scrollTo({ top: Math.max(0, window.scrollY + rect.top - 96), behavior: 'smooth' }); }
     eeToast('已回到第 ' + (first + 1) + ' 题，为它选一个评级');
   }
   function reload() { location.reload(); }
@@ -2635,19 +2732,36 @@ window.EErun = (function () {
 
   /* ---------- 题目版本：判分所依据的版本 + 当前版本 ----------
      真实数据随作答记录落库（question_version_id 快照），P3 回填；这里给示例值。 */
-  var VER_SNAPSHOT = {};
-  [
-    ['OSI 的（ ）不适合提供相应的安全服务。', { ver: 'v2', at: '2026-11-12 10:05' }],
-    ['关于项目沟通管理，下列说法正确的有（ ）。', { ver: 'v3', at: '2026-11-18 09:24', cur: 'v4', curAt: '2026-11-25 16:10', curNote: 'D 项表述有调整，选项顺序也变了。' }],
-    ['以下不属于“临时性”的是（ ）', { ver: 'v1', at: '2026-11-10 08:30' }],
-    ['请简述项目范围基准的组成部分，并说明它与 WBS 的关系。', { ver: 'v2', at: '2026-11-15 19:02' }],
-    ['（ ）属于融合基础设施。', { ver: 'v1', at: '2026-11-10 08:30' }],
-    ['每周一学校开展直播课程，在直播中实时回复学生问题属于（  ）', { ver: 'v1', at: '2026-11-10 08:30' }],
-    ['关于范围基准，以下说法不正确的是（）。', { ver: 'v3', at: '2026-11-20 11:41', cur: 'v4', curAt: '2026-11-26 09:12', curNote: 'B 项改为「范围基准包含工作包、规划包与控制账户」，原表述不严谨。' }],
-    ['当出现异常时软件需要有持续提供服务，属于（）。', { ver: 'v1', at: '2026-11-10 08:30' }]
-  ].forEach(function (p) { VER_SNAPSHOT[norm(p[0])] = p[1]; });
-  function verInfo(stem) {
-    return VER_SNAPSHOT[norm(stem)] || { ver: 'v1', at: '2026-11-10 08:30' };
+  /* ---------- 判分版本：以本题的真实记录为准 ----------
+     报告里「判分版本 vN · 保存时间」不是设计演示数据，回答的是「这条判定基于哪一版内容」。
+     唯一可信来源是题目记录本身（store 的 version / verAt / 最近一次改版的 versions 快照），
+     再拿「交卷时是否已经记过这个版本」判断是否标出「→ 当前」。
+     原来这里按题干文本查一张写死的版本表，等于把演示数据当成用户的真实版本史：
+     改过题的题号（比如第 5 题）会凭空多出一个「v3 → v4」，用户从未改过它。 */
+  function versionOf(qid) {
+    var rec = qid ? S.question(qid) : null;
+    if (!rec) return null;
+    var prev = (rec.versions || [])[0] || null;
+    return {
+      ver: rec.version || 'v1',
+      at: rec.verAt || (prev && prev.at) || null,
+      prevAt: prev && prev.snap ? prev.at : null,
+      prevNote: prev ? prev.note : null
+    };
+  }
+  /* 会话快照里记了每道题开始时的版本；当前题目版本与它不同，才显示「判分版本 → 当前」。
+     两者相同就没有「改过」这回事——报告不把没发生的变化写成变化。 */
+  function versionDiffSinceSession(qid, rec) {
+    if (!rec || !R.s) return null;
+    var refs = R.s.paperRefs || [];
+    for (var i = 0; i < refs.length; i++) {
+      if (!refs[i]) continue;
+      var match = (refs[i].id && refs[i].id === qid) || (refs[i].qid && refs[i].qid === qid);
+      if (match && refs[i].ver && refs[i].ver !== rec.version) {
+        return { cur: rec.version, curAt: rec.verAt || null, curNote: '这道题在本次练习开始后被保存过新版本；本报告仍按开始时的版本判分。' };
+      }
+    }
+    return null;
   }
 
   /* ---------- 报告填充：交卷当次报告与历史归档报告共用 ----------
@@ -2694,9 +2808,8 @@ window.EErun = (function () {
     var mEl = document.getElementById('report-mistake-count');
     var wEl = document.getElementById('report-weak-count');
     if (mEl && wEl && window.eeStore) {
-      var alive = function (r) { return !window.eeStore.reviewKilled(r); };
-      var mc = window.eeStore.reviewQueue(null, 'mistakes').filter(alive).length;
-      var wc = window.eeStore.reviewQueue(null, 'weak').filter(alive).length;
+      var mc = window.eeStore.mistakes().length;
+      var wc = window.eeStore.weak().length;
       mEl.textContent = '错题 ' + mc;
       wEl.textContent = '薄弱 ' + wc;
     }
@@ -2722,21 +2835,28 @@ window.EErun = (function () {
     var ans = R.answers[i];
     var answered = ans != null && ans !== '';
     var g = grade(i);
-    var ver = verInfo(q.stem);
     var qid = q.synth || (q.id && /^qb\d+$/.test(String(q.id))) ? null : q.id;
+    var qq = qid ? S.question(qid) : null;
+    /* 判分版本来自题目记录；题目不存在（演示卷 / 无 id）时，报告不编版本号。 */
+    var rec = versionOf(qid);
+    var diff = rec ? versionDiffSinceSession(qid, qq) : null;
     return {
-      qid: qid, bankId: R.s.bankId, type: q.type, chapter: q.chapter || '未分章', score: q.subjective ? 0 : 1,
+      qid: qid, questionId: qid, bankId: qBankId(q), type: q.type, chapter: q.chapter || (qq && qq.chapter) || '未分章',
+      tags: (qq && qq.tags) ? qq.tags.slice() : [],
+      score: q.subjective ? 0 : 1,
       subjective: !!q.subjective, answered: answered,
       multi: Array.isArray(q.answer),
       correctness: q.subjective ? (answered ? 'UNGRADED' : 'BLANK') : (answered ? g.correctness : 'BLANK'),
       ratio: g.graded ? g.ratio : null,
       stem: q.stem,
       mine: answered ? (q.subjective ? String(ans) : answerText(q, ans)) : '未作答',
-      answer: q.subjective ? '主观题不自动判分' : answerText(q),
+      answer: q.subjective ? ((q.type === '填空题' ? '填空题' : '主观题') + '不自动判分') : answerText(q),
       missed: g.missed, extra: g.extra, explain: q.explain,
       rating: R.ratings[i] ? RATING_NAME[R.ratings[i]] : null,
       ratingDue: R.ratings[i] ? (dueDateFor(i, R.ratings[i]) || '未调度') : null,
-      ver: ver.ver, verAt: ver.at, cur: ver.cur || null, curAt: ver.curAt || null, curNote: ver.curNote || null
+      ver: rec ? rec.ver : null, verAt: rec ? rec.at : null,
+      verSnap: !!(rec && R.s && R.s.paperRefs && R.s.paperRefs.length),
+      cur: diff ? diff.cur : null, curAt: diff ? diff.curAt : null, curNote: diff ? diff.curNote : null
     };
   }
   function renderReport() {
@@ -3024,7 +3144,7 @@ window.EErun = (function () {
     openComplete: openComplete, openCompleteBtn: openCompleteBtn, confirmComplete: confirmComplete,
     again: again, openDrawer: openDrawer, closeDrawer: closeDrawer, toggleMenu: toggleMenu,
     closeMenu: closeMenu, toggleTimerSetting: toggleTimerSetting, openRunSettings: openRunSettings,
-    openStartPanel: openStartPanel, renderReport: renderReport
+    openStartPanel: openStartPanel, renderReport: renderReport, explainWithAi: explainWithAi
   };
 })();
 </script>

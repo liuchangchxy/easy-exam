@@ -1,20 +1,20 @@
 {
-  "base": "http://127.0.0.1:8787/",
+  "base": "http://127.0.0.1:8899/",
   "pages": {
     "pages/screens/home.html": {
-      "uiStrings": 154,
-      "translated": 154,
+      "uiStrings": 135,
+      "translated": 135,
       "coverage": 100,
       "missing": [],
       "notRestored": [],
-      "contentKept": 16,
+      "contentKept": 12,
       "contentSample": [
-        "2026年11月28日",
+        "2026年11月29日",
+        "软考真题库 1794570360969",
         "验收题库 1794570360969",
-        "4 题可练 · 验收题库 1794570360969",
-        "默认分类",
         "软考",
-        "英语"
+        "英语",
+        "默认分类"
       ],
       "dynamic": {
         "text": "Cancel",
@@ -24,18 +24,18 @@
       "errors": []
     },
     "pages/screens/review.html": {
-      "uiStrings": 131,
-      "translated": 131,
+      "uiStrings": 134,
+      "translated": 134,
       "coverage": 100,
       "missing": [],
       "notRestored": [],
-      "contentKept": 14,
+      "contentKept": 23,
       "contentSample": [
         "验收题库 1794570360969",
-        "软考真题库 1794570360969",
-        "共享题库 网络技术",
-        "英语词汇 · 每日 50 词",
         "单选题",
+        "软考真题库 1794570360969",
+        "多选题",
+        "共享题库 网络技术",
         "范围"
       ],
       "dynamic": {
@@ -46,19 +46,19 @@
       "errors": []
     },
     "pages/screens/banks.html": {
-      "uiStrings": 134,
-      "translated": 134,
+      "uiStrings": 142,
+      "translated": 142,
       "coverage": 100,
       "missing": [],
       "notRestored": [],
-      "contentKept": 17,
+      "contentKept": 22,
       "contentSample": [
-        "默认分类",
         "软考",
         "共享",
         "英语",
-        "aria-label=选择题库 验收题库 1794570360969",
-        "aria-label=打开 验收题库 1794570360969"
+        "默认分类",
+        "没有在用题目（N = 0）。可能全部已归档，去「显示已归档」恢复；也可以直接导入题目。",
+        "aria-label=选择题库 新建空白题库"
       ],
       "dynamic": {
         "text": "Cancel",
@@ -68,18 +68,19 @@
       "errors": []
     },
     "pages/screens/workspace.html": {
-      "uiStrings": 268,
-      "translated": 268,
+      "uiStrings": 229,
+      "translated": 229,
       "coverage": 100,
       "missing": [],
       "notRestored": [],
-      "contentKept": 5,
+      "contentKept": 60,
       "contentSample": [
-        "单选题",
-        "多选题",
-        "基础",
-        "进阶",
-        "困难"
+        "验收题库 1794570360969",
+        "全部题目",
+        "沟通管理",
+        "网络安全",
+        "项目管理基础",
+        "信息化与架构"
       ],
       "dynamic": {
         "text": "Cancel",
@@ -89,19 +90,19 @@
       "errors": []
     },
     "pages/screens/question.html": {
-      "uiStrings": 133,
-      "translated": 133,
+      "uiStrings": 131,
+      "translated": 131,
       "coverage": 100,
       "missing": [],
       "notRestored": [],
-      "contentKept": 6,
+      "contentKept": 15,
       "contentSample": [
+        "答案",
+        "解析",
+        "题干",
+        "题型",
         "单选题",
-        "多选题",
-        "基础",
-        "进阶",
-        "困难",
-        "系统集成项目管理工程师"
+        "多选题"
       ],
       "dynamic": {
         "text": "Cancel",
@@ -111,19 +112,19 @@
       "errors": []
     },
     "pages/screens/practice.html": {
-      "uiStrings": 119,
-      "translated": 119,
+      "uiStrings": 159,
+      "translated": 159,
       "coverage": 100,
       "missing": [],
       "notRestored": [],
-      "contentKept": 12,
+      "contentKept": 17,
       "contentSample": [
-        "顺序练习",
         "单选题",
-        "本次练习 · 验收题库 1794570360969",
-        "title=（ ）属于融合基础设施。",
-        "OSI 的（ ）不适合提供相应的安全服务。",
-        "传输层"
+        "进度",
+        "本次练习 · 软考真题库 1794570360969",
+        "顺序练习",
+        "题型",
+        "章节"
       ],
       "dynamic": {
         "text": "Cancel",
@@ -133,19 +134,19 @@
       "errors": []
     },
     "pages/screens/exam.html": {
-      "uiStrings": 117,
-      "translated": 117,
+      "uiStrings": 124,
+      "translated": 124,
       "coverage": 100,
       "missing": [],
       "notRestored": [],
-      "contentKept": 17,
+      "contentKept": 18,
       "contentSample": [
         "模考",
         "系统集成项目管理工程师 · 综合卷",
         "继续作答",
         "放弃这场考试",
         "退出（暂存）",
-        "结合本项目，说明范围基准失控的主要原因，并给出纠正措施。"
+        "进度"
       ],
       "dynamic": {
         "text": "Cancel",
@@ -155,19 +156,19 @@
       "errors": []
     },
     "pages/screens/exams.html": {
-      "uiStrings": 280,
-      "translated": 280,
+      "uiStrings": 192,
+      "translated": 192,
       "coverage": 100,
       "missing": [],
       "notRestored": [],
-      "contentKept": 12,
+      "contentKept": 16,
       "contentSample": [
         "模考",
-        "案例分析 · 冲刺卷",
-        "模考 · 系统集成项目管理工程师",
-        "系统架构设计师 · 选择题专项",
-        "系统集成项目管理工程师 · 综合卷",
-        "「系统集成项目管理工程师 · 综合卷」还有 22 / 38 题未交卷。同一时间只保留一场进行中的模考。"
+        "验收题库 1794570360969（可抽 15 题）",
+        "软考真题库 1794570360969（可抽 120 题）",
+        "共享题库 网络技术（可抽 36 题）",
+        "英语词汇 · 每日 50 词（可抽 50 题）",
+        "软考真题库 1794570360969"
       ],
       "dynamic": {
         "text": "Cancel",
@@ -177,19 +178,19 @@
       "errors": []
     },
     "pages/screens/diagnosis.html": {
-      "uiStrings": 208,
-      "translated": 208,
+      "uiStrings": 214,
+      "translated": 214,
       "coverage": 100,
       "missing": [],
       "notRestored": [],
-      "contentKept": 26,
+      "contentKept": 69,
       "contentSample": [
         "模考",
-        "信息安全",
-        "范围管理",
-        "单选题",
-        "多选题",
-        "验收题库 1794570360969"
+        "验收题库 1794570360969",
+        "软考真题库 1794570360969",
+        "共享题库 网络技术",
+        "英语词汇 · 每日 50 词",
+        "新建空白题库"
       ],
       "dynamic": {
         "text": "Cancel",
@@ -199,8 +200,8 @@
       "errors": []
     },
     "pages/screens/settings.html": {
-      "uiStrings": 207,
-      "translated": 207,
+      "uiStrings": 210,
+      "translated": 210,
       "coverage": 100,
       "missing": [],
       "notRestored": [],
@@ -218,19 +219,19 @@
       "errors": []
     },
     "pages/screens/notes.html": {
-      "uiStrings": 100,
-      "translated": 100,
+      "uiStrings": 102,
+      "translated": 102,
       "coverage": 100,
       "missing": [],
       "notRestored": [],
-      "contentKept": 23,
+      "contentKept": 30,
       "contentSample": [
         "模考",
         "验收题库 1794570360969",
         "软考真题库 1794570360969",
-        "验收题库 1794570360969 · 4 题",
-        "软考真题库 1794570360969 · 120 题",
-        "共享题库 网络技术 · 0 题"
+        "共享题库 网络技术",
+        "英语词汇 · 每日 50 词",
+        "新建空白题库"
       ],
       "dynamic": {
         "text": "Cancel",
@@ -240,19 +241,19 @@
       "errors": []
     },
     "pages/screens/import.html": {
-      "uiStrings": 205,
-      "translated": 205,
+      "uiStrings": 102,
+      "translated": 102,
       "coverage": 100,
       "missing": [],
       "notRestored": [],
-      "contentKept": 17,
+      "contentKept": 13,
       "contentSample": [
         "模考",
-        "验收题库 1794570360969",
-        "导入到「验收题库 1794570360969」 · 表格字段映射后人工校对",
-        "验收题库 1794570360969 · 4 题",
-        "软考真题库 1794570360969 · 120 题",
-        "共享题库 网络技术（只读） · 0 题"
+        "验收题库 1794570360969（15 题）",
+        "软考真题库 1794570360969（120 题）",
+        "共享题库 网络技术（36 题 · 只读）",
+        "英语词汇 · 每日 50 词（50 题）",
+        "新建空白题库（0 题）"
       ],
       "dynamic": {
         "text": "Cancel",
@@ -262,8 +263,8 @@
       "errors": []
     },
     "pages/screens/instance.html": {
-      "uiStrings": 134,
-      "translated": 134,
+      "uiStrings": 136,
+      "translated": 136,
       "coverage": 100,
       "missing": [],
       "notRestored": [],
@@ -279,8 +280,8 @@
       "errors": []
     },
     "pages/screens/login.html": {
-      "uiStrings": 55,
-      "translated": 55,
+      "uiStrings": 59,
+      "translated": 59,
       "coverage": 100,
       "missing": [],
       "notRestored": [],
@@ -333,16 +334,16 @@
       "errors": []
     },
     "pages/flows/collab.html": {
-      "uiStrings": 50,
-      "translated": 50,
+      "uiStrings": 51,
+      "translated": 51,
       "coverage": 100,
       "missing": [],
       "notRestored": [],
-      "contentKept": 6,
+      "contentKept": 7,
       "contentSample": [
-        "默认分类",
         "软考",
         "英语",
+        "默认分类",
         "验收题库 1794570360969",
         "软考真题库 1794570360969",
         "英语词汇 · 每日 50 词"
@@ -355,12 +356,12 @@
       "errors": []
     },
     "pages/flows/exam.html": {
-      "uiStrings": 55,
-      "translated": 55,
+      "uiStrings": 56,
+      "translated": 56,
       "coverage": 100,
       "missing": [],
       "notRestored": [],
-      "contentKept": 9,
+      "contentKept": 10,
       "contentSample": [
         "模考中心",
         "模考",
@@ -382,12 +383,13 @@
       "coverage": 100,
       "missing": [],
       "notRestored": [],
-      "contentKept": 4,
+      "contentKept": 5,
       "contentSample": [
-        "验收题库 1794570360969 · 4 题",
+        "验收题库 1794570360969 · 15 题",
         "软考真题库 1794570360969 · 120 题",
-        "共享题库 网络技术（只读） · 0 题",
-        "英语词汇 · 每日 50 词 · 50 题"
+        "共享题库 网络技术（只读） · 36 题",
+        "英语词汇 · 每日 50 词 · 50 题",
+        "新建空白题库 · 0 题"
       ],
       "dynamic": {
         "text": "Cancel",
@@ -405,7 +407,7 @@
       "contentKept": 2,
       "contentSample": [
         "今天页",
-        "验收题库 1794570360969"
+        "软考真题库 1794570360969"
       ],
       "dynamic": {
         "text": "Cancel",
@@ -415,19 +417,19 @@
       "errors": []
     },
     "pages/flows/review.html": {
-      "uiStrings": 45,
-      "translated": 45,
+      "uiStrings": 50,
+      "translated": 50,
       "coverage": 100,
       "missing": [],
       "notRestored": [],
-      "contentKept": 8,
+      "contentKept": 13,
       "contentSample": [
         "OSI 的（ ）不适合提供相应的安全服务。",
         "验收题库 1794570360969",
-        "当出现异常时软件需要有持续提供服务，属于（）。",
+        "（ ）属于融合基础设施。",
         "软考真题库 1794570360969",
-        "沟通管理计划中应记录干系人的（）。",
-        "以下属于「临时性」的是（ ）。"
+        "当出现异常时软件需要有持续提供服务的能力，属于（ ）。",
+        "关于项目沟通管理，下列说法正确的有（ ）。"
       ],
       "dynamic": {
         "text": "Cancel",
@@ -438,9 +440,9 @@
     }
   },
   "totals": {
-    "ui": 2596,
+    "ui": 2427,
     "miss": 0,
-    "content": 207,
+    "content": 345,
     "notRestored": 0,
     "coverage": 100
   }

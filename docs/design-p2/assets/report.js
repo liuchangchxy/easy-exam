@@ -242,18 +242,25 @@ window.eeReport = (function () {
     var acc = accOf(rep, items);
     var minutes = rep.minutes == null ? null : num(rep.minutes);
     var legacy = full == null;
-    var metrics = '<span>得分率 <b>' + (legacy ? (rep.score != null && rep.rate == null ? num(rep.score) + '%' : pct(rate)) : pct(rate)) + '</b></span>' +
-      '<span class="dot" aria-hidden="true">·</span>' +
-      '<span>正确率 <b>' + pct(acc) + '</b></span>' +
-      '<span class="dot" aria-hidden="true">·</span>' +
-      '<span>总用时 <b>' + (minutes == null ? '—' : minutes + ' 分钟') + '</b></span>';
+    /* 整场没有任何客观题（只做了填空 / 主观）：客观题得分与满分都是 0，
+       这时「0 / 0 分 · 得分率 0%」会被读成「全错」。改为只说没有客观题可计分。 */
+    var noObjective = !legacy && num(full) === 0;
+    var metrics = noObjective
+      ? '<span>正确率 <b>' + pct(acc) + '</b></span>' +
+        '<span class="dot" aria-hidden="true">·</span>' +
+        '<span>总用时 <b>' + (minutes == null ? '—' : minutes + ' 分钟') + '</b></span>'
+      : '<span>得分率 <b>' + (legacy ? (rep.score != null && rep.rate == null ? num(rep.score) + '%' : pct(rate)) : pct(rate)) + '</b></span>' +
+        '<span class="dot" aria-hidden="true">·</span>' +
+        '<span>正确率 <b>' + pct(acc) + '</b></span>' +
+        '<span class="dot" aria-hidden="true">·</span>' +
+        '<span>总用时 <b>' + (minutes == null ? '—' : minutes + ' 分钟') + '</b></span>';
     return '<section class="rpt-core" aria-label="核心成绩">' +
       '<div class="rpt-scoreline">' +
       '<span class="score">' + (score == null ? '—' : fmt(score)) + '</span>' +
       '<span class="sep" aria-hidden="true">/</span>' +
       '<span class="full">' + (full == null ? '—' : fmt(full)) + '</span>' +
       '<span class="unit">分</span>' +
-      '<span class="rpt-score-cap">客观题得分 / 满分</span>' +
+      '<span class="rpt-score-cap">' + (noObjective ? '本场没有客观题，未产生客观题得分 / 满分' : '客观题得分 / 满分') + '</span>' +
       '</div>' +
       '<p class="rpt-metrics">' + metrics + '</p>' +
       (legacy ? '<p class="rpt-note">这是一份早期报告：交卷时没有记录满分口径，得分与满分显示「—」，两个率照交卷时的记录显示。</p>' : '') +
@@ -415,7 +422,10 @@ window.eeReport = (function () {
         '例如第 ' + no + ' 题：判分版本 ' + esc(c0.ver || '—') + ' → 当前 ' + esc(c0.cur) + '。展开逐题明细可看每题版本。</div></div>';
     }
     var ver = rep.version || (items && items.length ? items[0].ver : null);
-    return '<p class="rpt-ver-line">判分依据：交卷当时的题目版本' + (ver ? ' ' + esc(ver) : '') + ' · 交卷后没有题目被改动</p>';
+    var snapped = (items || []).some(function (it) { return it && it.verSnap !== false; });
+    /* 「交卷后没有题目被改动」是断言，只有本场真的存了开考快照时才成立。 */
+    return '<p class="rpt-ver-line">判分依据：交卷当时的题目版本' + (ver ? ' ' + esc(ver) : '') +
+      (snapped ? ' · 交卷后没有题目被改动' : ' · 本场按这一版判分') + '</p>';
   }
 
   /* ---------- 交卷信息 ---------- */
@@ -511,7 +521,10 @@ window.eeReport = (function () {
           '<div><b>这道题交卷后改过：判分版本 ' + esc(it.ver) + ' → 当前 ' + esc(it.cur) + '。</b>' +
           '题目在 ' + esc(it.curAt) + ' 改过：' + esc(it.curNote) + '本报告仍按交卷时的 ' + esc(it.ver) + ' 判分，不会变。</div></div>';
       } else {
-        body += '<p class="rpt-ver-line">判分版本 ' + esc(it.ver) + (it.verAt ? ' · ' + esc(it.verAt) + ' 保存' : '') + ' · 交卷后未改过</p>';
+        /* 没有开考快照时（verSnap=false）只能说「按这一版判分」，
+           不能说「交卷后未改过」——那需要一份快照才有资格断言。 */
+        body += '<p class="rpt-ver-line">判分版本 ' + esc(it.ver) + (it.verAt ? ' · ' + esc(it.verAt) + ' 保存' : '') +
+          (it.verSnap === false ? ' · 本场按这一版判分' : ' · 交卷后未改过') + '</p>';
       }
     }
     body += '</div>';
@@ -738,7 +751,16 @@ window.eeReport = (function () {
     setOpen(item, true);
     /* ③ 滚动到行并高亮 */
     item.classList.add('is-target');
-    if (item.scrollIntoView) item.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    if (item.getBoundingClientRect) {
+      var rect = item.getBoundingClientRect();
+      var dlgBody = item.closest ? item.closest('.dlg-body') : null;
+      if (dlgBody) {
+        var dr = dlgBody.getBoundingClientRect();
+        dlgBody.scrollTop += (rect.top - dr.top) - dr.height * 0.28;
+      } else {
+        window.scrollBy(0, rect.top - window.innerHeight * 0.3);
+      }
+    }
     var head = item.querySelector('.rep-item-head');
     if (head && head.focus) { if (!head.hasAttribute('tabindex')) head.setAttribute('tabindex', '-1'); head.focus({ preventScroll: true }); }
     return true;

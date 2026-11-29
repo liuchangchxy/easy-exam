@@ -254,12 +254,15 @@
     refreshCounts: refreshCounts
   };
 
-  /* ---- 滚动位置：离开页面时记住，返回同一页面时回到原处 ----
-     语义：只有「这个页面本轮已经看过」才恢复；第一次进入停在被引导的位置。
-     筛选/搜索/页签由各页用 eeStore.view 自己保存，这里只管滚动这一项。 */
+  /* ---- 滚动位置：按「页面 + 查询上下文 + 当前账户」分别记住 ---- */
   (function () {
     if (!window.eeStore) return;
-    var key = 'scroll:' + currentFile();
+    function scrollKey() {
+      var scope = currentFile() + (location.search || '');
+      return window.eeStore.view && window.eeStore.view.key
+        ? window.eeStore.view.key('scroll', scope)
+        : ('scroll:' + scope);
+    }
     var last = 0, timer = null;
     window.addEventListener('scroll', function () {
       if (timer) return;
@@ -268,13 +271,13 @@
         var y = window.scrollY || window.pageYOffset || 0;
         if (Math.abs(y - last) < 40) return;
         last = y;
-        window.eeStore.view.save(key, { y: y });
+        window.eeStore.view.save(scrollKey(), { y: y });
       }, 250);
     }, { passive: true });
     window.addEventListener('pagehide', function () {
-      window.eeStore.view.save(key, { y: window.scrollY || window.pageYOffset || 0 });
+      window.eeStore.view.save(scrollKey(), { y: window.scrollY || window.pageYOffset || 0 });
     });
-    var saved = window.eeStore.view.load(key);
+    var saved = window.eeStore.view.load(scrollKey());
     if (saved && saved.y > 0) {
       setTimeout(function () { window.scrollTo(0, saved.y); }, 60);
     }

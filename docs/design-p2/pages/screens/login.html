@@ -181,6 +181,11 @@
         <span class="hint" id="auth-switch-hint">还没有账号？</span>
         <button type="button" class="link-btn" id="auth-switch-btn">注册</button>
       </div>
+      <div class="od-cluster ee-mt-3" aria-label="快捷演示账号" id="auth-quick-users">
+        <span class="hint">快速切换演示账号：</span>
+        <button type="button" class="btn btn-sm btn-quiet" data-quick-login="accept_admin_1794570360969">主学习账号（管理员）</button>
+        <button type="button" class="btn btn-sm btn-quiet" data-quick-login="accept_member_family">家庭成员账号（独立学习数据）</button>
+      </div>
 
       <!-- 注册关闭（FN-405 / ST-404）：不出现切换入口，改为一句可读提示 -->
       <div class="notice info auth-gate-note" role="note" id="auth-reg-closed" hidden>
@@ -972,9 +977,22 @@
         return;
       }
       if (registering) localStorage.setItem(KEY_USERS, '1');
+      if (registering && window.eeStore && window.eeStore.allowRegistration && !window.eeStore.allowRegistration()) {
+        window.eeToast('管理员已关闭新用户注册', 'bad');
+        return;
+      }
       window.eeStore.login(user);
       window.eeToast(registering ? '账号已创建，欢迎加入' : '已登录，欢迎回来');
       setTimeout(function () { window.location.href = nextTarget; }, 350);
+    });
+    document.querySelectorAll('[data-quick-login]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var u = btn.getAttribute('data-quick-login');
+        if (!u) return;
+        window.eeStore.login(u);
+        window.eeToast('已切换账号：' + u + '（已隔离学习进度）');
+        setTimeout(function () { window.location.href = nextTarget; }, 250);
+      });
     });
 
     /* 空态对话框：去创建第一个账号 */

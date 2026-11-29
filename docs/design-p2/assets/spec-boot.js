@@ -622,11 +622,11 @@
         var count = t2('cmd.count').replace('{n}', b.count || 0);
         push('bank', b.name, count + (b.shared ? ' · ' + t2('cmd.shared') : ''), 'workspace.html?bank=' + encodeURIComponent(b.id), 'library', (b.category || '') + ' ' + (b.desc || ''));
       });
-      /* 题目：题干、章节、题型、标签都可搜 */
-      store.questions().forEach(function (q2) {
+      /* 题目：题干、章节、题型、标签都可搜（仅可访问且未归档题库） */
+      (store.accessibleQuestions ? store.accessibleQuestions() : store.questions()).forEach(function (q2) {
         if (q2.archived) return;
         var bank = store.bankName ? store.bankName(q2.bankId) : '';
-        push('question', q2.stem, bank + ' · ' + (q2.type || '题目'), 'question.html?id=' + encodeURIComponent(q2.id), 'exam', (q2.chapter || '') + ' ' + ((q2.tags || []).join(' ')));
+        push('question', q2.stem, bank + ' · ' + (q2.type || '题目'), 'question.html?id=' + encodeURIComponent(q2.id) + '&bank=' + encodeURIComponent(q2.bankId), 'exam', (q2.chapter || '') + ' ' + ((q2.tags || []).join(' ')));
       });
       /* 资料：标题、标签、正文（store 里没有正文时正文腿自然为空） */
       store.notes().forEach(function (n) {
@@ -719,7 +719,11 @@
       active = (active + step + els.length) % els.length;
       els[active].classList.add('is-on');
       els[active].setAttribute('aria-selected', 'true');
-      els[active].scrollIntoView({ block: 'nearest' });
+      var el = els[active];
+      if (el.offsetTop < list.scrollTop) list.scrollTop = el.offsetTop;
+      else if (el.offsetTop + el.offsetHeight > list.scrollTop + list.clientHeight) {
+        list.scrollTop = el.offsetTop + el.offsetHeight - list.clientHeight;
+      }
     }
     function go(i) {
       var it = items[i];
@@ -836,6 +840,14 @@
     var show = store.relevant('instance.manage');
     document.querySelectorAll('[data-ee-instance-item]').forEach(function (el) { el.hidden = !show; });
     document.querySelectorAll('[data-ee-instance-sep]').forEach(function (el) { el.hidden = !show; });
+    if (store.user) {
+      var u = store.user() || 'A';
+      var ch = u.charAt(0).toUpperCase();
+      document.querySelectorAll('.user-mini').forEach(function (b) {
+        b.textContent = ch;
+        b.title = t2('account.menu') + ' · ' + u;
+      });
+    }
   }
 
   function doSignout() {
@@ -1166,10 +1178,15 @@
     var S = window.eeStore;
     if (!S) return null;
     var killed = function (r) { return S.reviewKilled ? S.reviewKilled(r) : !!r.killed_at; };
-    var alive = function (rows) { return rows.filter(function (r) { return !killed(r); }); };
+    var alive = function (rows) {
+      return rows.filter(function (r) {
+        if (killed(r)) return false;
+        return !S.reviewReachable || S.reviewReachable(r.bankId);
+      });
+    };
     var sessions = (S.sessions ? S.sessions() : []).filter(function (s) {
       /* 题库被删的孤儿会话不算「未完成」：它在选择器里也打不开，只会在数字上虚高。 */
-      return !s.bankId || !!S.bank(s.bankId);
+      return !s.bankId || s.bankId === 'multi' || !!S.bank(s.bankId);
     });
     return {
       due: S.executableReview ? S.executableReview().length : 0,

@@ -1854,7 +1854,10 @@ window.EEexams = (function () {
     if (changed) metaBits.push('<span class="tag warn">' + changed + ' 题有新版</span>');
     if (legacy) metaBits.push('<span class="tag plain">早期记录</span>');
 
-    return '<div class="list-row ee-rep-row" data-report-id="' + esc(r.id) + '" tabindex="0" role="button" aria-label="查看 ' + esc(r.title) + ' 成绩报告">' +
+    /* 可访问名 = 界面文案 + 数据标题。外壳「查看…成绩报告」由 i18n 规则翻译，
+       中间夹着的考试方案名是用户数据（题库名、方案名），不进词条、保持原文；
+       译文用引号把这段数据括起来，读者能分清哪段是名字。 */
+    return '<div class="list-row ee-rep-row" data-report-id="' + esc(r.id) + '" tabindex="0" role="button" aria-label="' + (window.eeT ? eeT('查看 ' + r.title + ' 成绩报告') : '查看 ' + r.title + ' 成绩报告') + '">' +
       '<div class="list-main">' +
       '<div class="list-title ee-paper-title">' + esc(r.title) + '</div>' +
       '<div class="list-meta">' + metaBits.join('') + '</div>' +
@@ -2156,7 +2159,7 @@ window.EEexams = (function () {
     reportPage = parseInt(b.getAttribute('data-page'), 10) || 1;
     renderReports();
     var sec = document.getElementById('reports-section');
-    if (sec && sec.scrollIntoView) sec.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    if (sec) { var r = sec.getBoundingClientRect(); window.scrollTo({ top: Math.max(0, window.scrollY + r.top - 72), behavior: 'smooth' }); }
   });
 
   S.subscribe(function (st, evt) {
@@ -2168,13 +2171,17 @@ window.EEexams = (function () {
   });
   renderAll();
 
-  /* 深链：?report=<id> 直接打开对应历史报告 */
+  /* 深链：?report=<id> 直接打开对应历史报告；?quick=1 定位快速模考 */
   (function () {
-    var rid = new URLSearchParams(location.search).get('report');
+    var qs = new URLSearchParams(location.search);
+    var rid = qs.get('report');
     if (rid) {
       var hit = allReports().filter(function (r) { return r.id === rid; })[0];
       if (hit) openReport(rid, document.activeElement);
       else eeToast('这份考试记录已经不在了');
+    } else if (qs.get('quick') === '1') {
+      var qb = document.getElementById('quick-bank');
+      if (qb) qb.focus();
     }
   })();
 
