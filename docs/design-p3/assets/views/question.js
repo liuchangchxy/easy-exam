@@ -1,5 +1,5 @@
 /* 题目页：题干/选项/答案/解析/标签/关联资料/上次作答/版本历史。
-   编辑在这里就地完成；复制、版本预览、Markdown 导出都是真实动作，不用成功提示代替。 */
+   编辑与新建共用同一个编辑器；选项可增删排序，答案随选项同步调整。 */
 (function (global) {
 'use strict';
 var EE = global.EE, S = EE.S, C = EE.C;
@@ -21,7 +21,7 @@ V.question = {
         '<p class="empty-desc">题目的内容不对外展示。你的个人学习记录不受影响。</p>' +
         '<div class="empty-actions"><a class="btn btn-primary" href="#/banks">回到题库列表</a></div></div>';
     }
-    var s = S.state[q.id];
+    var s = EE.stateFor(q.id);
     var notes = S.notes.filter(function (n) { return n.qid === q.id; });
     var canEdit = EE.canEdit(b);
 
@@ -31,11 +31,13 @@ V.question = {
       '<div class="od-cluster" style="margin-top:10px"><span class="tag plain">' + C.typeLabel(q.type) + '</span>' +
         '<span class="tag plain">难度 ' + EE.esc(q.level) + '</span>' +
         q.tags.map(function (t) { return '<span class="tag plain">#' + EE.esc(t) + '</span>'; }).join('') +
-        C.stateTags(q) + '</div></div>' +
+        C.stateTags(q) + (q.archived ? ' <span class="tag warn">已归档</span>' : '') + '</div></div>' +
       '<div class="page-actions">' +
-        (EE.practiceable(q) ? '<button class="btn" type="button" id="q-practice">做这道</button>'
-          : s.excluded ? '<button class="btn" type="button" id="q-practice">专项练这道（已排除）</button>' : '<button class="btn" type="button" disabled>已归档，不能练</button>') +
-        (canEdit ? '<button class="btn btn-primary" type="button" id="q-edit">编辑</button>' : '') +
+        (q.archived
+          ? '<button class="btn" type="button" id="q-restore">恢复题目</button>'
+          : EE.practiceable(q) ? '<button class="btn" type="button" id="q-practice">做这道</button>'
+          : s.excluded ? '<button class="btn" type="button" id="q-practice">专项练这道（已排除）</button>' : '<button class="btn" type="button" disabled>当前不能练</button>') +
+        (canEdit && !q.archived ? '<button class="btn btn-primary" type="button" id="q-edit">编辑</button>' : '') +
         '<button class="icon-btn" type="button" id="q-menu" aria-label="更多">' + EE.icon('more') + '</button>' +
       '</div></header>' +
 
@@ -52,7 +54,7 @@ V.question = {
               '<div class="od-row"><span style="color:var(--ink-3);width:80px">作答次数</span><span class="mono">' + s.attempts + '</span></div>' +
               '<div class="od-row"><span style="color:var(--ink-3);width:80px">错题</span><span>' + (s.mistakes ? (s.cleared ? '已清除（' + s.mistakes + ' 次答错）' : '未清除 · 再答对 ' + EE.clearsIn(q.id) + ' 次') : '从未答错') + '</span></div>' +
               '<div class="od-row"><span style="color:var(--ink-3);width:80px">下次复习</span><span>' + (s.card ? (EE.isDue(q.id) ? '已到期' : EE.rel(s.card.dueAt)) : '未进入复习计划') + '</span></div>' +
-              '<div class="od-row"><span style="color:var(--ink-3);width:80px">薄弱</span><span>' + (s.weak ? '已标记（不会改变卡片到期日）' : '未标记') + '</span></div>' +
+              '<div class="od-row"><span style="color:var(--ink-3);width:80px">薄弱</span><span>' + (s.weak ? '已标记（不会改变已有卡片到期日）' : '未标记') + '</span></div>' +
               '<div class="od-row"><span style="color:var(--ink-3);width:80px">状态</span><span>' + (s.excluded ? '已排除' : q.archived ? '已归档' : '正常参与练习') + '</span></div>' +
             '</div>' +
             '<div class="od-cluster" style="margin-top:12px">' +
@@ -73,14 +75,20 @@ V.question = {
   mount: function (root, ctx) {
     var b = EE.bank(ctx.segs[1]), q = EE.q(ctx.segs[3]);
     if (!b || !q || q.bank !== b.id || !EE.canAccess(b)) return;
-    var s = S.state[q.id];
+    var s = EE.stateFor(q.id);
+    if (C.bindAI) C.bindAI(root, q);
 
     var prac = root.querySelector('#q-practice');
     if (prac) prac.onclick = function () {
       C.startSession({ qids: [q.id], mode: s.excluded ? 'ELIMINATION' : 'PRACTICE', title: (s.excluded ? '专项 · ' : '单题 · ') + b.name });
     };
+    var restore = root.querySelector('#q-restore');
+    if (restore) restore.onclick = function () { q.archived = false; EE.logBank(b, '恢复题目', q.id); EE.toast('已恢复'); EE.render(); };
     var ed = root.querySelector('#q-edit');
-    if (ed) ed.onclick = function () { EE.nav('#/banks/' + b.id + '/q/' + q.id + '?edit=1'); };
+    if (ed) ed.onclick = function () {
+      if (q.archived) { EE.toast('归档题目需要先恢复再编辑'); return; }
+      EE.openQuestionEditorFor(b, q, function () { EE.render(); });
+    };
     var weak = root.querySelector('#q-weak');
     if (weak) weak.onclick = function () {
       var on = EE.toggleWeak(q.id);
@@ -97,36 +105,14 @@ V.question = {
     if (menu) menu.onclick = function () {
       var items = [{ label: '复制为新题', icon: 'copy', onClick: function () { copyQuestion(b, q); } }];
       items.push({ label: '导出为 Markdown', icon: 'export', onClick: function () { exportMarkdown(q); } });
-      if (EE.canEdit(b)) items.push({ label: q.archived ? '取消归档' : '归档此题', icon: 'archive', onClick: function () { q.archived = !q.archived; EE.toast(q.archived ? '已归档' : '已恢复'); EE.render(); } });
+      if (EE.canEdit(b) && !q.archived) items.push({ label: '编辑题目', icon: 'edit', onClick: function () { EE.openQuestionEditorFor(b, q, function () { EE.render(); }); } });
+      if (EE.canEdit(b)) items.push({ label: q.archived ? '取消归档' : '归档此题', icon: 'archive', onClick: function () { q.archived = !q.archived; EE.logBank(b, q.archived ? '归档题目' : '恢复题目', q.id); EE.toast(q.archived ? '已归档' : '已恢复'); EE.render(); } });
       items.push({ sep: true });
       items.push({ label: '写一条笔记', icon: 'note', onClick: function () { root.querySelector('#q-addnote').click(); } });
       EE.openMenu(menu, items);
     };
     var hist = root.querySelector('#q-hist');
-    if (hist) hist.onclick = function () {
-      var list = S.versions[q.id] || [];
-      EE.openDrawer({ title: '版本历史 · 当前第 ' + q.version + ' 版',
-        body: '<div class="list">' +
-          '<div class="list-row static"><div class="list-main"><span class="list-title">第 ' + q.version + ' 版 · 当前</span>' +
-            '<span class="list-meta">' + EE.esc(q.stem) + '</span><span class="list-meta">答案 ' + EE.esc(q.answer == null ? '—' : q.answer) + '</span></div></div>' +
-          (list.length ? list.map(function (v) {
-            return '<div class="list-row static"><div class="list-main"><span class="list-title">第 ' + v.version + ' 版</span>' +
-              '<span class="list-meta">' + EE.fmtAt(v.at) + ' · 答案 ' + EE.esc(v.answer == null ? '—' : v.answer) + '</span></div>' +
-              '<div class="list-side"><button class="btn btn-sm" type="button" data-view="' + v.version + '">预览</button></div></div>';
-          }).join('') : '<p class="hint" style="margin-top:8px">还没有历史版本。编辑题干、选项、答案或解析会在这里留下旧版本。</p>') +
-        '</div>' });
-      var dr = document.getElementById('ee-drawer');
-      dr.querySelectorAll('[data-view]').forEach(function (x) { x.onclick = function () {
-        var v = list.find(function (w) { return w.version === +x.dataset.view; });
-        if (!v) return;
-        EE.openDialog({ title: '第 ' + v.version + ' 版的内容', wide: true,
-          body: '<p class="hint" style="margin-top:0">' + EE.fmtAt(v.at) + ' 保存的题目内容。历史报告里的判分按这个版本解释。</p>' +
-            '<h3 class="q-stem" style="font-size:var(--fs-lg)">' + EE.esc(v.stem) + '</h3>' +
-            (v.options && v.options.length ? C.optionList(v, null, { reveal: true, disabled: true }) : '') +
-            C.answerLines(v, null) + C.explanation(v),
-          foot: '<button class="btn" type="button" data-close>关闭</button>' });
-      }; });
-    };
+    if (hist) hist.onclick = function () { C.openVersions(b, q, function () { EE.render(); }); };
     var add = root.querySelector('#q-addnote');
     if (add) add.onclick = function () {
       EE.openDialog({ title: '写一条笔记', eyebrow: '关联到这道题',
@@ -140,28 +126,35 @@ V.question = {
         }; } });
     };
 
-    /* ?edit=1 直接把编辑抽屉打开，不再跳回列表让用户自己再找。
-       保存或取消后回到不带 edit 参数的地址，避免重绘又把它打开。 */
-    if (ctx.query.edit && EE.canEdit(b)) {
+    if (ctx.query.edit && EE.canEdit(b) && !q.archived) {
       var clean = '#/banks/' + b.id + '/q/' + q.id;
       openEditor(b, q, function () { EE.nav(clean); }, false, function () { EE.nav(clean); });
     }
-    var aiChat = root.querySelector('[data-ai-chat]');
-    if (aiChat) aiChat.onclick = function () { EE.toast('AI 追问需要先配置模型；当前未配置，不发起请求'); };
   }
 };
 
-/* 复制为新题：真的在本题库创建一个可编辑的副本并打开它 */
+/* 复制为新题：目标题库必须是本人有编辑权的；只读源库可以复制到自己的库 */
 function copyQuestion(b, q) {
-  var nid = 'q' + Date.now();
-  S.questions.push({
-    id: nid, bank: b.id, chapter: q.chapter, type: q.type, stem: q.stem + '（副本）',
-    options: q.options.slice(), answer: q.answer, explanation: q.explanation, tags: q.tags.slice(),
-    difficulty: q.difficulty, level: q.level, version: 1, archived: false, order: S.questions.length
-  });
-  S.state[nid] = { attempts: 0, lastAnswer: null, lastCorrect: null, mistakes: 0, consecutive: 0, cleared: true, weak: false, card: null, lastAt: null, excluded: false, cause: null, history: [] };
-  EE.toast('已复制为新题，接着改内容');
-  EE.nav('#/banks/' + b.id + '/q/' + nid + '?edit=1');
+  var targets = S.banks.filter(function (x) { return !x.archived && EE.canEdit(x); });
+  if (!targets.length) { EE.toast('你没有可编辑的题库，不能复制'); return; }
+  EE.openDialog({ title: '复制为新题', eyebrow: '源题不变，目标库产生新题',
+    body: '<div class="field"><label class="label" for="cp-t">目标题库</label><select class="select" id="cp-t">' +
+      targets.map(function (x) { return '<option value="' + x.id + '"' + (x.id === b.id ? ' selected' : '') + '>' + EE.esc(x.name) + '</option>'; }).join('') +
+      '</select><span class="hint">复制产生新的题目身份，不合并原题的个人作答历史。</span></div>',
+    foot: '<button class="btn" type="button" data-close>取消</button><button class="btn btn-primary" type="button" id="cp-go">复制</button>',
+    onMount: function (d) { d.querySelector('#cp-go').onclick = function () {
+      var tid = d.querySelector('#cp-t').value, tb = EE.bank(tid);
+      if (!tb || !EE.canEdit(tb)) { EE.toast('目标题库不可编辑'); return; }
+      var nid = 'q' + Date.now();
+      EE.addQuestion({
+        id: nid, bank: tid, chapter: q.chapter, type: q.type, stem: q.stem + '（副本）',
+        options: (q.options || []).slice(), answer: q.answer, explanation: q.explanation, tags: (q.tags || []).slice(),
+        difficulty: q.difficulty, level: q.level, version: 1, archived: false, order: S.questions.length
+      });
+      EE.logBank(tb, '复制题目', '从 ' + b.name + ' 复制 ' + q.id + ' 为新题 ' + nid);
+      EE.closeDialog(); EE.toast('已复制为新题');
+      EE.nav('#/banks/' + tid + '/q/' + nid + '?edit=1');
+    }; } });
 }
 
 /* 导出为 Markdown：真的下载一个 .md 文件 */
@@ -174,19 +167,36 @@ function exportMarkdown(q) {
     '## 解析\n\n' + q.explanation + '\n';
   var a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([body], { type: 'text/markdown;charset=utf-8' }));
-  a.download = EE.esc(q.id) + '.md';
+  a.download = q.id + '.md';
   document.body.appendChild(a); a.click(); a.remove();
   EE.toast('已导出 Markdown 文件');
 }
 
-/* 题目编辑：按题型分化表单；选项与答案一致性校验；未保存时关闭有保护。
-   编辑内容变化会留下旧版本快照，历史报告不被改题影响。 */
+/* 题目编辑：唯一编辑器。选项可增删排序，答案随选项重排；所有关闭路径共享未保存判断。 */
 function openEditor(b, q, after, isNew, onCancel) {
+  if (q && q.archived) { EE.toast('归档题目需要先恢复再编辑'); return; }
   var draft = q ? {
     stem: q.stem, options: (q.options || []).slice(), answer: q.answer, explanation: q.explanation,
-    chapter: q.chapter, level: q.level, tags: q.tags.join(' '), type: q.type, points: q.points || 1
-  } : { stem: '', options: ['', '', '', ''], answer: '', explanation: '', chapter: '', level: '基础', tags: '', type: 'SINGLE', points: 1 };
+    chapter: q.chapter, level: q.level, tags: q.tags.join(' '), type: q.type
+  } : { stem: '', options: ['', '', '', ''], answer: '', explanation: '', chapter: '', level: '基础', tags: '', type: 'SINGLE' };
+  if (draft.type === 'JUDGE' && (!draft.options || draft.options.length !== 2)) draft.options = ['正确', '错误'];
   var dirty = false;
+  var finished = false;
+
+  function letters() { return draft.options.map(function (_, i) { return String.fromCharCode(65 + i); }); }
+  function answerSet() {
+    if (draft.type === 'MULTI') return String(draft.answer || '').split('').filter(Boolean);
+    return draft.answer ? [draft.answer] : [];
+  }
+  function remapAnswer(mapFn) {
+    if (draft.type === 'JUDGE') return;
+    if (draft.type === 'MULTI') {
+      draft.answer = answerSet().map(mapFn).filter(Boolean).sort().join('');
+    } else if (draft.type === 'SINGLE') {
+      var a = answerSet()[0];
+      draft.answer = a ? (mapFn(a) || '') : '';
+    }
+  }
 
   function optionRows() {
     if (draft.type === 'FILL' || draft.type === 'ESSAY') {
@@ -196,27 +206,26 @@ function openEditor(b, q, after, isNew, onCancel) {
       return '<div class="field"><span class="label">正确项</span><div class="od-cluster" id="eq-judge">' +
         ['正确', '错误'].map(function (t, i) { var k = String.fromCharCode(65 + i); return '<button class="chip' + (draft.answer === k ? ' is-on' : '') + '" type="button" data-ans="' + k + '">' + k + ' · ' + t + '</button>'; }).join('') + '</div></div>';
     }
-    var fill = draft.options.map(function (o, i) { return { k: String.fromCharCode(65 + i), text: o }; }).filter(function (o) { return o.text.trim(); });
     var multi = draft.type === 'MULTI';
-    return '<div class="field"><label class="label">选项（填满即为有效选项）</label>' +
-      draft.options.map(function (o, i) {
+    return '<div class="field"><span class="label">选项（至少 2 个非空；可增删、上下移动）</span>' +
+      '<div class="od-stack" style="--gap:8px">' + draft.options.map(function (o, i) {
         var k = String.fromCharCode(65 + i);
         var checked = multi ? String(draft.answer || '').indexOf(k) >= 0 : draft.answer === k;
-        return '<div class="od-row"><span class="mono" style="width:20px">' + k + '</span>' +
-          '<input class="input" data-opt-i="' + i + '" value="' + EE.esc(o) + '">' +
-          '<input type="' + (multi ? 'checkbox' : 'radio') + '" name="eq-correct" data-correct="' + k + '"' + (checked ? ' checked' : '') + ' aria-label="第 ' + k + ' 项为正确答案"></div>';
-      }).join('') +
-      (fill.length < 2 ? '<span class="field-err" id="eq-opt-err">至少要有 2 个填了内容的选项</span>' : '') +
+        return '<div class="od-row" style="gap:6px;align-items:center"><span class="mono" style="width:18px">' + k + '</span>' +
+          '<input class="input" data-opt-i="' + i + '" value="' + EE.esc(o) + '" placeholder="选项 ' + k + '">' +
+          '<input type="' + (multi ? 'checkbox' : 'radio') + '" name="eq-correct" data-correct="' + k + '"' + (checked ? ' checked' : '') + ' aria-label="第 ' + k + ' 项为正确答案">' +
+          '<button class="icon-btn sm" type="button" data-opt-up="' + i + '" aria-label="上移"' + (i === 0 ? ' disabled' : '') + '>' + EE.icon('chevron-up') + '</button>' +
+          '<button class="icon-btn sm" type="button" data-opt-down="' + i + '" aria-label="下移"' + (i === draft.options.length - 1 ? ' disabled' : '') + '>' + EE.icon('chevron-down') + '</button>' +
+          '<button class="icon-btn sm" type="button" data-opt-del="' + i + '" aria-label="删除选项"' + (draft.options.length <= 2 ? ' disabled' : '') + '>' + EE.icon('trash') + '</button></div>';
+      }).join('') + '</div>' +
+      '<button class="btn btn-sm" type="button" id="eq-add-opt" style="align-self:flex-start;margin-top:6px"' + (draft.options.length >= 8 ? ' disabled' : '') + '>+ 添加选项</button>' +
       '</div>';
   }
 
   function body() {
     return '<div class="od-stack" style="--gap:16px">' +
-      '<div class="od-grid" style="--od-cols:2;--od-gap:12px">' +
-        '<div class="field"><label class="label" for="eq-type">题型</label><select class="select" id="eq-type">' +
-          ['SINGLE', 'MULTI', 'JUDGE', 'FILL', 'ESSAY'].map(function (t) { return '<option value="' + t + '"' + (draft.type === t ? ' selected' : '') + '>' + C.typeLabel(t) + '</option>'; }).join('') + '</select></div>' +
-        '<div class="field"><label class="label" for="eq-points">分值</label><input class="input" id="eq-points" type="number" min="0.5" step="0.5" value="' + (draft.points || 1) + '"></div>' +
-      '</div>' +
+      '<div class="field"><label class="label" for="eq-type">题型</label><select class="select" id="eq-type">' +
+        ['SINGLE', 'MULTI', 'JUDGE', 'FILL', 'ESSAY'].map(function (t) { return '<option value="' + t + '"' + (draft.type === t ? ' selected' : '') + '>' + C.typeLabel(t) + '</option>'; }).join('') + '</select></div>' +
       '<div class="field"><label class="label" for="eq-stem">题干<span class="req">*</span></label><textarea class="textarea" id="eq-stem">' + EE.esc(draft.stem) + '</textarea></div>' +
       optionRows() +
       '<div class="field"><label class="label" for="eq-expl">官方解析</label><textarea class="textarea" id="eq-expl">' + EE.esc(draft.explanation) + '</textarea></div>' +
@@ -225,82 +234,209 @@ function openEditor(b, q, after, isNew, onCancel) {
           '<datalist id="eq-ch-list">' + EE.chapterRows(b).map(function (c) { return '<option value="' + EE.esc(c.name) + '">'; }).join('') + '</datalist></div>' +
         '<div class="field"><label class="label" for="eq-level">难度</label><select class="select" id="eq-level">' + ['基础', '进阶', '困难'].map(function (l) { return '<option' + (draft.level === l ? ' selected' : '') + '>' + l + '</option>'; }).join('') + '</select></div>' +
       '</div>' +
-      '<div class="field"><label class="label" for="eq-tags">标签</label><input class="input" id="eq-tags" value="' + EE.esc(draft.tags) + '" placeholder="用空格分隔"><span class="hint">改标签不会生成题目新版本。</span></div>' +
+      '<div class="field"><label class="label" for="eq-tags">标签</label><input class="input" id="eq-tags" value="' + EE.esc(draft.tags) + '" placeholder="用空格分隔"><span class="hint">改标签不会生成题目新版本；题型、题干、选项、答案、解析会。</span></div>' +
     '</div>';
+  }
+
+  function collect(dr) {
+    var stem = dr.querySelector('#eq-stem'); if (stem) draft.stem = stem.value;
+    var expl = dr.querySelector('#eq-expl'); if (expl) draft.explanation = expl.value;
+    var ch = dr.querySelector('#eq-ch'); if (ch) draft.chapter = ch.value;
+    var lv = dr.querySelector('#eq-level'); if (lv) draft.level = lv.value;
+    var tg = dr.querySelector('#eq-tags'); if (tg) draft.tags = tg.value;
+    var ans = dr.querySelector('#eq-ans'); if (ans) draft.answer = ans.value;
+    dr.querySelectorAll('[data-opt-i]').forEach(function (inp) { draft.options[+inp.dataset.optI] = inp.value; });
+    if (draft.type === 'MULTI') {
+      draft.answer = Array.prototype.map.call(dr.querySelectorAll('[data-correct]:checked'), function (c) { return c.dataset.correct; }).sort().join('');
+    } else if (draft.type === 'SINGLE') {
+      var c = dr.querySelector('[data-correct]:checked'); draft.answer = c ? c.dataset.correct : '';
+    }
+  }
+
+  function paint(dr, resetFocus) {
+    dr.querySelector('.drawer-body').innerHTML = body();
+    wire(dr);
+  }
+
+  function changeType(next) {
+    var prev = draft.type;
+    draft.type = next;
+    if (next === 'JUDGE') {
+      draft.options = ['正确', '错误'];
+      if (['A', 'B'].indexOf(String(draft.answer)) < 0) draft.answer = '';
+    } else if (next === 'SINGLE' || next === 'MULTI') {
+      if (prev === 'JUDGE') { draft.options = ['正确', '错误']; }
+      if (!draft.options || draft.options.length < 2) draft.options = ['', '', '', ''];
+      if (!/^[A-H]+$/.test(String(draft.answer || ''))) draft.answer = '';
+      if (next === 'SINGLE' && String(draft.answer || '').length > 1) draft.answer = '';
+    } else {
+      if (prev === 'SINGLE' || prev === 'MULTI') {
+        var idx = String(draft.answer || '').charCodeAt(0) - 65;
+        draft.answer = draft.options[idx] || '';
+      } else if (prev === 'JUDGE') {
+        draft.answer = '';
+      }
+      draft.options = [];
+    }
+  }
+
+  function wire(dr) {
+    dr.querySelectorAll('input,textarea,select').forEach(function (el) {
+      el.oninput = function () { dirty = true; };
+      el.onchange = function () {
+        dirty = true;
+        if (el.id === 'eq-type') { collect(dr); var next = el.value; changeType(next); paint(dr); }
+      };
+    });
+    dr.querySelectorAll('[data-ans]').forEach(function (c) {
+      c.onclick = function () { dirty = true; collect(dr); draft.answer = c.dataset.ans; paint(dr); };
+    });
+    var add = dr.querySelector('#eq-add-opt');
+    if (add) add.onclick = function () { dirty = true; collect(dr); if (draft.options.length < 8) draft.options.push(''); paint(dr); };
+    dr.querySelectorAll('[data-opt-del]').forEach(function (btn) {
+      btn.onclick = function () {
+        dirty = true; collect(dr);
+        var i = +btn.dataset.optDel;
+        if (draft.options.length <= 2) { EE.toast('至少保留两个选项行'); return; }
+        draft.options.splice(i, 1);
+        remapAnswer(function (k) {
+          var idx = k.charCodeAt(0) - 65;
+          if (idx === i) return '';
+          if (idx > i) return String.fromCharCode(64 + idx);
+          return k;
+        });
+        paint(dr);
+      };
+    });
+    dr.querySelectorAll('[data-opt-up]').forEach(function (btn) {
+      btn.onclick = function () {
+        var i = +btn.dataset.optUp; if (i <= 0) return;
+        dirty = true; collect(dr);
+        swap(i, i - 1); paint(dr);
+      };
+    });
+    dr.querySelectorAll('[data-opt-down]').forEach(function (btn) {
+      btn.onclick = function () {
+        var i = +btn.dataset.optDown; if (i >= draft.options.length - 1) return;
+        dirty = true; collect(dr);
+        swap(i, i + 1); paint(dr);
+      };
+    });
+    function swap(i, j) {
+      var t = draft.options[i]; draft.options[i] = draft.options[j]; draft.options[j] = t;
+      remapAnswer(function (k) {
+        var idx = k.charCodeAt(0) - 65;
+        if (idx === i) return String.fromCharCode(65 + j);
+        if (idx === j) return String.fromCharCode(65 + i);
+        return k;
+      });
+    }
+    dr.querySelector('#eq-cancel').onclick = function () { EE.closeDrawer(); };
+    dr.querySelector('#eq-save').onclick = save;
+  }
+
+  function compact() {
+    if (draft.type !== 'SINGLE' && draft.type !== 'MULTI') return { changed: false };
+    var old = draft.options.slice();
+    var kept = [];
+    var map = {};
+    old.forEach(function (o, i) {
+      if (String(o).trim()) { map[i] = kept.length; kept.push(String(o).trim()); }
+    });
+    var changed = kept.length !== old.length;
+    if (changed) {
+      draft.answer = answerSet().map(function (k) {
+        var idx = k.charCodeAt(0) - 65;
+        return map[idx] != null ? String.fromCharCode(65 + map[idx]) : '';
+      }).filter(Boolean).sort().join('');
+      draft.options = kept;
+    }
+    return { changed: changed };
+  }
+
+  function validate() {
+    var stem = String(draft.stem || '').trim();
+    if (!stem) return '题干不能为空';
+    if (draft.type === 'SINGLE' || draft.type === 'MULTI') {
+      var valid = draft.options.filter(function (o) { return String(o).trim(); });
+      if (valid.length < 2) return '选择式题目至少要有 2 个有效选项';
+      var ans = answerSet();
+      if (!ans.length) return '先勾选正确答案';
+      for (var i = 0; i < ans.length; i++) {
+        var idx = ans[i].charCodeAt(0) - 65;
+        if (idx < 0 || idx >= draft.options.length || !String(draft.options[idx]).trim()) return '正确答案指向了空选项，请重新选择';
+      }
+      if (draft.type === 'MULTI' && ans.length < 2) return '多选题至少要勾选 2 个正确项';
+    }
+    if (draft.type === 'JUDGE' && ['A', 'B'].indexOf(String(draft.answer)) < 0) return '判断题必须选择「正确」或「错误」';
+    if ((draft.type === 'FILL' || draft.type === 'ESSAY') && !String(draft.answer || '').trim()) return '填写参考答案';
+    return '';
+  }
+
+  function save() {
+    var dr = document.getElementById('ee-drawer');
+    collect(dr);
+    if (draft.type !== 'SINGLE' && draft.type !== 'MULTI' && draft.type !== 'JUDGE') {
+      if ((draft.type === 'FILL' || draft.type === 'ESSAY') && Array.isArray(draft.answer)) draft.answer = draft.answer.join('');
+    }
+    var err = validate();
+    if (err) { EE.toast(err); return; }
+    var compacted = compact();
+    if (compacted.changed) EE.toast('已清理空选项，并同步调整了正确答案字母');
+    var stem = String(draft.stem).trim();
+    var tags = draft.tags.split(/\s+/).filter(Boolean);
+    if (isNew) {
+      var nid = 'q' + Date.now();
+      EE.addQuestion({
+        id: nid, bank: b.id, chapter: draft.chapter || '未分类', type: draft.type, stem: stem,
+        options: (draft.type === 'SINGLE' || draft.type === 'MULTI') ? draft.options.slice() : (draft.type === 'JUDGE' ? ['正确', '错误'] : []),
+        answer: draft.answer, explanation: draft.explanation, tags: tags,
+        difficulty: 1, level: draft.level, version: 1, archived: false, order: S.questions.length
+      });
+      if (draft.chapter && !S.chapters.some(function (c) { return c.bank === b.id && c.name === draft.chapter; })) {
+        S.chapters.push({ id: 'ch' + Date.now(), bank: b.id, name: draft.chapter, parentId: null, order: S.chapters.filter(function (c) { return c.bank === b.id; }).length });
+      }
+      EE.logBank(b, '新建题目', nid + ' · ' + stem.slice(0, 24));
+      finished = true; dirty = false; EE.forceCloseDrawer(); EE.toast('已创建题目'); if (after) after(); return;
+    }
+    if (!q) return;
+    var contentChanged = q.type !== draft.type || q.stem !== stem || String(q.answer == null ? '' : q.answer) !== String(draft.answer == null ? '' : draft.answer) ||
+      q.explanation !== draft.explanation || JSON.stringify(q.options || []) !== JSON.stringify(draft.options);
+    if (contentChanged) EE.recordVersion(q);
+    q.stem = stem; q.explanation = draft.explanation; q.chapter = draft.chapter || '未分类'; q.level = draft.level;
+    q.tags = tags; q.answer = draft.answer; q.type = draft.type;
+    if (q.type === 'SINGLE' || q.type === 'MULTI') q.options = draft.options.slice();
+    else if (q.type === 'JUDGE') q.options = ['正确', '错误'];
+    else q.options = [];
+    if (contentChanged) q.version += 1;
+    EE.logBank(b, '编辑题目', q.id + (contentChanged ? ' → 第 ' + q.version + ' 版' : '（仅元信息）'));
+    finished = true; dirty = false; EE.forceCloseDrawer();
+    EE.toast('已保存' + (contentChanged ? '（新版本 v' + q.version + '）' : ''));
+    if (after) after();
+  }
+
+  function guard() {
+    if (!dirty || finished) return true;
+    EE.confirmDialog({ title: '放弃未保存的修改？', body: '关闭后这些改动不会保留。', confirm: '放弃', danger: true,
+      onConfirm: function () { finished = true; dirty = false; EE.forceCloseDrawer(); if (onCancel) onCancel(); } });
+    return false;
   }
 
   EE.openDrawer({
     title: isNew ? '新建题目' : '编辑题目',
     body: body(),
     foot: '<button class="btn" type="button" id="eq-cancel">取消</button><div class="od-spacer"></div><button class="btn btn-primary" type="button" id="eq-save">' + (isNew ? '创建' : '保存') + '</button>',
+    guard: guard,
+    isDirty: function () { return dirty && !finished; },
     onMount: function (dr) { wire(dr); }
   });
-
-  function wire(dr) {
-    function collect() {
-      var stem = dr.querySelector('#eq-stem'); if (stem) draft.stem = stem.value;
-      var expl = dr.querySelector('#eq-expl'); if (expl) draft.explanation = expl.value;
-      var ch = dr.querySelector('#eq-ch'); if (ch) draft.chapter = ch.value;
-      var lv = dr.querySelector('#eq-level'); if (lv) draft.level = lv.value;
-      var tg = dr.querySelector('#eq-tags'); if (tg) draft.tags = tg.value;
-      var pts = dr.querySelector('#eq-points'); if (pts) draft.points = Math.max(0.5, +pts.value || 1);
-      var ans = dr.querySelector('#eq-ans'); if (ans) draft.answer = ans.value;
-      dr.querySelectorAll('[data-opt-i]').forEach(function (inp) { draft.options[+inp.dataset.optI] = inp.value; });
-      if (draft.type === 'MULTI') {
-        draft.answer = Array.prototype.map.call(dr.querySelectorAll('[data-correct]:checked'), function (c) { return c.dataset.correct; }).sort().join('');
-      } else if (draft.type === 'SINGLE') {
-        var c = dr.querySelector('[data-correct]:checked'); draft.answer = c ? c.dataset.correct : '';
-      }
-    }
-    function rerender() { collect(); dr.querySelector('.drawer-body').innerHTML = body(); wire(dr); }
-    dr.querySelectorAll('input,textarea,select').forEach(function (el) {
-      el.oninput = function () { dirty = true; };
-      el.onchange = function () { dirty = true; if (el.id === 'eq-type') { collect(); draft.type = el.value; rerender(); } };
-    });
-    dr.querySelectorAll('[data-ans]').forEach(function (c) { c.onclick = function () { dirty = true; draft.answer = c.dataset.ans; rerender(); }; });
-    dr.querySelectorAll('.chip[data-ans]').forEach(function (c) {});
-    dr.querySelector('#eq-cancel').onclick = function () {
-      if (dirty) EE.confirmDialog({ title: '放弃未保存的修改？', body: '关闭后这些改动不会保留。', confirm: '放弃', danger: true, onConfirm: function () { EE.closeDrawer(); if (onCancel) onCancel(); } });
-      else { EE.closeDrawer(); if (onCancel) onCancel(); }
-    };
-    dr.querySelector('#eq-save').onclick = function () {
-      collect();
-      var stem = draft.stem.trim();
-      if (!stem) { EE.toast('题干不能为空'); return; }
-      if (draft.type === 'SINGLE' || draft.type === 'MULTI') {
-        var opts = draft.options.filter(function (o) { return o.trim(); });
-        if (opts.length < 2) { EE.toast('选择式题目至少要有 2 个有效选项'); return; }
-        if (!draft.answer) { EE.toast('先勾选正确答案'); return; }
-        if (draft.type === 'MULTI' && draft.answer.length < 2) { EE.toast('多选题至少要勾选 2 个正确项'); return; }
-        draft.options = opts;
-      }
-      if ((draft.type === 'FILL' || draft.type === 'ESSAY') && !String(draft.answer || '').trim()) { EE.toast('填写参考答案'); return; }
-      if (isNew) {
-        var nid = 'q' + Date.now();
-        S.questions.push({
-          id: nid, bank: b.id, chapter: draft.chapter || '未分类', type: draft.type, stem: stem,
-          options: draft.type === 'SINGLE' || draft.type === 'MULTI' ? draft.options : (draft.type === 'JUDGE' ? ['正确', '错误'] : []),
-          answer: draft.answer, explanation: draft.explanation, tags: draft.tags.split(/\s+/).filter(Boolean),
-          difficulty: 1, level: draft.level, version: 1, archived: false, order: S.questions.length, points: draft.points
-        });
-        S.state[nid] = { attempts: 0, lastAnswer: null, lastCorrect: null, mistakes: 0, consecutive: 0, cleared: true, weak: false, card: null, lastAt: null, excluded: false, cause: null, history: [] };
-        if (draft.chapter && !S.chapters.some(function (c) { return c.bank === b.id && c.name === draft.chapter; })) S.chapters.push({ id: 'ch' + Date.now(), bank: b.id, name: draft.chapter });
-        EE.closeDrawer(); EE.toast('已创建题目'); if (after) after(); return;
-      }
-      var contentChanged = q.stem !== stem || q.explanation !== draft.explanation || String(q.answer) !== String(draft.answer) || JSON.stringify(q.options || []) !== JSON.stringify(draft.options);
-      if (contentChanged) EE.recordVersion(q);
-      q.stem = stem; q.explanation = draft.explanation; q.chapter = draft.chapter; q.level = draft.level;
-      q.tags = draft.tags.split(/\s+/).filter(Boolean); q.answer = draft.answer; q.type = draft.type; q.points = draft.points;
-      if (q.type === 'SINGLE' || q.type === 'MULTI') q.options = draft.options;
-      else if (q.type === 'JUDGE') q.options = ['正确', '错误'];
-      else q.options = [];
-      if (contentChanged) q.version += 1;
-      EE.closeDrawer(); EE.toast('已保存' + (contentChanged ? '（新版本 v' + q.version + '）' : '')); if (after) after();
-    };
-  }
 }
-/* 工作区「新建题目」直接打开同一个编辑器，不经过不存在的题目链接 */
+
+/* 工作区与题目页共用的入口 */
 EE.openQuestionEditor = function (bank, after) {
   openEditor(bank, null, after || function () { EE.render(); }, true);
+};
+EE.openQuestionEditorFor = function (bank, question, after) {
+  openEditor(bank, question, after || function () { EE.render(); }, false);
 };
 })(window);

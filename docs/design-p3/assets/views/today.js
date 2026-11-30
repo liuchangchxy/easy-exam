@@ -58,9 +58,10 @@ V.today = {
           '<div class="today-figure"><span class="today-big">' + tq.items.length + '</span><span class="today-unit">题</span>' +
           '<span class="today-unit" style="color:var(--ink-3)">· 约 ' + tq.minutes + ' 分钟</span></div>' +
           '<div class="today-split">' + (exhausted ? '今天的推荐量已做完' : (splitTxt || '今天没有到期的题')) + '</div>' +
-          '<p class="hint" style="margin-top:8px">每天 ' + budget + ' 分钟约 ' + Math.max(1, Math.round(budget / 1.4)) + ' 题。' +
-            (tq.doneToday ? '今天已经作答 ' + tq.doneToday + ' 次，剩余预算按此扣减。' : '') +
+          '<p class="hint" style="margin-top:8px">每天 ' + budget + ' 分钟约 ' + Math.max(1, Math.round(budget / tq.perQ)) + ' 题（按近期每题约 ' + tq.perQ.toFixed(1) + ' 分钟估算）。' +
+            (tq.doneToday ? '今天已作答 ' + tq.doneAttempts + ' 次、' + tq.doneToday + ' 道题，其中新题 ' + tq.newDone + ' 道；剩余预算按题数扣减。' : '') +
             (tq.total > tq.items.length ? '另有 ' + (tq.total - tq.items.length) + ' 题到期或在错题里，会顺延到之后几天，它们的状态不会因为没做而改变。' : '') + '</p>' +
+          '<p class="hint">每日新题上限 ' + tq.newCap + '，今天已用 ' + tq.newDone + '。预算只限制推荐，不会改变到期时间，也不阻止自主练习。</p>' +
         '</div>' +
         '<div style="flex:none;max-width:100%">' +
           (tq.items.length ? '<button class="btn btn-primary btn-hero" type="button" id="today-start">开始今天这 ' + tq.items.length + ' 题</button>' : '') +
@@ -105,7 +106,24 @@ V.today = {
     if (extra) extra.onclick = function () {
       var pool = tq.all.length ? tq.all : [];
       if (!pool.length) { C.openStartPanel(); return; }
-      C.startSession({ qids: pool.map(function (i) { return i.q.id; }), mode: 'PRACTICE', title: '今天 · 自主加练 ' + pool.length + ' 题' });
+      var picked = 10;
+      EE.openDialog({ title: '再加练一些', eyebrow: '从今天还没做完的积压里追加', narrow: true,
+        body: '<p style="margin:0 0 12px;font-size:var(--fs-sm);color:var(--ink-2);line-height:1.7">今天队列之外还有 ' + pool.length + ' 道到期、错题或薄弱题。追加数量不会改变它们的到期时间。</p>' +
+          '<div class="field"><span class="label">追加题量</span><div class="od-cluster" id="ex-extra-count">' +
+            [5, 10, 20].map(function (n) { return '<button class="chip' + (n === 10 ? ' is-on' : '') + '" type="button" data-xn="' + n + '">' + n + ' 题</button>'; }).join('') +
+            '<button class="chip" type="button" data-xn="' + pool.length + '">全部 ' + pool.length + ' 题</button></div></div>',
+        foot: '<button class="btn" type="button" data-close>取消</button><button class="btn btn-primary" type="button" id="ex-extra-go">开始追加</button>',
+        onMount: function (d) {
+          d.querySelectorAll('[data-xn]').forEach(function (b) { b.onclick = function () {
+            d.querySelectorAll('[data-xn]').forEach(function (x) { x.classList.remove('is-on'); });
+            b.classList.add('is-on'); picked = Math.min(pool.length, +b.dataset.xn);
+          }; });
+          d.querySelector('#ex-extra-go').onclick = function () {
+            EE.closeDialog();
+            var ids = pool.slice(0, picked).map(function (i) { return i.q.id; });
+            C.startSession({ qids: ids, mode: 'PRACTICE', title: '今天 · 自主加练 ' + ids.length + ' 题' });
+          };
+        } });
     };
     var ex = root.querySelector('#today-exam'); if (ex) ex.onclick = function () { EE.nav('#/exams'); };
     var resume = root.querySelector('#today-resume');

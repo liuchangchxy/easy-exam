@@ -26,7 +26,7 @@ V.instance = {
       return true;
     });
     var adminCount = S.users.filter(function (u) { return u.role === '管理员' && u.status === '正常'; }).length;
-    var registrationOpen = S.settings.registrationOpen !== false;
+    var registrationOpen = S.instance.registrationOpen !== false;
 
     return '<header class="page-head"><div><p class="page-eyebrow">设置 / 实例管理</p><h1 class="page-title">实例管理</h1>' +
       '<p class="page-sub">这个实例下所有账号。学习记录彼此隔离，管理员也看不到别人做过什么题。</p></div>' +
@@ -38,7 +38,7 @@ V.instance = {
 
       '<section style="margin-top:20px"><div class="section-head"><h2 class="section-title">切换示例账号</h2>' +
         '<span class="section-note">当前：' + EE.esc(me.name) + '（' + me.role + '）</span></div>' +
-        '<p class="hint" style="margin-top:6px">切换后，题库里的角色、可练范围、实例管理权限都会按新身份生效；学习记录仍然共用这一份示例数据（正式版按账号隔离）。</p>' +
+        '<p class="hint" style="margin-top:6px">切换后，题库里的角色、可练范围、实例管理权限都会按新身份生效；学习记录、资料与考试历史也各自隔离，不会看到上一个账号做过什么。</p>' +
         '<div class="od-cluster" style="margin-top:10px">' +
           S.users.filter(function (u) { return u.status === '正常'; }).map(function (u) {
             var on = u.id === me.id;
@@ -97,13 +97,13 @@ V.instance = {
     }
     root.querySelectorAll('[data-status]').forEach(function (b) { b.onclick = function () { statusFilter = b.dataset.status; EE.render(); }; });
     root.querySelectorAll('[data-as]').forEach(function (b) { b.onclick = function () {
-      S.currentUserId = b.dataset.as;
-      EE.toast('已切换到 ' + EE.currentUser().name + '，权限与可见范围随之变化');
-      EE.render();
+      if (!EE.switchUser(b.dataset.as)) return;
+      EE.toast('已切换到 ' + EE.currentUser().name + '，权限、可见范围与个人数据随之变化');
+      EE.nav('#/today');
     }; });
     var reg = root.querySelector('#reg-switch');
     if (reg) reg.onchange = function () {
-      S.settings.registrationOpen = reg.checked;
+      S.instance.registrationOpen = reg.checked;
       EE.toast(reg.checked ? '已开放注册' : '已关闭注册，登录页不再显示注册入口');
       EE.render();
     };

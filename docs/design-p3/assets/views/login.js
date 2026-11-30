@@ -6,7 +6,7 @@ var V = EE.views;
 
 V.login = {
   render: function () {
-    var open = S.settings.registrationOpen !== false;
+    var open = S.instance.registrationOpen !== false;
     var noUsers = S.users.length === 0;
     return '<div class="login-shell">' +
       '<aside class="login-spine">' +
@@ -55,12 +55,24 @@ V.login = {
     var pass = root.querySelector('#lg-pass');
     var go = root.querySelector('#lg-go');
     if (go) go.onclick = function () {
-      /* 按输入的用户名前缀匹配一个正常状态的示例账号；匹配不到就提示，不假装登录成功 */
+      /* 不校验密码；按用户名匹配实例里的示例账号。禁用账号拒绝进入，匹配不到不假装成功。 */
       var v = (user.value || '').trim();
-      var hit = v ? S.users.find(function (u) { return u.status === '正常' && u.name.toLowerCase().indexOf(v.toLowerCase()) >= 0; }) : null;
-      if (v && !hit) { EE.toast('这个实例里没有匹配的账号：' + v); return; }
-      if (!v) EE.toast('原型不校验密码，已用默认示例账号进入');
-      if (hit) S.currentUserId = hit.id;
+      var active = S.users.filter(function (u) { return u.status === '正常'; });
+      var hit = null;
+      if (v) {
+        hit = active.find(function (u) { return u.name.toLowerCase() === v.toLowerCase(); }) ||
+          active.find(function (u) { return u.name.toLowerCase().indexOf(v.toLowerCase()) >= 0; });
+        if (!hit) {
+          var off = S.users.find(function (u) { return u.name.toLowerCase().indexOf(v.toLowerCase()) >= 0; });
+          if (off) { EE.toast('「' + off.name + '」已被实例管理员禁用，不能登录'); return; }
+          EE.toast('这个实例里没有匹配的账号：' + v); return;
+        }
+      } else {
+        hit = (EE.currentUser && EE.currentUser() && EE.currentUser().status === '正常') ? EE.currentUser() : active[0];
+        if (!hit) { EE.toast('这个实例还没有可用的账号'); return; }
+        EE.toast('原型不校验密码，已用示例账号「' + hit.name + '」进入');
+      }
+      if (!EE.signIn(hit.id)) return;
       EE.nav('#/today');
     };
     [user, pass].forEach(function (el) {
@@ -68,8 +80,11 @@ V.login = {
     });
     var demo = root.querySelector('#lg-demo');
     if (demo) demo.onclick = function () {
-      var admin = S.users.find(function (u) { return u.role === '管理员' && u.status === '正常'; });
-      if (admin) S.currentUserId = admin.id;
+      var admin = S.users.find(function (u) { return u.role === '管理员' && u.status === '正常'; }) ||
+        S.users.find(function (u) { return u.status === '正常'; });
+      if (!admin) { EE.toast('这个实例还没有可用的账号'); return; }
+      if (!EE.signIn(admin.id)) return;
+      EE.toast('已以「' + admin.name + '」进入示例实例');
       EE.nav('#/today');
     };
     var reg = root.querySelector('#lg-reg');
@@ -82,8 +97,7 @@ V.login = {
         foot: '<button class="btn" type="button" data-close>取消</button><button class="btn btn-primary" type="button" id="rg-go">注册并进入</button>',
         onMount: function (d) { d.querySelector('#rg-go').onclick = function () {
           EE.closeDialog();
-          EE.toast('原型未创建账号，已用演示账号进入');
-          EE.nav('#/today');
+          EE.toast('原型不会创建账号，也没有把你输入的密码保存到任何地方；请用上方示例账号进入');
         }; } });
     };
   }

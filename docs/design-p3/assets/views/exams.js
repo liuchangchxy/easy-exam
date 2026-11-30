@@ -1,12 +1,12 @@
 /* 模考中心：开考表单 + 进行中的考试 + 考试方案 + 考试记录。
-   组卷预览与「开始考试」共用同一个抽题函数，因此预览与实际一致。 */
+   预览与「开始考试」共用同一份组卷结果；方案编辑使用独立草稿，取消不写入。 */
 (function (global) {
 'use strict';
 var EE = global.EE, S = EE.S, C = EE.C;
 var V = EE.views;
-var cfg = { bank: 'b_main', count: 10, minutes: 120, record: true };
+var cfg = { bank: 'b_main', count: 10, minutes: 120, timed: true, record: true };
 var histFilter = { range: 'all', via: 'all' };
-var previewKey = '';   /* 记录预览时的配置；配置一变，旧预览作废 */
+var previewKey = '';
 var preview = null;
 
 V.exams = {
@@ -34,7 +34,7 @@ V.exams = {
 
       (running.length ? '<div class="notice warn" style="margin:16px 0 0">' + EE.icon('clock') +
         '<div class="notice-body"><span class="notice-title">有 ' + running.length + ' 场考试还在进行</span>' +
-        '<span>' + running.map(function (s) { return EE.esc(s.title) + '（截止 ' + EE.fmtAt(s.deadline) + '）'; }).join(' · ') + '</span>' +
+        '<span>' + running.map(function (s) { return EE.esc(s.title) + '（' + (s.timed === false ? '不限时' : '截止 ' + EE.fmtAt(s.deadline)) + '）'; }).join(' · ') + '</span>' +
         '<span class="od-cluster" style="margin-top:6px">' + running.map(function (s) {
           return '<a class="btn btn-sm btn-primary" href="#/exam/' + s.id + '">继续「' + EE.esc(String(s.title).replace(/^模考 · /, '')) + '」</a>';
         }).join('') + '</span></div></div>' : '') +
@@ -53,16 +53,17 @@ V.exams = {
             '<div class="od-cluster"><input class="input" id="ex-count" type="number" min="1" value="' + cfg.count + '" style="max-width:90px">' +
             ['10', '20', '50'].map(function (n) { return '<button class="chip" type="button" data-count="' + n + '">' + n + ' 题</button>'; }).join('') + '</div></div>' +
           '<div class="field"><label class="label" for="ex-min">考试时长</label>' +
-            '<div class="od-cluster"><input class="input" id="ex-min" type="number" min="1" value="' + cfg.minutes + '" style="max-width:90px"><span class="hint">分钟</span></div></div>' +
+            '<div class="od-cluster"><input class="input" id="ex-min" type="number" min="1" value="' + cfg.minutes + '" style="max-width:90px"' + (cfg.timed ? '' : ' disabled') + '><span class="hint">分钟</span></div></div>' +
         '</div>' +
         '<div class="od-row" style="margin-top:16px;flex-wrap:wrap;gap:16px">' +
+          '<label class="check"><input type="checkbox" id="ex-timed"' + (cfg.timed ? ' checked' : '') + '> 限时（绝对截止时间）</label>' +
           '<label class="check"><input type="checkbox" id="ex-record"' + (cfg.record ? ' checked' : '') + '> 纳入学习记录</label>' +
-          '<span class="hint">关闭后这一场不计错题、不改复习计划，成绩与报告仍保留并出现在考试记录里。</span>' +
+          '<span class="hint">关闭学习记录后这一场不计错题、不改复习计划，成绩与报告仍保留。</span>' +
           '<div class="od-spacer"></div>' +
           '<button class="btn" type="button" id="ex-preview">预览组卷</button>' +
           '<button class="btn btn-primary btn-hero" type="button" id="ex-go">开始考试</button>' +
         '</div>' +
-        '<div id="ex-preview-box">' + (preview && previewKey === cfgKey() ? previewHtml(preview, null) : '') + '</div>'
+        '<div id="ex-preview-box">' + (preview && previewKey === cfgKey() ? previewHtml(preview, EE.bank(cfg.bank)) : '') + '</div>'
           : C.empty('还没有可抽题的题库', '先在题库里导入题目，或等共享题库里出现题目。', '<a class="btn btn-primary" href="#/banks">去题库</a>')) +
       '</section>' +
 
@@ -72,10 +73,11 @@ V.exams = {
         '<div class="list" style="margin-top:8px">' + S.examProfiles.map(function (p) {
           var need = EE.profileQuestionCount(p);
           var pts = EE.profilePoints(p);
-          var desc = need ? (p.segments.length + ' 个配额段 · 共 ' + need + ' 题 · 客观题满分 ' + (pts == null ? '—' : pts + ' 分') + ' · ' + (p.minutes || 0) + ' 分钟') : '尚未添加配额段，不能开考';
+          var done = S.examHistory.filter(function (r) { return r.profile === p.id; }).length;
+          var desc = need ? (p.segments.length + ' 个配额段 · 共 ' + need + ' 题 · 客观题满分 ' + (pts == null ? '—' : pts + ' 分') + ' · ' + (p.timed === false ? '不限时' : (p.minutes || 0) + ' 分钟')) : '尚未添加配额段，不能开考';
           return '<div class="list-row static"><div class="list-main">' +
             '<span class="list-title">' + EE.esc(p.name) + (need ? '' : ' <span class="tag warn">未配置配额</span>') + '</span>' +
-            '<span class="list-meta">' + EE.esc(desc) + ' · 已考 ' + p.records + ' 场' + (p.negative ? ' · 答错扣 ' + p.negative + ' 分' : '') + '</span></div>' +
+            '<span class="list-meta">' + EE.esc(desc) + ' · 已考 ' + done + ' 场' + (p.negative ? ' · 答错扣 ' + p.negative + ' 分' : '') + '</span></div>' +
             '<div class="list-side"><button class="btn btn-sm" type="button" data-pf-edit="' + p.id + '">编辑方案</button>' +
             (need ? '<button class="btn btn-sm btn-primary" type="button" data-pf-start="' + p.id + '">按方案开考</button>' : '<button class="btn btn-sm" type="button" disabled>按方案开考</button>') + '</div></div>';
         }).join('') + '</div>' +
@@ -99,7 +101,13 @@ V.exams = {
       '</section>';
   },
   mount: function (root) {
-    function touchCfg() { if (previewKey !== cfgKey()) { preview = null; previewKey = ''; var box = root.querySelector('#ex-preview-box'); if (box) box.innerHTML = ''; } }
+    function touchCfg() {
+      if (previewKey !== cfgKey()) {
+        preview = null; previewKey = '';
+        var box = root.querySelector('#ex-preview-box'); if (box) box.innerHTML = '';
+      }
+      var mn = root.querySelector('#ex-min'); if (mn) mn.disabled = !cfg.timed;
+    }
 
     var bankSel = root.querySelector('#ex-bank');
     if (bankSel) bankSel.onchange = function () { cfg.bank = bankSel.value; touchCfg(); };
@@ -108,6 +116,7 @@ V.exams = {
     root.querySelectorAll('[data-count]').forEach(function (b) { b.onclick = function () { cfg.count = +b.dataset.count; if (cnt) cnt.value = cfg.count; touchCfg(); }; });
     var mn = root.querySelector('#ex-min');
     if (mn) mn.oninput = function () { cfg.minutes = Math.max(1, +mn.value || 1); touchCfg(); };
+    var timed = root.querySelector('#ex-timed'); if (timed) timed.onchange = function () { cfg.timed = timed.checked; touchCfg(); };
     var rec = root.querySelector('#ex-record'); if (rec) rec.onchange = function () { cfg.record = rec.checked; touchCfg(); };
 
     var hr = root.querySelector('#h-range'), hv = root.querySelector('#h-via');
@@ -117,48 +126,48 @@ V.exams = {
     var pv = root.querySelector('#ex-preview');
     if (pv) pv.onclick = function () {
       if (!cfg.bank) { EE.toast('还没有可抽题的题库'); return; }
-      var b = EE.bank(cfg.bank), avail = EE.bankCounts(b).mine;
-      var n = Math.min(cfg.count, avail);
-      var pool = S.questions.filter(EE.practiceable).filter(function (x) { return x.bank === cfg.bank; });
-      var qids = pool.slice().sort(function () { return Math.random() - .5; }).slice(0, n).map(function (x) { return x.id; });
-      preview = { qids: qids, short: n < cfg.count ? [{ need: cfg.count - n }] : [], count: qids.length, points: qids.length };
+      var b = EE.bank(cfg.bank);
+      preview = EE.buildQuickPaper(cfg.bank, cfg.count);
       previewKey = cfgKey();
       root.querySelector('#ex-preview-box').innerHTML = previewHtml(preview, b);
     };
     var go = root.querySelector('#ex-go');
-    if (go) go.onclick = function () { startExam(cfg); };
+    if (go) go.onclick = function () {
+      if (!cfg.bank) { EE.toast('还没有可抽题的题库'); return; }
+      var paper = (preview && previewKey === cfgKey()) ? preview : EE.buildQuickPaper(cfg.bank, cfg.count);
+      if (!paper.rows.length) { EE.toast('这个题库没有可抽的题'); return; }
+      startExam({
+        bank: cfg.bank, rows: paper.rows, minutes: cfg.minutes, timed: cfg.timed, record: cfg.record,
+        title: '模考 · ' + (EE.bank(cfg.bank) ? EE.bank(cfg.bank).name : '随机抽题')
+      });
+    };
 
     root.querySelectorAll('[data-pf-start]').forEach(function (b) {
       b.onclick = function () {
         var p = S.examProfiles.find(function (x) { return x.id === b.dataset.pfStart; });
         if (!EE.profileQuestionCount(p)) { EE.toast('这个方案还没有配额段，先去编辑方案'); return; }
-        var paper = C.previewPaper(p, cfg.bank || null);
-        var shortTxt = paper.short.length ? paper.short.map(function (s) { return C.typeLabel(s.seg.type) + ' 缺 ' + s.need + ' 题'; }).join('，') : '';
-        EE.confirmDialog({ title: '按「' + p.name + '」开考？',
-          body: '将按配额抽 ' + paper.count + ' 题，客观题满分 ' + paper.points + ' 分，时长 ' + (p.minutes || 60) + ' 分钟。' +
-            (shortTxt ? '\n题库里的题不够，以下配额会少于方案：' + shortTxt + '。' : '') +
-            (p.record ? '\n这一场会纳入学习记录。' : '\n这一场不纳入学习记录。'),
-          confirm: '开始',
-          onConfirm: function () { startExam({ bank: cfg.bank, minutes: p.minutes || 60, record: p.record, profile: p, qids: paper.qids }); } });
+        openProfileStart(p);
       };
     });
 
-    root.querySelectorAll('[data-pf-edit]').forEach(function (b) { b.onclick = function () {
-      var p = S.examProfiles.find(function (x) { return x.id === b.dataset.pfEdit; });
-      openProfileEditor(p, function () { EE.render(); });
-    }; });
+    root.querySelectorAll('[data-pf-edit]').forEach(function (b) {
+      b.onclick = function () {
+        var p = S.examProfiles.find(function (x) { return x.id === b.dataset.pfEdit; });
+        openProfileEditor(p, false, function () { EE.render(); });
+      };
+    });
     var pfNew = root.querySelector('#pf-new');
     if (pfNew) pfNew.onclick = function () {
-      var p = { id: 'p' + Date.now(), name: '新考试方案', segments: [], negative: 0, floorZero: true, record: true, records: 0, minutes: 60 };
-      S.examProfiles.push(p);
-      openProfileEditor(p, function () { EE.render(); });
+      var p = { id: 'p' + Date.now(), name: '新考试方案', segments: [], negative: 0, floorZero: true, record: true, minutes: 60, timed: true };
+      openProfileEditor(p, true, function () { EE.render(); });
     };
     root.querySelectorAll('[data-report]').forEach(function (b) { b.onclick = function () { EE.nav('#/exam/' + b.dataset.report + '?report=1'); }; });
     root.querySelectorAll('[data-go]').forEach(function (b) { b.onclick = function () { EE.nav(b.dataset.go); }; });
-  }
+  },
+  reset: function () { preview = null; previewKey = ''; histFilter = { range: 'all', via: 'all' }; }
 };
 
-function cfgKey() { return cfg.bank + '|' + cfg.count + '|' + cfg.minutes + '|' + cfg.record; }
+function cfgKey() { return cfg.bank + '|' + cfg.count + '|' + cfg.minutes + '|' + cfg.timed + '|' + cfg.record; }
 
 function previewHtml(paper, b) {
   var need = cfg.count, fix = paper.count;
@@ -167,13 +176,12 @@ function previewHtml(paper, b) {
     '<div class="od-stack" style="--gap:6px;margin-top:12px;font-size:var(--fs-sm)">' +
       '<div class="od-row"><span style="color:var(--ink-3);width:96px">题库</span><span>' + EE.esc(b ? b.name : '—') + '</span></div>' +
       '<div class="od-row"><span style="color:var(--ink-3);width:96px">本次题量</span><span>' + need + ' 题</span></div>' +
-      '<div class="od-row"><span style="color:var(--ink-3);width:96px">实际出卷</span><span>' + fix + ' 题' + (fix < need ? '（题库可抽题不够，按实际出卷）' : '') + '</span></div>' +
-      '<div class="od-row"><span style="color:var(--ink-3);width:96px">时长</span><span>' + cfg.minutes + ' 分钟</span></div>' +
+      '<div class="od-row"><span style="color:var(--ink-3);width:96px">实际出卷</span><span>' + fix + ' 题 · 客观满分 ' + paper.points + ' 分' + (fix < need ? '（题库可抽题不够，按实际出卷）' : '') + '</span></div>' +
+      '<div class="od-row"><span style="color:var(--ink-3);width:96px">时长</span><span>' + (cfg.timed ? cfg.minutes + ' 分钟' : '不限时') + '</span></div>' +
       '<div class="od-row"><span style="color:var(--ink-3);width:96px">学习记录</span><span>' + (cfg.record ? '纳入' : '不纳入') + '</span></div>' +
-    '</div></div>';
+    '</div><p class="hint" style="margin-top:8px">开始考试会直接使用这份预览的题目，不会重新抽题。</p></div>';
 }
 
-/* 考试记录的时间：优先用结束时间（endedAt），兼容 ISO 的 at */
 function endTime(r) {
   if (r.endedAt) return r.endedAt;
   if (typeof r.at === 'number') return r.at;
@@ -181,21 +189,136 @@ function endTime(r) {
   return null;
 }
 
-/* 方案编辑器：配额段可增删改，分值、数量、时长、扣分、是否纳入记录都真的生效 */
-function openProfileEditor(p, onSaved) {
-  function segRows() {
-    return (p.segments || []).map(function (s, i) {
-      return '<div class="list-row static"><span class="mono" style="width:20px;color:var(--ink-3);font-size:var(--fs-xs)">' + (i + 1) + '</span>' +
-        '<div class="list-main"><span class="list-title" style="font-weight:400">' + C.typeLabel(s.type) + (s.chapter ? ' · ' + EE.esc(s.chapter) : '') + (s.level ? ' · ' + EE.esc(s.level) : '') + '</span>' +
-        '<span class="list-meta">抽 ' + s.count + ' 题 · 每题 ' + s.points + ' 分</span></div>' +
-        '<div class="list-side"><button class="btn btn-sm" type="button" data-seg-edit="' + i + '">改</button>' +
-        '<button class="icon-btn sm" type="button" data-seg-del="' + i + '" aria-label="删除配额段">' + EE.icon('trash') + '</button></div></div>';
-    }).join('') || '<p class="hint">还没有配额段。至少加一段才能开考。</p>';
+/* ---------------------------------------------------------- 方案开考 --- */
+function openProfileStart(p) {
+  var banks = S.banks.filter(function (b) { return !b.archived && EE.canAccess(b) && EE.bankCounts(b).mine > 0; });
+  if (!banks.length) { EE.toast('还没有可抽题的题库'); return; }
+  var bankId = banks.some(function (b) { return b.id === cfg.bank; }) ? cfg.bank : banks[0].id;
+  var paper = null;
+  function build() { paper = C.previewPaper(p, bankId); }
+  build();
+  EE.openDialog({
+    title: '按「' + p.name + '」开考', eyebrow: '开考确认', wide: true,
+    body: '<div class="od-stack" style="--gap:16px">' +
+      '<div class="field"><label class="label" for="pf-bank">适用题库</label><select class="select" id="pf-bank">' +
+        banks.map(function (b) { return '<option value="' + b.id + '"' + (b.id === bankId ? ' selected' : '') + '>' + EE.esc(b.name) + '（可练 ' + EE.bankCounts(b).mine + ' 题）</option>'; }).join('') +
+      '</select><span class="hint">按方案在本场明确选择题库，不隐式沿用上方普通模考的题库。</span></div>' +
+      '<div class="notice info" id="pf-start-sum">' + EE.icon('info') + '<div class="notice-body"></div></div>' +
+      '<div class="field"><span class="label">本场规则</span><div class="od-stack" style="--gap:4px;font-size:var(--fs-sm)">' +
+        '<div class="od-row"><span style="color:var(--ink-3);width:80px">时长</span><span>' + (p.timed === false ? '不限时' : (p.minutes || 60) + ' 分钟') + '</span></div>' +
+        '<div class="od-row"><span style="color:var(--ink-3);width:80px">扣分</span><span>' + (p.negative ? '答错每题扣 ' + p.negative + ' 分' + (p.floorZero !== false ? '，不低于 0' : '，允许负分') : '答错不扣分') + '</span></div>' +
+        '<div class="od-row"><span style="color:var(--ink-3);width:80px">学习记录</span><span>' + (p.record ? '纳入' : '不纳入') + '</span></div>' +
+      '</div></div></div>',
+    foot: '<button class="btn" type="button" data-close>取消</button>' +
+      '<button class="btn btn-primary" type="button" id="pf-start-go">按实际 ' + (paper ? paper.count : 0) + ' 题开考</button>',
+    onMount: function (d) {
+      function paint() {
+        build();
+        var body = d.querySelector('#pf-start-sum .notice-body');
+        var shortTxt = paper.short.length ? paper.short.map(function (s) {
+          return C.typeLabel(s.seg.type || '') + (s.seg.chapter ? ' · ' + s.seg.chapter : '') + ' 缺 ' + s.need + ' 题';
+        }).join('；') : '';
+        body.innerHTML = '<span class="notice-title">实际出卷 ' + paper.count + ' 题 · 客观满分 ' + paper.points + ' 分</span>' +
+          (shortTxt ? '<span>题库里的题不够：' + EE.esc(shortTxt) + '。可以按实际题量开考，或先去补充题目。</span>' : '<span>各配额段都能满足。</span>');
+        var btn = d.querySelector('#pf-start-go');
+        btn.textContent = '按实际 ' + paper.count + ' 题开考';
+        btn.disabled = paper.count === 0;
+      }
+      d.querySelector('#pf-bank').onchange = function () { bankId = this.value; paint(); };
+      d.querySelector('#pf-start-go').onclick = function () {
+        if (!paper.rows.length) { EE.toast('没有可抽的题，不能空卷开考'); return; }
+        EE.closeDialog();
+        startExam({
+          bank: bankId, rows: paper.rows, minutes: p.minutes || 60, timed: p.timed !== false,
+          record: p.record !== false, profile: p, title: '模考 · ' + p.name
+        });
+      };
+      paint();
+    }
+  });
+}
+
+/* ---------------------------------------------------------- 方案编辑 --- */
+function openProfileEditor(p, isNew, onSaved) {
+  var draft = JSON.parse(JSON.stringify(p));
+  var original = JSON.parse(JSON.stringify(p));
+
+  function render(keepScroll) {
+    function segRows() {
+      return (draft.segments || []).map(function (s, i) {
+        return '<div class="list-row static"><span class="mono" style="width:20px;color:var(--ink-3);font-size:var(--fs-xs)">' + (i + 1) + '</span>' +
+          '<div class="list-main"><span class="list-title" style="font-weight:400">' + C.typeLabel(s.type) + (s.chapter ? ' · ' + EE.esc(s.chapter) : '') + (s.level ? ' · ' + EE.esc(s.level) : '') + '</span>' +
+          '<span class="list-meta">抽 ' + s.count + ' 题 · 每题 ' + s.points + ' 分</span></div>' +
+          '<div class="list-side"><button class="btn btn-sm" type="button" data-seg-edit="' + i + '">改</button>' +
+          '<button class="icon-btn sm" type="button" data-seg-del="' + i + '" aria-label="删除配额段">' + EE.icon('trash') + '</button></div></div>';
+      }).join('') || '<p class="hint">还没有配额段。至少加一段才能开考。</p>';
+    }
+    var need = EE.profileQuestionCount(draft), pts = EE.profilePoints(draft);
+    EE.openDrawer({
+      title: isNew ? '新建考试方案' : '编辑方案',
+      body: '<div class="od-stack" style="--gap:18px">' +
+        '<div class="field"><label class="label" for="pf-n">名称</label><input class="input" id="pf-n" value="' + EE.esc(draft.name) + '"></div>' +
+        '<div class="od-grid" style="--od-cols:2;--od-gap:12px">' +
+          '<div class="field"><label class="label" for="pf-min">时长（分钟）</label><input class="input" id="pf-min" type="number" min="1" value="' + (draft.minutes || 60) + '"' + (draft.timed === false ? ' disabled' : '') + '></div>' +
+          '<div class="field"><label class="label" for="pf-neg">答错每题扣分</label><input class="input" id="pf-neg" type="number" min="0" max="5" step="0.5" value="' + (draft.negative || 0) + '"></div>' +
+        '</div>' +
+        '<label class="check"><input type="checkbox" id="pf-timed"' + (draft.timed !== false ? ' checked' : '') + '> 限时（使用绝对截止时间）</label>' +
+        '<label class="check"><input type="checkbox" id="pf-floor"' + (draft.floorZero !== false ? ' checked' : '') + '> 总分不低于 0（关闭后允许负分）</label>' +
+        '<div class="field"><span class="label">配额段</span><div class="list" style="margin-top:6px">' + segRows() + '</div>' +
+          '<button class="btn btn-sm" type="button" id="pf-addseg" style="align-self:flex-start;margin-top:10px">添加配额段</button>' +
+          '<span class="hint" id="pf-sum">' + (need ? '共 ' + need + ' 题，客观题满分 ' + pts + ' 分。' : '还没有配额段，不能开考。') + '</span></div>' +
+        '<label class="check"><input type="checkbox" id="pf-rec"' + (draft.record ? ' checked' : '') + '> 默认纳入学习记录</label>' +
+        '</div>',
+      foot: (isNew ? '<div class="od-spacer"></div>' : '<button class="btn btn-danger" type="button" id="pf-del">删除方案</button><div class="od-spacer"></div>') +
+        '<button class="btn" type="button" id="pf-cancel">取消</button><button class="btn btn-primary" type="button" id="pf-save">保存</button>',
+      onMount: function (dr) {
+        function collect() {
+          draft.name = dr.querySelector('#pf-n').value.trim() || draft.name;
+          draft.minutes = Math.max(1, +dr.querySelector('#pf-min').value || 60);
+          draft.negative = Math.max(0, +dr.querySelector('#pf-neg').value || 0);
+          draft.floorZero = dr.querySelector('#pf-floor').checked;
+          draft.timed = dr.querySelector('#pf-timed').checked;
+          draft.record = dr.querySelector('#pf-rec').checked;
+        }
+        dr.querySelector('#pf-timed').onchange = function () { collect(); render(); };
+        dr.querySelector('#pf-addseg').onclick = function () { collect(); segEditor(null); };
+        dr.querySelectorAll('[data-seg-edit]').forEach(function (el) { el.onclick = function () { collect(); segEditor(+el.dataset.segEdit); }; });
+        dr.querySelectorAll('[data-seg-del]').forEach(function (el) {
+          el.onclick = function () { collect(); draft.segments.splice(+el.dataset.segDel, 1); render(); };
+        });
+        dr.querySelector('#pf-cancel').onclick = function () {
+          var changed = JSON.stringify(draft) !== JSON.stringify(original);
+          var close = function () { EE.forceCloseDrawer(); if (onSaved) onSaved(); };
+          if (!changed) { close(); return; }
+          EE.confirmDialog({ title: '放弃未保存的方案修改？', body: '取消后方案保持原样，不会写入空配额段。', confirm: '放弃修改', danger: true, onConfirm: close });
+        };
+        dr.querySelector('#pf-save').onclick = function () {
+          collect();
+          draft.segments = (draft.segments || []).filter(function (s) { return (s.count || 0) > 0; });
+          if (!draft.name) { EE.toast('写一个方案名称'); return; }
+          if (isNew) S.examProfiles.push(JSON.parse(JSON.stringify(draft)));
+          else {
+            var target = S.examProfiles.find(function (x) { return x.id === p.id; });
+            if (target) Object.assign(target, JSON.parse(JSON.stringify(draft)));
+          }
+          EE.forceCloseDrawer(); EE.toast('方案已保存'); if (onSaved) onSaved();
+        };
+        var del = dr.querySelector('#pf-del');
+        if (del) del.onclick = function () {
+          EE.confirmDialog({ title: '删除方案？', body: '已经考过的成绩报告不受影响，永久保留。', confirm: '删除', danger: true,
+            onConfirm: function () {
+              S.examProfiles = S.examProfiles.filter(function (x) { return x.id !== p.id; });
+              EE.forceCloseDrawer(); EE.toast('已删除'); if (onSaved) onSaved();
+            } });
+        };
+      }
+    });
   }
+
   function segEditor(i) {
-    var s = i == null ? { type: 'SINGLE', chapter: '', level: '', count: 5, points: 2 } : p.segments[i];
+    var s = i == null ? { type: 'SINGLE', chapter: '', level: '', count: 5, points: 2 } : draft.segments[i];
     var chapters = {};
-    S.questions.filter(EE.practiceable).forEach(function (x) { chapters[x.chapter] = 1; });
+    S.questions.filter(function (x) { return !x.archived && EE.canAccess(EE.bank(x.bank)); }).forEach(function (x) { chapters[x.chapter] = 1; });
     EE.openDialog({ title: (i == null ? '添加' : '编辑') + '配额段', narrow: true,
       body: '<div class="od-stack" style="--gap:14px">' +
         '<div class="field"><label class="label" for="sg-type">题型</label><select class="select" id="sg-type">' +
@@ -205,79 +328,75 @@ function openProfileEditor(p, onSaved) {
           '<div class="field"><label class="label" for="sg-points">每题分值</label><input class="input" id="sg-points" type="number" min="0.5" step="0.5" value="' + s.points + '"></div>' +
         '</div>' +
         '<div class="od-grid" style="--od-cols:2;--od-gap:12px">' +
-          '<div class="field"><label class="label" for="sg-ch">章节（可选）</label><select class="select" id="sg-ch"><option value="">不限</option>' +
+          '<div class="field"><label class="label" for="sg-ch">章节（含子章节）</label><select class="select" id="sg-ch"><option value="">不限</option>' +
             Object.keys(chapters).map(function (c) { return '<option value="' + EE.esc(c) + '"' + (s.chapter === c ? ' selected' : '') + '>' + EE.esc(c) + '</option>'; }).join('') + '</select></div>' +
           '<div class="field"><label class="label" for="sg-lv">难度（可选）</label><select class="select" id="sg-lv"><option value="">不限</option>' +
             ['基础', '进阶', '困难'].map(function (l) { return '<option' + (s.level === l ? ' selected' : '') + '>' + l + '</option>'; }).join('') + '</select></div>' +
         '</div></div>',
       foot: '<button class="btn" type="button" data-close>取消</button><button class="btn btn-primary" type="button" id="sg-go">保存配额段</button>',
-      onMount: function (d) { d.querySelector('#sg-go').onclick = function () {
-        var v = { type: d.querySelector('#sg-type').value, chapter: d.querySelector('#sg-ch').value, level: d.querySelector('#sg-lv').value,
-          count: Math.max(0, +d.querySelector('#sg-count').value || 0), points: Math.max(0.5, +d.querySelector('#sg-points').value || 1) };
-        if (i == null) p.segments.push(v); else p.segments[i] = v;
-        EE.closeDialog(); onSaved(); openProfileEditor(p, onSaved);
-      }; } });
+      onMount: function (d) {
+        d.querySelector('#sg-go').onclick = function () {
+          var v = {
+            id: s.id || ('sg' + Date.now()), type: d.querySelector('#sg-type').value,
+            chapter: d.querySelector('#sg-ch').value, level: d.querySelector('#sg-lv').value,
+            count: Math.max(0, +d.querySelector('#sg-count').value || 0),
+            points: Math.max(0.5, +d.querySelector('#sg-points').value || 1)
+          };
+          if (i == null) draft.segments.push(v); else draft.segments[i] = v;
+          EE.closeDialog(); render();
+        };
+      } });
   }
 
-  EE.openDrawer({
-    title: '编辑方案',
-    body: '<div class="od-stack" style="--gap:18px">' +
-      '<div class="field"><label class="label" for="pf-n">名称</label><input class="input" id="pf-n" value="' + EE.esc(p.name) + '"></div>' +
-      '<div class="od-grid" style="--od-cols:2;--od-gap:12px">' +
-        '<div class="field"><label class="label" for="pf-min">时长（分钟）</label><input class="input" id="pf-min" type="number" min="1" value="' + (p.minutes || 60) + '"></div>' +
-        '<div class="field"><label class="label" for="pf-neg">答错每题扣分</label><input class="input" id="pf-neg" type="number" min="0" max="5" step="0.5" value="' + (p.negative || 0) + '"></div>' +
-      '</div>' +
-      '<label class="check"><input type="checkbox" id="pf-floor"' + (p.floorZero !== false ? ' checked' : '') + '> 总分不低于 0（关闭后允许负分）</label>' +
-      '<div class="field"><span class="label">配额段</span><div class="list" style="margin-top:6px">' + segRows() + '</div>' +
-        '<button class="btn btn-sm" type="button" id="pf-addseg" style="align-self:flex-start;margin-top:10px">添加配额段</button>' +
-        '<span class="hint" id="pf-sum"></span></div>' +
-      '<label class="check"><input type="checkbox" id="pf-rec"' + (p.record ? ' checked' : '') + '> 默认纳入学习记录</label>' +
-      '</div>',
-    foot: '<button class="btn btn-danger" type="button" id="pf-del">删除方案</button><div class="od-spacer"></div><button class="btn" type="button" id="pf-cancel">取消</button><button class="btn btn-primary" type="button" id="pf-save">保存</button>',
-    onMount: function (dr) {
-      function summarize() {
-        var need = EE.profileQuestionCount(p), pts = EE.profilePoints(p);
-        dr.querySelector('#pf-sum').textContent = need ? '共 ' + need + ' 题，客观题满分 ' + pts + ' 分。' : '还没有配额段，不能开考。';
-      }
-      summarize();
-      dr.querySelector('#pf-addseg').onclick = function () { segEditor(null); };
-      dr.querySelectorAll('[data-seg-edit]').forEach(function (el) { el.onclick = function () { segEditor(+el.dataset.segEdit); }; });
-      dr.querySelectorAll('[data-seg-del]').forEach(function (el) { el.onclick = function () { p.segments.splice(+el.dataset.segDel, 1); onSaved(); openProfileEditor(p, onSaved); }; });
-      dr.querySelector('#pf-save').onclick = function () {
-        p.name = dr.querySelector('#pf-n').value.trim() || p.name;
-        p.minutes = Math.max(1, +dr.querySelector('#pf-min').value || 60);
-        p.negative = Math.max(0, +dr.querySelector('#pf-neg').value || 0);
-        p.floorZero = dr.querySelector('#pf-floor').checked;
-        p.record = dr.querySelector('#pf-rec').checked;
-        EE.closeDrawer(); EE.toast('方案已保存'); onSaved();
-      };
-      dr.querySelector('#pf-cancel').onclick = function () { EE.closeDrawer(); onSaved(); };
-      dr.querySelector('#pf-del').onclick = function () {
-        EE.confirmDialog({ title: '删除方案？', body: '已考过的成绩报告不受影响，永久保留。', confirm: '删除', danger: true,
-          onConfirm: function () { S.examProfiles = S.examProfiles.filter(function (x) { return x.id !== p.id; }); EE.closeDrawer(); EE.toast('已删除'); onSaved(); } });
-      };
-    }
-  });
+  render();
 }
 
-/* 开考：给了 qids 就按方案抽好的题，否则按表单随机抽；
-   截止时间是绝对时间，离开、恢复、改答案都按它判 */
+/* --------------------------------------------------------------- 开考 --- */
 function startExam(o) {
-  var qids = o.qids;
-  if (!qids) {
-    var pool = S.questions.filter(EE.practiceable).filter(function (q) { return !o.bank || q.bank === o.bank; });
-    if (!pool.length) { EE.toast('这个题库没有可抽的题'); return; }
-    qids = pool.slice().sort(function () { return Math.random() - .5; }).slice(0, Math.min(o.count, pool.length)).map(function (q) { return q.id; });
+  var rows = (o.rows || []).slice();
+  if (!rows.length) { EE.toast('没有可抽的题，不能空卷开考'); return; }
+  var active = EE.activeExams();
+  if (active.length) {
+    EE.openDialog({ title: '还有考试正在进行', eyebrow: '先处理它，再开始新的',
+      body: '<p style="margin:0 0 10px;font-size:var(--fs-sm);color:var(--ink-2);line-height:1.7">' +
+        active.map(function (s) { return EE.esc(s.title) + '（' + (s.timed === false ? '不限时' : '截止 ' + EE.fmtAt(s.deadline)) + '）'; }).join('；') +
+        '。继续原场不会新建会话；结束后再开新场会按当前答案交卷并生成报告。</p>',
+      foot: '<button class="btn" type="button" data-close>取消</button>' +
+        '<button class="btn" type="button" id="ax-end">结束原场并开新场</button>' +
+        (active.length === 1 ? '<button class="btn btn-primary" type="button" id="ax-go">继续原场</button>' : '<button class="btn btn-primary" type="button" id="ax-go">去模考中心</button>'),
+      onMount: function (d) {
+        d.querySelector('#ax-go').onclick = function () {
+          EE.closeDialog();
+          if (active.length === 1) EE.nav('#/exam/' + active[0].id); else EE.nav('#/exams');
+        };
+        d.querySelector('#ax-end').onclick = function () {
+          EE.closeDialog();
+          active.forEach(function (s) { EE.finishExam(s, '提前结束'); });
+          create();
+        };
+      } });
+    return;
   }
-  if (!qids.length) { EE.toast('没有可抽的题'); return; }
-  var minutes = o.minutes || 60;
-  var title = o.profile ? ('模考 · ' + o.profile.name) : ('模考 · ' + (EE.bank(o.bank) ? EE.bank(o.bank).name : '随机抽题'));
-  var sess = EE.createSession({
-    mode: 'EXAM', bank: o.bank, title: title, qids: qids,
-    minutes: minutes, deadline: Date.now() + minutes * 60000,
-    record: o.record !== false, profile: o.profile || null
-  });
-  S.sessions.unshift(sess);
-  EE.nav('#/exam/' + sess.id);
+  create();
+  function create() {
+    var minutes = o.minutes || 60;
+    var timed = o.timed !== false;
+    var rules = {
+      negative: o.profile ? (o.profile.negative || 0) : 0,
+      floorZero: o.profile ? o.profile.floorZero !== false : true,
+      record: o.record !== false,
+      minutes: timed ? minutes : null,
+      timed: timed,
+      deadline: timed ? Date.now() + minutes * 60000 : null
+    };
+    var sess = EE.createSession({
+      mode: 'EXAM', bank: o.bank, title: o.title || '模考', qids: rows.map(function (r) { return r.qid; }),
+      rows: rows, rules: rules, record: rules.record, profile: o.profile || null,
+      minutes: rules.minutes, timed: timed, deadline: rules.deadline
+    });
+    EE.nav('#/exam/' + sess.id);
+  }
 }
+
+V.exams.reset = function () { preview = null; previewKey = ''; histFilter = { range: 'all', via: 'all' }; };
 })(window);
