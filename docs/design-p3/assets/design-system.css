@@ -26,11 +26,20 @@ dialog:not([open]) { display: none !important; }
 /* ==========================================================================
    1. 令牌
    ========================================================================== */
+/* 衬线只在本机有真字体时才用；一个别名把各平台常见的开源宋体收敛成同一族，
+   避免逐字回退到 SimSun 点阵。都没有时整族落到系统 serif，不会比正文更难读。 */
+@font-face {
+  font-family: "EE Serif";
+  src: local("Noto Serif CJK SC"), local("Source Han Serif CN"), local("Source Han Serif SC"),
+       local("Noto Serif SC"), local("Songti SC"), local("STSong");
+  font-display: swap;
+}
+
 :root {
   color-scheme: light;
 
-  --font-serif: "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", "SimSun", serif;
-  --font-sans: "PingFang SC", "Noto Sans SC", "Microsoft YaHei UI", "Microsoft YaHei", "Hiragino Sans GB", "Segoe UI", sans-serif;
+  --font-serif: "EE Serif", "Noto Serif CJK SC", "Source Han Serif CN", "Noto Serif SC", "Source Han Serif SC", "Songti SC", "STSong", serif;
+  --font-sans: "PingFang SC", "Noto Sans CJK SC", "Noto Sans SC", "Source Han Sans CN", "Microsoft YaHei UI", "Microsoft YaHei", "Hiragino Sans GB", "Segoe UI", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", Consolas, "Liberation Mono", monospace;
 
   /* 字号阶梯：界面 13.5 / 正文 15 / 阅读 16.5 / 题干 20 / 标题 25-30 */
@@ -750,6 +759,8 @@ details[open] .rep-item-head .rep-chev { transform: rotate(180deg); }
 
 /* 窄屏列表：主体占满一行，操作落到第二行，避免题干被压成一条 */
 @media (max-width: 640px) {
+  .q-meta { flex-wrap: wrap; row-gap: 6px; }
+  .q-meta .btn { margin-left: auto; }
   .list-row { flex-wrap: wrap; row-gap: var(--sp-2); align-items: flex-start; }
   .list-row > .list-main { flex-basis: calc(100% - 44px); }
   .list-row > .list-side { flex-basis: 100%; justify-content: flex-end; padding-top: 2px; }

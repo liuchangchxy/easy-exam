@@ -5,6 +5,9 @@
 
    真实 FSRS-5 参数与 next_interval 与正式后端 backend/legacy/services/fsrs.py
    一致，因此界面上出现的「3 天后」是真算出来的，不是文案。
+
+   本轮（Step 4）新增：会话终态（完成/放弃/到点）、逐题版本快照、
+   有效草稿判定、按方案计分（部分正确与负分）、到期只看到期卡。
    ========================================================================== */
 (function (global) {
 'use strict';
@@ -60,24 +63,33 @@ function schedule(rating, card, now) {
 }
 
 /* ------------------------------------------------------------ 数据模型 --- */
+function dayKey(ts) {
+  var d = new Date(ts || Date.now());
+  return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate();
+}
+
 var S = {
+  /* 当前登录的示例账号；学习记录与权限都以它为界 */
+  currentUserId: 'u1',
   /* 题库 */
   banks: [
-    { id: 'b_main', name: '软考真题库', subject: '软考', role: 'OWNER', count: 120, archived: false, category: '软考', updated: '2026-11-29', shared: false },
-    { id: 'b_acc', name: '验收题库', subject: '软考', role: 'OWNER', count: 15, archived: false, category: '软考', updated: '2026-11-28', shared: false },
-    { id: 'b_en', name: '英语词汇 · 每日 50 词', subject: '英语', role: 'OWNER', count: 50, archived: false, category: '英语', updated: '2026-11-26', shared: false },
-    { id: 'b_net', name: '网络技术', subject: '软考', role: 'MEMBER', count: 38, archived: false, category: '软考', updated: '2026-11-24', shared: true },
-    { id: 'b_new', name: '新建空白题库', subject: '未分类', role: 'OWNER', count: 0, archived: false, category: '未分类', updated: '2026-11-25', shared: false },
-    { id: 'b_arch', name: '旧版题库（已归档）', subject: '软考', role: 'OWNER', count: 24, archived: true, category: '软考', updated: '2026-10-12', shared: false }
+    { id: 'b_main', name: '软考真题库', subject: '软考', role: 'OWNER', count: 120, archived: false, category: '软考', updated: '2026-11-29', shared: false, ownerId: 'u1', members: ['u1'] },
+    { id: 'b_acc', name: '验收题库', subject: '软考', role: 'OWNER', count: 15, archived: false, category: '软考', updated: '2026-11-28', shared: false, ownerId: 'u1', members: ['u1'] },
+    { id: 'b_en', name: '英语词汇 · 每日 50 词', subject: '英语', role: 'OWNER', count: 50, archived: false, category: '英语', updated: '2026-11-26', shared: false, ownerId: 'u1', members: ['u1'] },
+    { id: 'b_net', name: '网络技术', subject: '软考', role: 'MEMBER', count: 38, archived: false, category: '软考', updated: '2026-11-24', shared: true, ownerId: 'u2', members: ['u2', 'u1', 'u4'] },
+    { id: 'b_new', name: '新建空白题库', subject: '未分类', role: 'OWNER', count: 0, archived: false, category: '未分类', updated: '2026-11-25', shared: false, ownerId: 'u1', members: ['u1'] },
+    { id: 'b_arch', name: '旧版题库（已归档）', subject: '软考', role: 'OWNER', count: 24, archived: true, category: '软考', updated: '2026-10-12', shared: false, ownerId: 'u1', members: ['u1'] }
   ],
   /* 题目：stem/options/answer/explanation/stage/tags/chapter */
   questions: [],
   /* 学习状态：key = qid */
   state: {},
-  /* 会话 */
+  /* 会话：state = active | finished | abandoned */
   sessions: [],
-  /* 排除记录 */
-  excluded: {},
+  /* 题目内容版本快照：key = qid, [{ version, at, ...内容 }] */
+  versions: {},
+  /* 练习历史（只有练习，不含模考） */
+  practiceHistory: [],
   /* 资料 */
   notes: [
     { id: 'n1', type: '笔记', title: 'OSI 安全服务归类：传输层、网络层、应用层可提供，会话层不适合', body: '会话层负责建立、管理和终止会话，不提供安全服务。提供安全服务的是传输层（TLS/SSL 在传输层之上）、网络层（IPSec）和应用层（SSH、HTTPS）。', bank: 'b_acc', qid: 'q_osi', date: '2026-11-24', starred: true },
@@ -87,23 +99,35 @@ var S = {
     { id: 'n5', type: '知识口诀', title: '十大管理域口诀：整合先行，范围跟进，进度管工期，成本看挣值', body: '整合、范围、进度、成本、质量、资源、沟通、风险、采购、干系人。', bank: 'b_main', qid: null, date: '2026-11-20', starred: false },
     { id: 'n6', type: '错题小结', title: '案例题答题模板：先找问题，再给措施，最后写依据', body: '问题定位要引用题干原文；措施要对应问题逐条给；依据写教材或标准条款。', bank: 'b_main', qid: null, date: '2026-11-19', starred: false }
   ],
-  /* 模考档案与历史 */
+  /* 模考方案：segments 是真实出卷配额，points 是每题分值 */
   examProfiles: [
-    { id: 'p1', name: '系统集成项目管理工程师 · 综合卷', blueprint: 'v3 · 4 个配额段 · 共 12 题 · 客观题满分 24 分 · 120 分钟', negative: 0.5, floorZero: true, record: true, records: 24 },
-    { id: 'p2', name: '系统架构设计师 · 选择题专项', blueprint: 'v1 · 2 个配额段 · 共 10 题 · 客观题满分 22 分 · 30 分钟', negative: 0, floorZero: true, record: true, records: 11 },
-    { id: 'p3', name: '案例分析 · 冲刺卷', blueprint: '尚未添加配额段', negative: 0, floorZero: true, record: true, records: 8, unconfigured: true }
+    { id: 'p1', name: '系统集成项目管理工程师 · 综合卷', negative: 0.5, floorZero: true, record: true, records: 24, minutes: 120,
+      segments: [
+        { id: 'sg1', type: 'SINGLE', level: '', chapter: '', count: 6, points: 2 },
+        { id: 'sg2', type: 'MULTI', level: '', chapter: '', count: 3, points: 2 },
+        { id: 'sg3', type: 'JUDGE', level: '', chapter: '', count: 2, points: 2 },
+        { id: 'sg4', type: 'FILL', level: '', chapter: '', count: 1, points: 2 }
+      ] },
+    { id: 'p2', name: '系统架构设计师 · 选择题专项', negative: 0, floorZero: true, record: true, records: 11, minutes: 30,
+      segments: [
+        { id: 'sg1', type: 'SINGLE', level: '', chapter: '', count: 8, points: 2 },
+        { id: 'sg2', type: 'MULTI', level: '', chapter: '', count: 2, points: 3 }
+      ] },
+    { id: 'p3', name: '案例分析 · 冲刺卷', negative: 0, floorZero: true, record: true, records: 8, minutes: 60,
+      segments: [] }
   ],
+  /* 考试历史：at 存 ISO 字符串，显示时才格式化；endedAt 用于筛选 */
   examHistory: [
-    { id: 'h1', profile: 'p1', name: '系统集成项目管理工程师 · 综合卷', at: '2026-11-29 08:00', via: '到点自动交卷', mins: 18, score: 12, full: 18, answered: 9, correct: 6, items: 9 },
-    { id: 'h2', profile: 'p2', name: '系统架构设计师 · 选择题专项', at: '2026-11-27 15:13', via: '手动交卷', mins: 19, score: 11, full: 20, answered: 9, correct: 5, items: 9 },
-    { id: 'h3', profile: 'p1', name: '系统集成项目管理工程师 · 综合卷', at: '2026-11-26 10:26', via: '手动交卷', mins: 20, score: 13, full: 22, answered: 10, correct: 6, items: 10 },
-    { id: 'h4', profile: 'p1', name: '系统集成项目管理工程师 · 综合卷', at: '2026-11-24 22:05', via: '手动交卷', mins: 47, score: 11, full: 24, answered: 12, correct: 4, items: 12 },
-    { id: 'h5', profile: 'p2', name: '系统架构设计师 · 选择题专项', at: '2026-11-22 12:52', via: '手动交卷', mins: 22, score: 15, full: 26, answered: 13, correct: 5, items: 13 },
-    { id: 'h6', profile: 'p3', name: '案例分析 · 冲刺卷', at: '2026-11-20 19:05', via: '手动交卷', mins: 23, score: 12, full: 18, answered: 8, correct: 6, items: 8 },
-    { id: 'h7', profile: 'p1', name: '系统集成项目管理工程师 · 综合卷', at: '2026-11-19 14:18', via: '到点自动交卷', mins: 24, score: 11, full: 20, answered: 9, correct: 5, items: 9 }
+    { id: 'h1', profile: 'p1', name: '系统集成项目管理工程师 · 综合卷', at: '2026-11-29T08:00', via: '到点自动交卷', mins: 18, score: 12, full: 18, answered: 9, correct: 6, items: 9, record: true },
+    { id: 'h2', profile: 'p2', name: '系统架构设计师 · 选择题专项', at: '2026-11-27T15:13', via: '手动交卷', mins: 19, score: 11, full: 20, answered: 9, correct: 5, items: 9, record: true },
+    { id: 'h3', profile: 'p1', name: '系统集成项目管理工程师 · 综合卷', at: '2026-11-26T10:26', via: '手动交卷', mins: 20, score: 13, full: 22, answered: 10, correct: 6, items: 10, record: true },
+    { id: 'h4', profile: 'p1', name: '系统集成项目管理工程师 · 综合卷', at: '2026-11-24T22:05', via: '手动交卷', mins: 47, score: 11, full: 24, answered: 12, correct: 4, items: 12, record: true },
+    { id: 'h5', profile: 'p2', name: '系统架构设计师 · 选择题专项', at: '2026-11-22T12:52', via: '手动交卷', mins: 22, score: 15, full: 26, answered: 13, correct: 5, items: 13, record: true },
+    { id: 'h6', profile: 'p3', name: '案例分析 · 冲刺卷', at: '2026-11-20T19:05', via: '手动交卷', mins: 23, score: 12, full: 18, answered: 8, correct: 6, items: 8, record: true },
+    { id: 'h7', profile: 'p1', name: '系统集成项目管理工程师 · 综合卷', at: '2026-11-19T14:18', via: '到点自动交卷', mins: 24, score: 11, full: 20, answered: 9, correct: 5, items: 9, record: true }
   ],
   users: [
-    { id: 'u1', name: 'accept_admin_1794570360969', role: '管理员', status: '正常', created: '2026-10-28 09:11', banks: 3, active: '3 分钟前', me: true },
+    { id: 'u1', name: 'accept_admin_1794570360969', role: '管理员', status: '正常', created: '2026-10-28 09:11', banks: 3, active: '3 分钟前' },
     { id: 'u2', name: 'accept_owner_1794570360969', role: '管理员', status: '正常', created: '2026-10-29 08:02', banks: 1, active: '2 小时前' },
     { id: 'u3', name: 'accept_editor_1794570360969', role: '普通用户', status: '正常', created: '2026-11-02 14:22', banks: 2, active: '昨天 21:40' },
     { id: 'u4', name: 'accept_member_1794570360969', role: '普通用户', status: '正常', created: '2026-11-05 08:47', banks: 1, active: '11-24 19:12' },
@@ -112,20 +136,20 @@ var S = {
   ],
   settings: {
     theme: 'system', palette: 'editorial', density: 'standard', lang: 'zh',
-    dailyBudget: 30, newPerDay: 20, aiConfigured: false, aiState: 'unconfigured', aiModel: '', aiKey: '', aiBase: '',
+    dailyBudget: 30, newPerDay: 20, aiConfigured: false, aiState: 'unconfigured', aiModel: '', aiBase: '',
     autoRate: true, showTimer: false, keyboard: true, judgeOnSelect: false,
     registrationOpen: true
   },
   chapters: [
-    { id: 'ch1', bank: 'b_acc', name: '沟通管理', count: 4 },
-    { id: 'ch2', bank: 'b_acc', name: '网络安全', count: 1 },
-    { id: 'ch3', bank: 'b_acc', name: '项目管理基础', count: 2 },
-    { id: 'ch4', bank: 'b_acc', name: '信息化与架构', count: 2 },
-    { id: 'ch5', bank: 'b_acc', name: '范围管理', count: 2 },
-    { id: 'ch6', bank: 'b_acc', name: '应用安全', count: 1 },
-    { id: 'ch7', bank: 'b_acc', name: '进度管理', count: 1 },
-    { id: 'ch8', bank: 'b_acc', name: '成本管理', count: 1 },
-    { id: 'ch9', bank: 'b_acc', name: '配置与变更', count: 1 }
+    { id: 'ch1', bank: 'b_acc', name: '沟通管理' },
+    { id: 'ch2', bank: 'b_acc', name: '网络安全' },
+    { id: 'ch3', bank: 'b_acc', name: '项目管理基础' },
+    { id: 'ch4', bank: 'b_acc', name: '信息化与架构' },
+    { id: 'ch5', bank: 'b_acc', name: '范围管理' },
+    { id: 'ch6', bank: 'b_acc', name: '应用安全' },
+    { id: 'ch7', bank: 'b_acc', name: '进度管理' },
+    { id: 'ch8', bank: 'b_acc', name: '成本管理' },
+    { id: 'ch9', bank: 'b_acc', name: '配置与变更' }
   ],
   importJobs: [
     { id: 'j1', bank: 'b_main', source: '软考题库_2026Q3.xlsx', at: '2026-11-18 21:04', total: 240, added: 236, dup: 3, failed: 1, status: '完成' },
@@ -214,13 +238,17 @@ function seedQuestions() {
   });
 }
 
+function emptyState() {
+  return { attempts: 0, lastAnswer: null, lastCorrect: null, mistakes: 0, consecutive: 0, cleared: true, weak: false, card: null, lastAt: null, excluded: false, cause: null, history: [] };
+}
+
 /* --------------------------------------------------------- 学习状态初始化 -- */
 function seedState() {
   var now = Date.now();
-  S.questions.forEach(function (q) { S.state[q.id] = { attempts: 0, lastAnswer: null, lastCorrect: null, mistakes: 0, consecutive: 0, cleared: true, weak: false, card: null, lastAt: null, excluded: false, cause: null, history: [] }; });
+  S.questions.forEach(function (q) { S.state[q.id] = emptyState(); });
   function st(id) { return S.state[id]; }
   function touch(id, correct, daysAgo, answer) {
-    var s = st(id), q = S.questions.find(function (x) { return x.id === id; });
+    var s = st(id);
     s.attempts += 1; s.lastAnswer = answer; s.lastCorrect = correct; s.lastAt = now - daysAgo * DAY;
     s.history.push({ at: now - daysAgo * DAY, correct: correct, answer: answer });
     if (correct) { s.consecutive += 1; if (s.consecutive >= 2) s.cleared = true; }
@@ -240,7 +268,7 @@ function seedState() {
   touch('q_cost', true, 3, 'B'); touch('q_cost', false, 8, 'A'); st('q_cost').card.dueAt = now - 1 * DAY;
   /* 未到期的错题（错题视图里） */
   touch('q_avail', false, 2, 'A'); st('q_avail').card.dueAt = now + 3 * DAY;
-  touch('q_proj', false, 1, 'AC'); st('q_proj').card.dueAt = now + PARK_SAFE();
+  touch('q_proj', false, 1, 'AC'); st('q_proj').card.dueAt = now + 9 * DAY;
   /* 已学好的题（曾错过、已清除，仍在调度） */
   touch('q_week', false, 20, 'A'); touch('q_week', true, 12, 'C'); touch('q_week', true, 5, 'C');
   st('q_week').card.dueAt = now + 6 * DAY; st('q_week').cleared = true;
@@ -249,7 +277,7 @@ function seedState() {
   /* 薄弱标记 */
   touch('q_cm2', false, 3, 'ABC'); st('q_cm2').weak = true; st('q_cm2').card.dueAt = now + 2 * DAY;
   touch('q_m3', false, 8, 'ABCD'); st('q_m3').weak = true; st('q_m3').card.dueAt = now + 4 * DAY;
-  touch('q_os2', false, 2, 'B'); st('q_os2').weak = true; st('q_os2').card.dueAt = now + PARK_SAFE();
+  touch('q_os2', false, 2, 'B'); st('q_os2').weak = true; st('q_os2').card.dueAt = now + 9 * DAY;
   /* 已排除 */
   st('q_infra').excluded = true; st('q_m6').excluded = true;
   /* 做对过的新题（无卡） */
@@ -258,26 +286,35 @@ function seedState() {
   touch('q_en1', true, 3, 'A'); st('q_en1').card = null;
   /* 一次未完成的会话：使用与答题器相同的 verdicts 结构 */
   var seedVerdicts = {
-    q_m1: { result: { correctness: 'CORRECT', ratio: 1 }, dueAt: now + 3 * DAY },
-    q_m2: { result: { correctness: 'CORRECT', ratio: 1 }, dueAt: now + 4 * DAY },
+    q_m1: { result: { correctness: 'CORRECT', ratio: 1 }, dueAt: null },
+    q_m2: { result: { correctness: 'CORRECT', ratio: 1 }, dueAt: null },
     q_m3: { result: { correctness: 'INCORRECT', ratio: 0 }, dueAt: now + DAY }
   };
   S.sessions.push({
-    id: 's1', mode: 'PRACTICE', bank: 'b_main', at: now - 4 * 3600000, done: false,
+    id: 's1', mode: 'PRACTICE', state: 'active', done: false, bank: 'b_main', at: now - 4 * 3600000, startedAt: now - 4 * 3600000,
     title: '练习 · 软考真题库',
     qids: S.questions.filter(function (q) { return q.bank === 'b_main'; }).slice(0, 8).map(function (q) { return q.id; }),
-    index: 3, answers: { q_m1: 'B', q_m2: 'B', q_m3: 'ABC' }, verdicts: seedVerdicts
+    index: 3, answers: { q_m1: 'B', q_m2: 'B', q_m3: 'ABC' }, verdicts: seedVerdicts,
+    snapshot: {}, drafts: {}, record: true, inElimination: false
   });
+  /* 已完成的练习历史 */
+  S.practiceHistory.push(
+    { id: 'ph1', title: '复习 · 到期', bank: 'b_acc', at: now - 1 * DAY, minutes: 12, answered: 8, correct: 6, mode: 'FSRS' },
+    { id: 'ph2', title: '练习 · 软考真题库', bank: 'b_main', at: now - 2 * DAY, minutes: 18, answered: 12, correct: 9, mode: 'PRACTICE' },
+    { id: 'ph3', title: '今天 · 10 题', bank: 'b_main', at: now - 3 * DAY, minutes: 15, answered: 10, correct: 7, mode: 'PRACTICE' }
+  );
 }
-function PARK_SAFE() { return 9 * DAY; }
 
 /* ------------------------------------------------------------- 派生口径 --- */
 function q(id) { return S.questions.find(function (x) { return x.id === id; }); }
 function st(id) { return S.state[id]; }
 function bank(id) { return S.banks.find(function (b) { return b.id === id; }); }
 function canAccess(b) { return !!b && (b.role === 'OWNER' || b.role === 'ADMIN' || b.role === 'EDITOR' || b.role === 'MEMBER'); }
+function canEdit(b) { return !!b && (b.role === 'OWNER' || b.role === 'ADMIN' || b.role === 'EDITOR'); }
+function isOwner(b) { return !!b && (b.role === 'OWNER' || b.role === 'ADMIN'); }
 function bankReachable(id) { var b = bank(id); return !!b && !b.archived && canAccess(b); }
 function isAlive(x) { return x && !x.archived; }
+function currentUser() { return S.users.find(function (u) { return u.id === S.currentUserId; }) || S.users[0]; }
 
 /** 可练：未归档 ∧ 可访问 ∧ 未排除 */
 function practiceable(x) { return isAlive(x) && bankReachable(x.bank) && !!(S.state[x.id] && !S.state[x.id].excluded); }
@@ -285,7 +322,14 @@ function practiceable(x) { return isAlive(x) && bankReachable(x.bank) && !!(S.st
 function dueAt(id) { var s = S.state[id]; return s.card ? s.card.dueAt : null; }
 function isDue(id) { var d = dueAt(id); return d != null && d <= Date.now(); }
 
-/** 复习四视图的唯一来源 */
+/** 有效作答：空串、全空格、空数组都不算作答 */
+function meaningful(ans) {
+  if (ans == null) return false;
+  if (Array.isArray(ans)) return ans.length > 0;
+  return String(ans).trim() !== '';
+}
+
+/** 复习四视图的唯一来源。到期只看「有效卡片到期」；薄弱与错题是独立状态。 */
 function reviewRows(kind, opts) {
   opts = opts || {};
   if (kind === 'excluded') {
@@ -295,27 +339,41 @@ function reviewRows(kind, opts) {
       return !!S.state[x.id].excluded;
     });
   }
-  var rows = S.questions.filter(function (x) {
+  return S.questions.filter(function (x) {
     if (!practiceable(x)) return false;
     var s = S.state[x.id];
     if (opts.bank && x.bank !== opts.bank) return false;
-    if (kind === 'due') {
-      if (!isDue(x.id)) return false;
-      return s.weak || (s.mistakes > 0 && !s.cleared) || (s.card && s.mistakes > 0);
-    }
+    if (kind === 'due') return s.card != null && s.card.dueAt <= Date.now();
     if (kind === 'mistakes') return s.mistakes > 0 && !s.cleared;
     if (kind === 'weak') return s.weak;
-    if (kind === 'excluded') return s.excluded;
     return true;
   });
-  return rows;
 }
 
-/** 今日队列：到期错题 → 到期 → 未到期错题 → 薄弱 → 新题，去重、带原因、按预算截断 */
+/** 今天已经做过的题（只用于避免同一题当天被反复推荐） */
+function answeredToday(id) {
+  var s = S.state[id];
+  if (!s || !s.lastAt) return false;
+  return dayKey(s.lastAt) === dayKey();
+}
+function todayAnsweredCount() {
+  var n = 0;
+  Object.keys(S.state).forEach(function (id) {
+    S.state[id].history.forEach(function (h) { if (dayKey(h.at) === dayKey()) n += 1; });
+  });
+  return n;
+}
+
+/** 今日队列：到期错题 → 到期 → 未到期错题 → 薄弱 → 新题。
+    预算扣掉今天已经做完的量；今天做过的非错题不再重复推荐。 */
 function todayQueue(budgetMinutes) {
-  var now = Date.now(), list = [];
-  var newCap = (S.settings && typeof S.settings.newPerDay === 'number') ? S.settings.newPerDay : 20;
-  var newSeen = 0;
+  var list = [], newSeen = 0;
+  var settings = S.settings || {};
+  var newCap = typeof settings.newPerDay === 'number' ? settings.newPerDay : 20;
+  var budget = budgetMinutes == null ? (settings.dailyBudget || 30) : budgetMinutes;
+  var doneToday = todayAnsweredCount();
+  var perQ = 1.4;
+  var remaining = Math.max(0, Math.round(budget / perQ) - doneToday);
   function push(x, reason, rank) {
     if (list.some(function (r) { return r.q.id === x.id; })) return;
     if (reason === '新题') { if (newSeen >= newCap) return; newSeen += 1; }
@@ -323,24 +381,38 @@ function todayQueue(budgetMinutes) {
   }
   S.questions.filter(practiceable).forEach(function (x) {
     var s = S.state[x.id];
-    if (isDue(x.id) && s.mistakes > 0 && !s.cleared) push(x, '到期错题', 0);
+    if (s.card && s.card.dueAt <= Date.now() && s.mistakes > 0 && !s.cleared) push(x, '到期错题', 0);
   });
-  S.questions.filter(practiceable).forEach(function (x) { if (isDue(x.id)) push(x, '到期复习', 1); });
-  S.questions.filter(practiceable).forEach(function (x) { var s = S.state[x.id]; if (s.mistakes > 0 && !s.cleared) push(x, '错题', 2); });
-  S.questions.filter(practiceable).forEach(function (x) { if (S.state[x.id].weak) push(x, '薄弱', 3); });
-  S.questions.filter(practiceable).forEach(function (x) { if (S.state[x.id].attempts === 0) push(x, '新题', 4); });
+  S.questions.filter(practiceable).forEach(function (x) {
+    var s = S.state[x.id];
+    if (s.card && s.card.dueAt <= Date.now() && !(s.mistakes > 0 && !s.cleared)) push(x, '到期复习', 1);
+  });
+  S.questions.filter(practiceable).forEach(function (x) {
+    var s = S.state[x.id];
+    if (s.mistakes > 0 && !s.cleared && !answeredToday(x.id)) push(x, '错题', 2);
+  });
+  S.questions.filter(practiceable).forEach(function (x) {
+    var s = S.state[x.id];
+    if (s.weak && !s.card) push(x, '薄弱', 3);
+    else if (s.weak && !answeredToday(x.id)) push(x, '薄弱', 3);
+  });
+  S.questions.filter(practiceable).forEach(function (x) {
+    if (S.state[x.id].attempts === 0) push(x, '新题', 4);
+  });
   list.sort(function (a, b) {
     if (a.rank !== b.rank) return a.rank - b.rank;
     var da = dueAt(a.q.id) || Infinity, db = dueAt(b.q.id) || Infinity;
     if (da !== db) return da - db;
     return a.q.id < b.q.id ? -1 : 1;
   });
-  var cap = Math.max(1, Math.round((budgetMinutes || 30) / 1.4));
   var all = list.slice();
-  var picked = list.slice(0, cap);
-  return { items: picked, all: all, total: all.length, minutes: estimateMinutes(picked) };
+  var picked = list.slice(0, Math.max(0, remaining));
+  return {
+    items: picked, all: all, total: all.length, minutes: estimateMinutes(picked),
+    doneToday: doneToday, remaining: remaining, budget: budget, plannedMinutes: estimateMinutes(all)
+  };
 }
-function estimateMinutes(items) { return Math.max(1, Math.round(items.length * 1.4)); }
+function estimateMinutes(items) { return Math.max(0, Math.round(items.length * 1.4)); }
 
 /** 作答：唯一的转换规则 */
 function judge(x, answer) {
@@ -350,35 +422,38 @@ function judge(x, answer) {
     var got = Array.isArray(answer) ? answer.slice().sort().join('') : String(answer || '').split('').sort().join('');
     if (!got) return { ratio: 0, correctness: 'INCORRECT' };
     if (got === want) return { ratio: 1, correctness: 'CORRECT' };
-    /* 部分正确：选中的项全部正确，只是漏选；混入错误项则整题算错 */
     var everyPickedRight = got.split('').every(function (c) { return want.indexOf(c) >= 0; });
     if (everyPickedRight && got.length < want.length) return { ratio: 0.5, correctness: 'PARTIAL' };
     return { ratio: 0, correctness: 'INCORRECT' };
   }
   if (type === 'FILL') {
     var w = String(x.answer).replace(/\s+/g, '');
-    var g = String(answer == null ? '' : answer).replace(/\s+/g, '');
+    var g = meaningful(answer) ? String(answer).replace(/\s+/g, '') : '';
     return g && g === w ? { ratio: 1, correctness: 'CORRECT' } : { ratio: 0, correctness: 'INCORRECT' };
   }
   if (type === 'ESSAY') {
-    return String(answer || '').trim() ? { ratio: null, correctness: 'UNGRADED' } : { ratio: 0, correctness: 'INCORRECT' };
+    return meaningful(answer) ? { ratio: null, correctness: 'UNGRADED' } : { ratio: 0, correctness: 'INCORRECT' };
   }
   var ok = String(answer) === String(x.answer);
   return { ratio: ok ? 1 : 0, correctness: ok ? 'CORRECT' : 'INCORRECT' };
 }
+
+/** 评级：默认按得分推导；关闭自动评级后，答对与部分正确都按「良好」，答错仍是「忘记」。 */
 function ratingFrom(r, override) {
   if (override) return override;
   if (r.correctness === 'INCORRECT') return 1;
-  if (r.correctness === 'PARTIAL') return 2;
+  if (r.correctness === 'PARTIAL') return S.settings && S.settings.autoRate === false ? 3 : 2;
   return 3;
 }
+
 /** 提交一次作答，写回统一状态 */
 function submit(x, answer, opts) {
   opts = opts || {};
   var s = S.state[x.id], res = judge(x, answer);
   var prevCard = s.card ? { stability: s.card.stability, difficulty: s.card.difficulty, lastReviewAt: s.card.lastReviewAt } : null;
+  var prevLast = s.history.length ? s.history[s.history.length - 1] : null;
   s.attempts += 1; s.lastAnswer = answer; s.lastCorrect = res.correctness === 'CORRECT'; s.lastAt = Date.now();
-  s.history.push({ at: Date.now(), correct: res.correctness === 'CORRECT', answer: answer });
+  s.history.push({ at: Date.now(), correct: res.correctness === 'CORRECT', answer: answer, correctness: res.correctness });
   if (res.correctness === 'CORRECT') { s.consecutive += 1; if (s.consecutive >= 2) s.cleared = true; }
   else if (res.correctness === 'INCORRECT' || res.correctness === 'PARTIAL') {
     s.consecutive = 0; s.mistakes += 1; s.cleared = false;
@@ -390,39 +465,295 @@ function submit(x, answer, opts) {
     var out = schedule(rating, prevCard, Date.now());
     s.card = { stability: out.stability, difficulty: out.difficulty, dueAt: out.dueAt, lastReviewAt: Date.now() };
   }
-  if (opts.inElimination && res.correctness !== 'CORRECT') s.excluded = false;
-  return { result: res, rating: rating, dueAt: s.card ? s.card.dueAt : null, cleared: s.cleared, mistakes: s.mistakes, consecutive: s.consecutive, prevCard: prevCard, hadCard: !!s.card };
+  if (opts.inElimination && res.correctness !== 'INCORRECT' && res.correctness !== 'PARTIAL') s.excluded = false;
+  return { result: res, rating: rating, dueAt: s.card ? s.card.dueAt : null, cleared: s.cleared, mistakes: s.mistakes, consecutive: s.consecutive, prevCard: prevCard, hadCard: !!s.card, prevLast: prevLast };
 }
-/** 手动调整这一次的评级（「太简单」）。不改作答记录，只重算本次间隔。 */
+
+/** 手动调整这一次的评级（「太简单」）。不改作答记录，只重算本次间隔。没有卡片时不造假卡片。 */
 function rerate(id, rating, prevCard) {
   var s = S.state[id]; if (!s || !s.card) return null;
   if (!prevCard || !prevCard.stability) {
-    /* 首次评级没有更早的卡：直接以当前状态做一次同日重排 */
     prevCard = { stability: s.card.stability, difficulty: s.card.difficulty, lastReviewAt: Date.now() };
   }
   var out = schedule(rating, prevCard, Date.now());
   s.card = { stability: out.stability, difficulty: out.difficulty, dueAt: out.dueAt, lastReviewAt: Date.now() };
   return s.card;
 }
-function toggleWeak(id) { var s = S.state[id]; s.weak = !s.weak; if (s.weak && !s.card) { var o = schedule(1, null); s.card = { stability: o.stability, difficulty: o.difficulty, dueAt: o.dueAt, lastReviewAt: Date.now() }; } return s.weak; }
+function toggleWeak(id) {
+  var s = S.state[id]; s.weak = !s.weak;
+  /* 标薄弱会建卡，但到期时间按真实调度走：新卡 Again = 明天，不谎称「马上到期」 */
+  if (s.weak && !s.card) { var o = schedule(1, null); s.card = { stability: o.stability, difficulty: o.difficulty, dueAt: o.dueAt, lastReviewAt: Date.now() }; }
+  return s.weak;
+}
+/** 用户主动把「首次答对、本来不建卡」的题加入复习 */
+function forceCard(id, rating) {
+  var s = S.state[id]; if (!s) return null;
+  if (s.card) return s.card;
+  var out = schedule(rating || 3, null, Date.now());
+  s.card = { stability: out.stability, difficulty: out.difficulty, dueAt: out.dueAt, lastReviewAt: Date.now() };
+  return s.card;
+}
 function setExcluded(id, v) { S.state[id].excluded = !!v; }
 
 /** 错题「再答对 N 次即清除」 */
 function clearsIn(id) { var s = S.state[id]; if (s.mistakes === 0 || s.cleared) return 0; return Math.max(1, 2 - s.consecutive); }
 
+/* -------------------------------------------------------- 题目版本快照 --- */
+function snapshotOf(x, points) {
+  return {
+    id: x.id, version: x.version, type: x.type, stem: x.stem,
+    options: (x.options || []).slice(), answer: x.answer, explanation: x.explanation,
+    chapter: x.chapter, level: x.level, points: points || 1
+  };
+}
+/** 记录一版内容后再改题：历史作答与报告都按当时版本解释 */
+function recordVersion(x, at) {
+  if (!S.versions[x.id]) S.versions[x.id] = [];
+  S.versions[x.id].unshift(Object.assign(snapshotOf(x), { at: at || Date.now() }));
+}
+
+/* ------------------------------------------------------------ 会话生命周期 -- */
+function activePractice() {
+  return S.sessions.filter(function (s) { return s.mode === 'PRACTICE' && s.state !== 'finished' && s.state !== 'abandoned'; })
+    .sort(function (a, b) { return (b.startedAt || 0) - (a.startedAt || 0); })[0] || null;
+}
+function activeExams() {
+  return S.sessions.filter(function (s) { return s.mode === 'EXAM' && (s.state === 'active' || (!s.state && !s.done)); });
+}
+function sessionById(id) { return S.sessions.find(function (s) { return s.id === id; }); }
+function isTerminal(sess) { return !!sess && (sess.state === 'finished' || sess.state === 'abandoned' || sess.done === true); }
+
+/** 新建会话：把没有作答的旧练习标记为放弃，有作答的旧练习保留供恢复 */
+function createSession(opts) {
+  var prev = activePractice();
+  if (prev && prev !== opts.keep && modeIsPractice(opts.mode)) {
+    var touched = Object.keys(prev.verdicts || {}).length || Object.keys(prev.drafts || prev.answers || {}).filter(function (k) { return meaningful((prev.drafts || prev.answers)[k]); }).length;
+    if (!touched) abandonSession(prev, '被新练习替换');
+  }
+  var qids = opts.qids.slice();
+  var sess = {
+    id: (opts.id || (opts.mode === 'EXAM' ? 'ex' : 's') + Date.now() + '_' + Math.floor(Math.random() * 1000)),
+    mode: opts.mode || 'PRACTICE', state: 'active', done: false,
+    bank: opts.bank || (qids.length ? q(qids[0]).bank : null),
+    title: opts.title || '练习',
+    qids: qids, index: 0, answers: {}, drafts: {}, verdicts: {}, flags: {},
+    startedAt: Date.now(), record: opts.record !== false,
+    inElimination: opts.mode === 'ELIMINATION',
+    profile: opts.profile || null,
+    minutes: opts.minutes || null,
+    deadline: opts.deadline || null,
+    snapshot: {}
+  };
+  qids.forEach(function (qid) {
+    var x = q(qid); if (!x) return;
+    var pts = 1;
+    if (opts.profile && opts.profile.segments) {
+      var seg = opts.profile.segments.find(function (s) { return s.type === x.type; });
+      if (seg && seg.points) pts = seg.points;
+    }
+    sess.snapshot[qid] = snapshotOf(x, pts);
+  });
+  S.sessions.unshift(sess);
+  return sess;
+}
+function modeIsPractice(m) { return m !== 'EXAM'; }
+
+/** 练习结算：把有意义的未提交草稿按同一规则入账；空草稿保持未答 */
+function settleDrafts(sess) {
+  var n = 0;
+  sess.qids.forEach(function (qid) {
+    if (sess.verdicts[qid]) return;
+    var draft = sess.drafts[qid];
+    if (!meaningful(draft)) return;
+    var x = q(qid); if (!x) return;
+    sess.answers[qid] = Array.isArray(draft) ? draft.slice() : draft;
+    sess.verdicts[qid] = submit(x, sess.answers[qid], { inElimination: sess.inElimination });
+    n += 1;
+  });
+  return n;
+}
+function draftCount(sess) {
+  return sess.qids.filter(function (qid) { return !sess.verdicts[qid] && meaningful((sess.drafts || {})[qid]); }).length;
+}
+function answeredCount(sess) {
+  var n = 0;
+  sess.qids.forEach(function (qid) {
+    if (sess.verdicts[qid]) n += 1;
+    else if (meaningful((sess.drafts || {})[qid]) || meaningful((sess.answers || {})[qid])) n += 1;
+  });
+  return n;
+}
+
+/** 结束练习：done=true，写入练习历史。终态不可再结算。 */
+function finishPractice(sess, how) {
+  if (isTerminal(sess)) return false;
+  var settled = settleDrafts(sess);
+  sess.state = 'finished'; sess.done = true; sess.endedAt = Date.now(); sess.finishReason = how || 'manual';
+  var vids = Object.keys(sess.verdicts || {});
+  var correct = vids.filter(function (k) { return sess.verdicts[k].result.correctness === 'CORRECT'; }).length;
+  S.practiceHistory.unshift({
+    id: sess.id, title: sess.title, bank: sess.bank,
+    at: sess.endedAt, minutes: Math.max(1, Math.round((sess.endedAt - (sess.startedAt || sess.endedAt)) / 60000)),
+    answered: vids.length, correct: correct, mode: sess.mode
+  });
+  return { settled: settled, answered: vids.length, correct: correct };
+}
+function abandonPractice(sess) {
+  if (isTerminal(sess)) return false;
+  var settled = settleDrafts(sess);
+  sess.state = 'abandoned'; sess.done = true; sess.endedAt = Date.now(); sess.finishReason = 'abandoned';
+  var vids = Object.keys(sess.verdicts || {});
+  if (vids.length) {
+    var correct = vids.filter(function (k) { return sess.verdicts[k].result.correctness === 'CORRECT'; }).length;
+    S.practiceHistory.unshift({
+      id: sess.id + '_a', title: sess.title, bank: sess.bank, at: sess.endedAt,
+      minutes: Math.max(1, Math.round((sess.endedAt - (sess.startedAt || sess.endedAt)) / 60000)),
+      answered: vids.length, correct: correct, mode: sess.mode, abandoned: true
+    });
+  }
+  return { settled: settled };
+}
+
+/* ------------------------------------------------------------- 模考口径 --- */
+function profilePoints(profile) {
+  if (!profile || !profile.segments || !profile.segments.length) return null;
+  var total = 0;
+  profile.segments.forEach(function (s) { total += (s.count || 0) * (s.points || 1); });
+  return total;
+}
+function profileQuestionCount(profile) {
+  if (!profile || !profile.segments) return 0;
+  return profile.segments.reduce(function (a, s) { return a + (s.count || 0); }, 0);
+}
+/** 按方案分段抽题；返回 { qids, short }，short 是配额不足的段说明 */
+function buildPaper(profile, bankFilter) {
+  var chosen = [], short = [];
+  var pool = S.questions.filter(practiceable).filter(function (x) { return !bankFilter || x.bank === bankFilter; });
+  (profile.segments || []).forEach(function (seg) {
+    var cand = pool.filter(function (x) {
+      if (seg.type && x.type !== seg.type) return false;
+      if (seg.level && x.level !== seg.level) return false;
+      if (seg.chapter && x.chapter !== seg.chapter) return false;
+      return chosen.indexOf(x.id) < 0;
+    });
+    var take = cand.slice().sort(function () { return Math.random() - .5; }).slice(0, seg.count);
+    if (take.length < seg.count) short.push({ seg: seg, need: seg.count - take.length });
+    take.forEach(function (x) { chosen.push(x.id); });
+  });
+  return { qids: chosen, short: short };
+}
+
+/** 考试结算：按方案的分值、部分正确与负分规则计分；未答客观题按 0 分但仍占满分 */
+function scoreExam(sess) {
+  var prof = sess.profile || {};
+  var neg = typeof prof.negative === 'number' ? prof.negative : 0;
+  var snapMap = sess.snapshot || {};
+  var full = 0, raw = 0, wrongCnt = 0, correct = 0, answeredObj = 0, ungraded = 0, rows = [];
+  sess.qids.forEach(function (qid) {
+    var snap = snapMap[qid];
+    if (!snap && q(qid)) snap = snapshotOf(q(qid), 1);
+    if (!snap) return;
+    var pts = snap.points || 1;
+    var ans = sess.answers[qid];
+    var isObj = snap.type !== 'ESSAY';
+    var row = { qid: qid, snap: snap, answer: ans, correct: null, ratio: null, points: 0, full: 0 };
+    if (isObj) {
+      full += pts; row.full = pts;
+      if (!meaningful(ans)) { row.correct = 'BLANK'; }
+      else {
+        var r = judge(snap, ans);
+        row.ratio = r.ratio; row.correct = r.correctness;
+        answeredObj += 1;
+        if (r.correctness === 'CORRECT') { correct += 1; row.points = pts * (r.ratio || 0); }
+        else if (r.correctness === 'PARTIAL') { row.points = pts * (r.ratio || 0); }
+        else { wrongCnt += 1; row.points = 0; }
+        raw += row.points;
+      }
+    } else {
+      if (meaningful(ans)) { row.correct = 'UNGRADED'; ungraded += 1; }
+      else row.correct = 'BLANK';
+    }
+    rows.push(row);
+  });
+  raw -= neg * wrongCnt;
+  var score = prof.floorZero === false ? raw : Math.max(0, raw);
+  return {
+    rows: rows, full: full, score: Math.round(score * 10) / 10, raw: Math.round(raw * 10) / 10,
+    correct: correct, wrong: wrongCnt, answeredObj: answeredObj, ungraded: ungraded,
+    negative: neg, floorZero: prof.floorZero !== false, items: sess.qids.length
+  };
+}
+
+/** 交卷：只结算一次；不纳入学习记录时仍写考试历史 */
+function finishExam(sess, how) {
+  if (isTerminal(sess)) return sess.examResult || null;
+  /* 草稿就是答案：任何入口交卷都不依赖调用方先搬运 */
+  sess.qids.forEach(function (qid) {
+    var d = (sess.drafts || {})[qid];
+    if (meaningful(d)) sess.answers[qid] = Array.isArray(d) ? d.slice() : d;
+  });
+  var res = scoreExam(sess);
+  if (sess.record) {
+    res.rows.forEach(function (row) {
+      if (!meaningful(row.answer)) return;
+      var x = q(row.qid); if (!x) return;
+      var r = judge(x, row.answer);
+      if (r.correctness === 'UNGRADED') return;
+      submit(x, row.answer, {});
+    });
+  }
+  sess.state = 'finished'; sess.done = true; sess.endedAt = Date.now(); sess.via = how || '手动交卷';
+  sess.examResult = res;
+  var rec = {
+    id: sess.id, profile: sess.profile ? sess.profile.id : '',
+    name: String(sess.title).replace(/^模考 · /, ''),
+    at: isoLocal(sess.endedAt), via: sess.via,
+    mins: Math.max(1, Math.round(((sess.endedAt - (sess.startedAt || sess.endedAt)) / 60000))),
+    score: res.score, full: res.full, answered: res.answeredObj,
+    correct: res.correct, items: res.items, record: !!sess.record,
+    wrong: res.wrong, rows: res.rows.map(function (r) {
+      return { qid: r.qid, correct: r.correct, ratio: r.ratio, points: r.points, full: r.full, version: r.snap.version };
+    })
+  };
+  S.examHistory.unshift(rec);
+  return res;
+}
+
+function isoLocal(ts) {
+  var d = new Date(ts);
+  function p(n) { return String(n).padStart(2, '0'); }
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + 'T' + p(d.getHours()) + ':' + p(d.getMinutes());
+}
+function fmtAt(at) {
+  if (typeof at === 'number') { var t = new Date(at); return t.getFullYear() + '-' + String(t.getMonth() + 1).padStart(2, '0') + '-' + String(t.getDate()).padStart(2, '0') + ' ' + String(t.getHours()).padStart(2, '0') + ':' + String(t.getMinutes()).padStart(2, '0'); }
+  if (typeof at === 'string') return at.replace('T', ' ');
+  return '';
+}
+
+function examRate(rec) { return rec.full ? Math.round(rec.score / rec.full * 100) : null; }
+function answeredAccuracy(rec) { return rec.answered ? Math.round(rec.correct / rec.answered * 100) : null; }
+
 /* ------------------------------------------------------------- 统计口径 --- */
 function summary() {
   var qs = S.questions.filter(practiceable);
   var answered = qs.filter(function (x) { return S.state[x.id].attempts > 0; });
-  var totalAttempts = 0, correct = 0;
-  qs.forEach(function (x) { var s = S.state[x.id]; totalAttempts += s.attempts; correct += s.history.filter(function (h) { return h.correct; }).length; });
+  var totalAttempts = 0, correctAttempts = 0;
+  qs.forEach(function (x) {
+    var s = S.state[x.id];
+    totalAttempts += s.history.length;
+    correctAttempts += s.history.filter(function (h) { return h.correct; }).length;
+  });
+  var mistakesNow = qs.filter(function (x) { var s = S.state[x.id]; return s.mistakes > 0 && !s.cleared; });
+  var mistakeEvents = 0;
+  qs.forEach(function (x) { mistakeEvents += S.state[x.id].mistakes; });
   return {
     total: qs.length, answered: answered.length,
     coverage: qs.length ? Math.round(answered.length / qs.length * 100) : null,
     attempts: totalAttempts,
-    accuracy: totalAttempts ? Math.round(correct / totalAttempts * 100) : null,
+    accuracy: totalAttempts ? Math.round(correctAttempts / totalAttempts * 100) : null,
     due: reviewRows('due').length,
-    mistakes: reviewRows('mistakes').length,
+    mistakes: mistakesNow.length,
+    mistakeEvents: mistakeEvents,
     weak: reviewRows('weak').length,
     excluded: reviewRows('excluded').length
   };
@@ -441,30 +772,40 @@ function dueByDay(days) {
   return out;
 }
 function bankCounts(b) {
-  var qs = S.questions.filter(function (x) { return x.bank === b.id && !x.archived; });
-  var killed = qs.filter(function (x) { return S.state[x.id].excluded; }).length;
-  var learned = qs.filter(function (x) { return S.state[x.id].attempts > 0; }).length;
-  return { count: qs.length, mine: qs.length - killed, learned: learned };
+  if (!b) return { count: 0, all: 0, mine: 0, learned: 0, archived: 0 };
+  var qs = S.questions.filter(function (x) { return x.bank === b.id; });
+  var live = qs.filter(function (x) { return !x.archived; });
+  var killed = live.filter(function (x) { return S.state[x.id] && S.state[x.id].excluded; }).length;
+  var learned = live.filter(function (x) { return S.state[x.id] && S.state[x.id].attempts > 0; }).length;
+  return { count: live.length, all: qs.length, archived: qs.length - live.length, mine: live.length - killed, learned: learned };
+}
+/** 章节题量按真实题目算；同名章节按题库实体分开 */
+function chapterRows(b) {
+  var out = {};
+  S.questions.filter(function (x) { return x.bank === b.id; }).forEach(function (x) {
+    var name = x.chapter || '未分类';
+    out[name] = (out[name] || 0) + 1;
+  });
+  return S.chapters.filter(function (c) { return c.bank === b.id; }).map(function (c, i) {
+    return { id: c.id, name: c.name, order: i, count: out[c.name] || 0 };
+  }).concat(
+    Object.keys(out).filter(function (n) { return !S.chapters.some(function (c) { return c.bank === b.id && c.name === n; }); })
+      .map(function (n) { return { id: 'chx_' + b.id + '_' + n, name: n, order: 99, count: out[n], implicit: true }; })
+  );
 }
 function chapterStats() {
   var map = {};
   S.questions.filter(practiceable).forEach(function (x) {
     var s = S.state[x.id];
     if (!s.mistakes && !s.weak) return;
-    var k = x.chapter || '未分类';
-    map[k] = map[k] || { name: k, wrong: 0, total: 0 };
-    map[k].total += s.attempts || 1;
-    map[k].wrong += s.mistakes;
+    var k = x.bank + '::' + (x.chapter || '未分类');
+    map[k] = map[k] || { name: x.chapter || '未分类', bank: x.bank, bankName: bank(x.bank) ? bank(x.bank).name : '', wrong: 0, weak: 0, total: 0 };
+    map[k].total += s.history.length || 0;
+    map[k].wrong += (s.mistakes > 0 && !s.cleared) ? 1 : 0;
+    if (s.weak) map[k].weak += 1;
   });
-  return Object.keys(map).map(function (k) { return map[k]; }).sort(function (a, b) { return b.wrong - a.wrong; });
-}
-
-/* ------------------------------------------------------------- 模考口径 --- */
-function examRate(rec) { return rec.full ? Math.round(rec.score / rec.full * 100) : null; }
-function answeredAccuracy(rec) { return rec.answered ? Math.round(rec.correct / rec.answered * 100) : null; }
-function examLineTotal(rec) {
-  var scores = rec.items.map(function () { return 0; });
-  return rec.score;
+  return Object.keys(map).map(function (k) { return map[k]; })
+    .sort(function (a, b) { return (b.wrong + b.weak) - (a.wrong + a.weak); });
 }
 
 /* ------------------------------------------------------------ 导出/入口 --- */
@@ -473,15 +814,23 @@ seedState();
 
 global.EE = {
   S: S,
-  q: q, st: st, bank: bank, bankReachable: bankReachable, canAccess: canAccess,
-  practiceable: practiceable, isDue: isDue, dueAt: dueAt, clearsIn: clearsIn,
+  q: q, st: st, bank: bank, bankReachable: bankReachable, canAccess: canAccess, canEdit: canEdit, isOwner: isOwner,
+  practiceable: practiceable, isDue: isDue, dueAt: dueAt, clearsIn: clearsIn, meaningful: meaningful,
   reviewRows: reviewRows, todayQueue: todayQueue, estimateMinutes: estimateMinutes,
-  judge: judge, submit: submit, ratingFrom: ratingFrom, rerate: rerate, toggleWeak: toggleWeak, setExcluded: setExcluded,
-  summary: summary, dueByDay: dueByDay, bankCounts: bankCounts, chapterStats: chapterStats,
-  examRate: examRate, answeredAccuracy: answeredAccuracy,
+  judge: judge, submit: submit, ratingFrom: ratingFrom, rerate: rerate, toggleWeak: toggleWeak, setExcluded: setExcluded, forceCard: forceCard,
+  summary: summary, dueByDay: dueByDay, bankCounts: bankCounts, chapterStats: chapterStats, chapterRows: chapterRows,
+  examRate: examRate, answeredAccuracy: answeredAccuracy, scoreExam: scoreExam,
+  snapshotOf: snapshotOf, recordVersion: recordVersion,
+  activePractice: activePractice, activeExams: activeExams, sessionById: sessionById, isTerminal: isTerminal,
+  createSession: createSession, settleDrafts: settleDrafts, draftCount: draftCount, answeredCount: answeredCount,
+  finishPractice: finishPractice, abandonPractice: abandonPractice, finishExam: finishExam,
+  profilePoints: profilePoints, profileQuestionCount: profileQuestionCount, buildPaper: buildPaper,
+  currentUser: currentUser, todayAnsweredCount: todayAnsweredCount,
   schedule: schedule, DAY: DAY,
+  fmtAt: fmtAt, isoLocal: isoLocal, dayKey: dayKey,
   fmt: function (ts) { return new Date(ts).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }); },
   rel: function (ts) {
+    if (ts == null) return '—';
     var d = ts - Date.now();
     if (d < 0) return '已到期';
     var days = Math.round(d / DAY);

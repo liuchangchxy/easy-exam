@@ -9,7 +9,6 @@ var EE = global.EE, S = EE.S;
 var C = EE.C = {};
 
 C.TYPE_LABEL = { SINGLE: '单选题', MULTI: '多选题', JUDGE: '判断题', FILL: '填空题', ESSAY: '问答题' };
-C.TYPE_LABEL_BY_STEM = 1;
 
 C.reasonTag = function (reason) {
   var cls = { '到期错题': 'bad', '到期复习': 'brand', '错题': 'warn', '薄弱': 'plain', '新题': 'plain', '巩固': 'plain' }[reason] || 'plain';
@@ -33,12 +32,11 @@ C.stateTags = function (q) {
 /** 题目行：题干 + 类型/章节/状态；右侧可放操作 */
 C.questionRow = function (q, opts) {
   opts = opts || {};
-  var s = S.state[q.id];
   var right = opts.right || '';
   return '<div class="list-row static" data-qid="' + q.id + '">' +
     '<div class="list-main">' +
       '<span class="list-title" style="font-weight:400;line-height:1.55;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden">' + EE.esc(q.stem) + '</span>' +
-      '<span class="list-meta">' + C.TYPE_LABEL[q.type] + ' · ' + EE.esc(q.chapter) + ' · 难度 ' + EE.esc(q.level) + C.stateTags(q) + '</span>' +
+      '<span class="list-meta">' + C.TYPE_LABEL[q.type] + ' · ' + EE.esc(q.chapter) + ' · 难度 ' + EE.esc(q.level) + ' ' + C.stateTags(q) + '</span>' +
     '</div>' +
     (right ? '<div class="list-side">' + right + '</div>' : '') +
   '</div>';
@@ -58,14 +56,14 @@ C.empty = function (title, desc, actions) {
 C.stat = function (num, cap) { return '<div class="stat"><span class="stat-num">' + num + '</span><span class="stat-cap">' + EE.esc(cap) + '</span></div>'; };
 
 C.bankCard = function (b) {
-  var c = EE.bankCounts(b), s = S.state;
+  var c = EE.bankCounts(b);
   var disabled = c.mine === 0;
   return '<div class="list-row static">' +
     '<div class="list-main">' +
       '<span class="list-title">' + EE.esc(b.name) + (b.shared ? ' <span class="tag plain">共享</span>' : '') + '</span>' +
       '<span class="list-meta">' + EE.esc(b.subject) + ' · 共 ' + c.count + ' 题 · 我可练 ' + c.mine + ' 题 · 学过 ' + c.learned + ' 题</span>' +
       (c.mine ? '<div class="progress" style="margin-top:6px"><span class="progress-fill" style="width:' + Math.round(c.learned / Math.max(1, c.count) * 100) + '%"></span></div>' : '') +
-      (c.mine === 0 ? '<span class="list-meta" style="margin-top:6px">这个库还没有可练的题。' + (b.role === 'OWNER' ? '导入题目即可开始。' : '等所有者导入题目。') + '</span>' : '') +
+      (c.mine === 0 ? '<span class="list-meta" style="margin-top:6px">这个库还没有可练的题。' + (EE.canEdit(b) ? '导入题目即可开始。' : '等所有者导入题目。') + '</span>' : '') +
     '</div>' +
     '<div class="list-side">' +
       (disabled
@@ -78,14 +76,14 @@ C.bankCard = function (b) {
 
 C.optionList = function (q, selected, opts) {
   opts = opts || {};
-  var keys = q.options.map(function (_, i) { return String.fromCharCode(65 + i); });
+  var keys = (q.options || []).map(function (_, i) { return String.fromCharCode(65 + i); });
   if (q.type === 'JUDGE') { keys = ['A', 'B']; }
   var multi = q.type === 'MULTI';
   return '<div class="opt-list" role="' + (multi ? 'group' : 'radiogroup') + '" aria-label="选项">' + keys.map(function (k, i) {
     var text = q.options[i] == null ? '' : q.options[i];
     var sel = multi ? (Array.isArray(selected) && selected.indexOf(k) >= 0) : selected === k;
     var cls = 'opt' + (sel ? ' is-selected' : '');
-    var markCls = '', markTxt = '';
+    var markTxt = '';
     if (opts.reveal) {
       var correctSet = q.type === 'MULTI' ? String(q.answer).split('') : [q.answer];
       if (correctSet.indexOf(k) >= 0) { cls = 'opt is-correct'; markTxt = '正确答案'; }
@@ -112,6 +110,7 @@ C.verdict = function (res, extra) {
     '</div></div>';
 };
 
+/** 选项/答案按题目内容渲染；可传入快照，历史报告不被改题影响 */
 C.answerLines = function (q, myAnswer) {
   function fmt(a) {
     if (a == null || a === '' || (Array.isArray(a) && !a.length)) return '<span class="miss">未作答</span>';
@@ -138,20 +137,26 @@ C.aiBlock = function (q) {
       '<span>官方解析已完整可用。配置后可以获得追问、变式题与联网核查。</span>' +
       '<a href="#/settings?tab=ai" style="align-self:flex-start;margin-top:4px;font-size:var(--fs-sm)">去配置</a></div></div>';
   }
-  return '<div class="expl" style="margin-top:16px"><span class="expl-label">AI 补充</span>' +
+  return '<div class="expl" style="margin-top:16px"><span class="expl-label">AI 补充 · 示例内容</span>' +
     '<p class="expl-body" style="margin:0">这道题考的是 <b>' + EE.esc(q.chapter) + '</b> 里的核心区分点。' +
     '先记住定义边界，再对照选项逐条排除；错选通常来自把相邻概念混用。</p>' +
+    '<p class="hint" style="margin-top:6px">这段是按题目结构生成的示例说明，不是模型返回的内容。</p>' +
     '<div class="od-cluster" style="margin-top:8px"><button class="btn btn-sm" type="button" data-ai-chat>继续追问</button>' +
     '<button class="btn btn-sm" type="button" data-ai-variant>生成变式题</button></div></div>';
 };
 
-C.lastAnswer = function (q) {
-  var s = S.state[q.id];
-  if (!s.lastAt || !s.history.length) return '';
-  var last = s.history[s.history.length - 1];
-  var when = new Date(last.at).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' });
+/** 上次作答：取「本次提交之前」的那一条，不取刚写入的记录 */
+C.lastAnswer = function (q, prevLast) {
+  var last = prevLast;
+  if (!last && S.state[q.id] && S.state[q.id].history) {
+    var h = S.state[q.id].history;
+    last = h.length > 1 ? h[h.length - 2] : null;
+  }
+  if (!last) return '';
+  var when = EE.fmtAt(last.at);
   var ans = last.answer == null || last.answer === '' ? '未作答' : (Array.isArray(last.answer) ? last.answer.join(' ') : last.answer);
-  return '<div class="last-answer">上次作答 · ' + when + '：' + EE.esc(ans) + ' · ' + (last.correct ? '<span style="color:var(--ok)">正确</span>' : '<span style="color:var(--bad)">错误</span>') + '</div>';
+  var verdict = last.correct ? '<span style="color:var(--ok)">正确</span>' : '<span style="color:var(--bad)">错误</span>';
+  return '<div class="last-answer">上次作答 · ' + EE.esc(when) + '：' + EE.esc(ans) + ' · ' + verdict + '</div>';
 };
 
 C.chart = function (series, opts) {
@@ -195,95 +200,153 @@ C.bar = function (value, total) {
   return '<div class="progress"><span class="progress-fill" style="width:' + pct + '%"></span></div>';
 };
 
-/** 开始作答：统一的入口。scope 决定给哪些题，不决定作答结果。 */
+/** 开始作答：统一的入口。scope 决定给哪些题，不决定作答结果。
+    新建练习会先妥善处理上一份未完成的练习（有作答则保留供恢复，空白则放弃）。 */
 C.startSession = function (opts) {
   var qids = opts.qids.slice();
-  if (!qids.length) { EE.toast('没有可练的题'); return; }
-  var sess = {
-    id: 's' + Date.now(),
-    mode: opts.mode || 'PRACTICE',
-    bank: opts.bank || S.questions.find(function (x) { return x.id === qids[0]; }).bank,
-    title: opts.title || '练习',
-    qids: qids, index: 0, answers: {}, verdicts: {}, done: false,
-    startedAt: Date.now(), inElimination: opts.mode === 'ELIMINATION'
-  };
-  S.sessions.unshift(sess);
+  if (!qids.length) { EE.toast('没有可练的题'); return null; }
+  var sess = EE.createSession({
+    mode: opts.mode || 'PRACTICE', bank: opts.bank, title: opts.title,
+    qids: qids, record: opts.record, profile: opts.profile, minutes: opts.minutes, deadline: opts.deadline
+  });
   EE.nav('#/practice/' + sess.id);
   return sess;
 };
 
+function bankChapters(bankId) {
+  return EE.chapterRows({ id: bankId }).filter(function (c) { return c.count > 0; });
+}
+
+/* 自主练习：题库 → 章节 / 标签 / 题型 / 状态 → 题量 → 顺序。
+   切换题库会同步刷新章节与可练量，若干选中项在新题库里不存在就清掉。 */
 C.openStartPanel = function (bankId) {
-  var banks = S.banks.filter(function (b) { return !b.archived && EE.canAccess(b); });
-  var b = bankId || (banks[0] && banks[0].id);
-  var c = EE.bankCounts(EE.bank(b));
+  var banks = S.banks.filter(function (b) { return !b.archived && EE.canAccess(b) && EE.bankCounts(b).mine > 0; });
+  if (!banks.length) { EE.toast('还没有可练的题，先导入或新建题库'); return; }
+  var b = bankId && banks.some(function (x) { return x.id === bankId; }) ? bankId : banks[0].id;
+  var state = { order: 'seq', count: 10, chapter: '', tag: '', type: '', status: '' };
+
+  function tagsFor(bid) {
+    var map = {};
+    S.questions.filter(function (x) { return x.bank === bid && EE.practiceable(x); })
+      .forEach(function (x) { x.tags.forEach(function (t) { map[t] = (map[t] || 0) + 1; }); });
+    return Object.keys(map);
+  }
+  function pool() {
+    return S.questions.filter(EE.practiceable).filter(function (x) {
+      if (x.bank !== b) return false;
+      if (state.chapter && x.chapter !== state.chapter) return false;
+      if (state.tag && x.tags.indexOf(state.tag) < 0) return false;
+      if (state.type && x.type !== state.type) return false;
+      var st = S.state[x.id];
+      if (state.status === 'new' && st.attempts > 0) return false;
+      if (state.status === 'wrong' && !(st.mistakes > 0 && !st.cleared)) return false;
+      if (state.status === 'weak' && !st.weak) return false;
+      if (state.status === 'unseen' && st.attempts > 0) return false;
+      return true;
+    });
+  }
+  function refresh(d) {
+    var chSel = d.querySelector('#sp-chapter');
+    var tgSel = d.querySelector('#sp-tag');
+    var c = EE.bankCounts(EE.bank(b));
+    chSel.innerHTML = '<option value="">全部章节</option>' + bankChapters(b).map(function (ch) {
+      return '<option value="' + EE.esc(ch.name) + '"' + (state.chapter === ch.name ? ' selected' : '') + '>' + EE.esc(ch.name) + '（' + ch.count + '）</option>';
+    }).join('');
+    if (state.chapter && !bankChapters(b).some(function (c2) { return c2.name === state.chapter; })) state.chapter = '';
+    tgSel.innerHTML = '<option value="">全部标签</option>' + tagsFor(b).map(function (t) {
+      return '<option value="' + EE.esc(t) + '"' + (state.tag === t ? ' selected' : '') + '>' + EE.esc(t) + '</option>';
+    }).join('');
+    if (state.tag && tagsFor(b).indexOf(state.tag) < 0) state.tag = '';
+    d.querySelector('#sp-avail').textContent = '当前可练 ' + c.mine + ' 题，按这些筛选条件有 ' + pool().length + ' 题。';
+  }
+
   EE.openDialog({
-    title: '开始一次学习', eyebrow: '选择范围 · 系统会按你的作答更新学习记录',
+    title: '开始一次自主练习', eyebrow: '入口决定选题范围，不改变作答后的学习规则', wide: true,
     body:
       '<div class="od-stack" style="--gap:16px">' +
         '<div class="field"><label class="label" for="sp-bank">题库</label>' +
           '<select class="select" id="sp-bank">' + banks.map(function (x) {
-            var cc = EE.bankCounts(x);
-            return '<option value="' + x.id + '"' + (x.id === b ? ' selected' : '') + '>' + EE.esc(x.name) + '（可练 ' + cc.mine + ' 题）</option>';
+            return '<option value="' + x.id + '"' + (x.id === b ? ' selected' : '') + '>' + EE.esc(x.name) + '（可练 ' + EE.bankCounts(x).mine + ' 题）</option>';
           }).join('') + '</select></div>' +
-        '<div class="field"><label class="label" for="sp-order">出题顺序</label>' +
+        '<div class="od-grid" style="--od-cols:2;--od-gap:12px">' +
+          '<div class="field"><label class="label" for="sp-chapter">章节</label><select class="select" id="sp-chapter"></select></div>' +
+          '<div class="field"><label class="label" for="sp-tag">标签</label><select class="select" id="sp-tag"></select></div>' +
+        '</div>' +
+        '<div class="od-grid" style="--od-cols:2;--od-gap:12px">' +
+          '<div class="field"><label class="label" for="sp-type">题型</label><select class="select" id="sp-type"><option value="">全部题型</option>' +
+            ['SINGLE', 'MULTI', 'JUDGE', 'FILL', 'ESSAY'].map(function (t) { return '<option value="' + t + '">' + C.TYPE_LABEL[t] + '</option>'; }).join('') + '</select></div>' +
+          '<div class="field"><label class="label" for="sp-status">题目状态</label><select class="select" id="sp-status">' +
+            '<option value="">全部</option><option value="new">从未作答</option><option value="wrong">未清除错题</option><option value="weak">薄弱</option><option value="unseen">今天还没做</option></select></div>' +
+        '</div>' +
+        '<div class="field"><span class="label">出题顺序</span>' +
           '<div class="segmented" id="sp-order" role="radiogroup">' +
             '<button class="segment" type="button" role="radio" aria-checked="true" data-v="seq">顺序</button>' +
             '<button class="segment" type="button" role="radio" aria-checked="false" data-v="rand">随机</button>' +
-          '</div><span class="hint">顺序按题库既有顺序，随机按章节打散。</span></div>' +
-        '<div class="field"><label class="label" for="sp-count">题量</label>' +
+          '</div><span class="hint">顺序沿用题库里的题目顺序；随机只打乱抽取顺序。</span></div>' +
+        '<div class="field"><span class="label">题量</span>' +
           '<div class="od-cluster" id="sp-count">' +
             ['10 题', '20 题', '50 题', '全部'].map(function (t, i) {
               return '<button class="chip' + (i === 0 ? ' is-on' : '') + '" type="button" data-n="' + (i === 3 ? 0 : [10, 20, 50][i]) + '">' + t + '</button>';
             }).join('') +
-          '</div><span class="hint" id="sp-avail">当前可练 ' + c.mine + ' 题。</span></div>' +
-        '<div class="field"><label class="label">范围筛选</label>' +
-          '<div class="od-cluster">' +
-            '<select class="select" id="sp-chapter" style="max-width:180px"><option value="">全部章节</option>' +
-              S.chapters.filter(function (ch) { return ch.bank === b; }).map(function (ch) { return '<option value="' + EE.esc(ch.name) + '">' + EE.esc(ch.name) + '（' + ch.count + '）</option>'; }).join('') +
-            '</select>' +
-            '<select class="select" id="sp-type" style="max-width:150px"><option value="">全部题型</option>' +
-              ['SINGLE', 'MULTI', 'JUDGE', 'FILL', 'ESSAY'].map(function (t) { return '<option value="' + t + '">' + C.TYPE_LABEL[t] + '</option>'; }).join('') +
-            '</select>' +
-          '</div></div>' +
+          '</div><span class="hint" id="sp-avail">—</span></div>' +
       '</div>',
     foot: '<button class="btn" type="button" data-close>取消</button>' +
       '<button class="btn btn-primary" type="button" id="sp-go">开始</button>',
     onMount: function (d) {
-      var order = 'seq', count = 10;
+      refresh(d);
       d.querySelectorAll('#sp-order .segment').forEach(function (s) {
         s.onclick = function () {
           d.querySelectorAll('#sp-order .segment').forEach(function (x) { x.setAttribute('aria-checked', 'false'); });
-          s.setAttribute('aria-checked', 'true'); order = s.dataset.v;
+          s.setAttribute('aria-checked', 'true'); state.order = s.dataset.v;
         };
       });
       d.querySelectorAll('#sp-count .chip').forEach(function (s) {
         s.onclick = function () {
           d.querySelectorAll('#sp-count .chip').forEach(function (x) { x.classList.remove('is-on'); });
-          s.classList.add('is-on'); count = +s.dataset.n;
+          s.classList.add('is-on'); state.count = +s.dataset.n;
         };
       });
-      d.querySelector('#sp-bank').onchange = function () {
-        var nb = EE.bank(this.value), cc = EE.bankCounts(nb);
-        d.querySelector('#sp-avail').textContent = '当前可练 ' + cc.mine + ' 题。';
-      };
+      d.querySelector('#sp-bank').onchange = function () { b = this.value; refresh(d); };
+      d.querySelector('#sp-chapter').onchange = function () { state.chapter = this.value; refresh(d); };
+      d.querySelector('#sp-tag').onchange = function () { state.tag = this.value; refresh(d); };
+      d.querySelector('#sp-type').onchange = function () { state.type = this.value; refresh(d); };
+      d.querySelector('#sp-status').onchange = function () { state.status = this.value; refresh(d); };
       d.querySelector('#sp-go').onclick = function () {
-        var bid = d.querySelector('#sp-bank').value;
-        var chapter = d.querySelector('#sp-chapter').value;
-        var type = d.querySelector('#sp-type').value;
-        var qs = S.questions.filter(EE.practiceable).filter(function (x) {
-          return x.bank === bid && (!chapter || x.chapter === chapter) && (!type || x.type === type);
-        });
-        if (order === 'rand') qs = qs.slice().sort(function () { return Math.random() - .5; });
-        var n = count === 0 ? qs.length : Math.min(count, qs.length);
-        if (!qs.length) { EE.toast('没有符合条件的题'); return; }
-        if (count && qs.length < count) EE.toast('符合条件的只有 ' + qs.length + ' 题，按实际题量开始');
+        var qs = pool();
+        if (!qs.length) { EE.toast('这些筛选条件下没有可练的题'); return; }
+        if (state.order === 'rand') qs = qs.slice().sort(function () { return Math.random() - .5; });
+        var n = state.count === 0 ? qs.length : Math.min(state.count, qs.length);
+        if (state.count && qs.length < state.count) EE.toast('符合条件的只有 ' + qs.length + ' 题，按实际题量开始');
         qs = qs.slice(0, n);
         EE.closeDialog();
-        C.startSession({ qids: qs.map(function (x) { return x.id; }), mode: 'PRACTICE', bank: bid, title: '练习 · ' + EE.bank(bid).name + ' · ' + qs.length + ' 题' });
+        C.startSession({ qids: qs.map(function (x) { return x.id; }), mode: 'PRACTICE', bank: b, title: '练习 · ' + EE.bank(b).name + ' · ' + qs.length + ' 题' });
       };
     }
   });
 };
 
 C.typeLabel = function (t) { return C.TYPE_LABEL[t] || t; };
+
+/** 组卷预览：与「开始考试」共用同一个抽题函数，预览与实际一致 */
+C.previewPaper = function (profile, bank) {
+  var built = EE.buildPaper(profile, bank);
+  return {
+    qids: built.qids, short: built.short,
+    count: built.qids.length,
+    points: profilePointsFor(built.qids, profile)
+  };
+};
+function profilePointsFor(qids, profile) {
+  var total = 0;
+  qids.forEach(function (qid) {
+    var x = EE.q(qid); if (!x) return;
+    var pts = 1;
+    if (profile && profile.segments) {
+      var seg = profile.segments.find(function (s) { return s.type === x.type; });
+      if (seg && seg.points) pts = seg.points;
+    }
+    total += pts;
+  });
+  return total;
+}
 })(window);

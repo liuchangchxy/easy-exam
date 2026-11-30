@@ -55,14 +55,23 @@ V.login = {
     var pass = root.querySelector('#lg-pass');
     var go = root.querySelector('#lg-go');
     if (go) go.onclick = function () {
-      if (!user.value.trim() && !pass.value.trim()) EE.toast('原型不校验密码，可以直接进入');
+      /* 按输入的用户名前缀匹配一个正常状态的示例账号；匹配不到就提示，不假装登录成功 */
+      var v = (user.value || '').trim();
+      var hit = v ? S.users.find(function (u) { return u.status === '正常' && u.name.toLowerCase().indexOf(v.toLowerCase()) >= 0; }) : null;
+      if (v && !hit) { EE.toast('这个实例里没有匹配的账号：' + v); return; }
+      if (!v) EE.toast('原型不校验密码，已用默认示例账号进入');
+      if (hit) S.currentUserId = hit.id;
       EE.nav('#/today');
     };
     [user, pass].forEach(function (el) {
       if (el) el.onkeydown = function (e) { if (e.key === 'Enter') go.click(); };
     });
     var demo = root.querySelector('#lg-demo');
-    if (demo) demo.onclick = function () { EE.nav('#/today'); };
+    if (demo) demo.onclick = function () {
+      var admin = S.users.find(function (u) { return u.role === '管理员' && u.status === '正常'; });
+      if (admin) S.currentUserId = admin.id;
+      EE.nav('#/today');
+    };
     var reg = root.querySelector('#lg-reg');
     if (reg) reg.onclick = function () {
       EE.openDialog({ title: '注册账号', eyebrow: '这个实例', narrow: true,

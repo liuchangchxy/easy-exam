@@ -1,132 +1,136 @@
-# 后端能力配套调整清单
+# 后端能力配套清单（复核版）
 
-本轮只改前端原型，没有修改任何生产代码。下面每一项都是原型已经按某套语义设计、但正式后端目前对不上或缺少的地方。按「必须 / 建议 / 可选」分级，每项都写了现状（文件与行号）、原型要求、建议改法与验收点。
+> 复核时间：2026-11-30 · 对照基线：`b45c1df`（分支 `design/p3-interactive-prototype`）
+> 复核方式：逐条对照 `backend/` 当前代码；本轮没有修改 `backend/`、`frontend/` 或任何迁移。
+> 上一版清单有 9 处结论与代码不符，第一节逐条更正；真正的差异按影响排序放在第二节；第三节是后端暂无、但原型不依赖其存在的能力建议。
 
----
-
-## A. 必须（不改则原型与正式版行为分叉）
-
-### A1. 学习记录写入不再「首答即建卡」——采用选择性建卡
-
-**现状**：`backend/app/infrastructure/db/repositories/practice_repository.py:454-462`。练习提交时只要 `is_objective` 且 `fsrs_rating` 有值，就无条件 `INSERT ... fsrs_cards`；`fsrs_rating` 在 `:470-477` 对「答对且此前没错过」的题也给了 2（Hard），所以第一次答对就会建卡。
-
-**原型语义**：只有以下情况建卡——已有卡、标记了薄弱、答错或部分正确、曾有错题。首次答对且未标薄弱的题只写学习记录，不进入复习计划。
-
-**建议改法**：把建卡条件收进一个显式函数（如 `should_create_card(record, result, weak_flag)`），`save_attempt` 与 `schedule_exam_review` 共用；`schedule_exam_review` 里「答对且此前无错」也应跳过。`list_due_reviews` 的 `AND (w.question_id IS NOT NULL OR (m.question_id IS NOT NULL AND m.is_cleared = 0))` 保持不变，因为它的前提就是「有卡」。
-
-**验收**：从未答错的题第一次答对后，`fsrs_cards` 无新行、今日队列不出现它；同一题答错后出现卡且次日到期。
-
-### A2. 评分按钮上的间隔数字必须来自 FSRS，而不是常量
-
-**现状**：`frontend/src/views/PracticeViewV1.vue:378-381` 硬编码 `(+10m)`、`(+1d)`、`(+3d)`、`(+7d)`。
-
-**原型语义**：界面上的「3 天后」由 `next_interval(stability)` 真算出来；后端 `fsrs.py:137-143` 的 `next_interval` 以天为单位取整（向上取整后再 round），并且 `rating==1` 时固定 1 天（`:169-171`、`:179-181`），所以「+10m」在现有实现里不可能出现。
-
-**建议改法**：提交作答的响应里带上四个评级各自的 `scheduled_days`（对每题调四次 `schedule` 的纯计算，不落库），前端显示 `明天 / N 天后`；或者干脆只显示当前实际采用的评级对应的一个间隔。不要再写死文案。
-
-**验收**：同一题在 Stability 2.4 上答对显示「3 天后」，答错显示「明天」；界面数字与 `fsrs_cards.due_at` 一致。
-
-### A3. 模考交卷必须真正写入学习记录并产生记录条目
-
-**现状**：成绩报告存在 `practice_sessions.result_json`（`practice_service.py:474-501`、`practice_repository.py:667-690`），但仓库里没有面向用户的「考试记录列表」查询；前端「模考中心 → 考试记录」只能靠 session 列表自拼。`complete_exam`（`api/routes/exams.py:83`）只返回 report。
-
-**原型语义**：交卷即写一次学习记录（每道已答客观题走同一条 `submit`），并追加一条考试记录（名称、时间、交卷方式、用时、得分/满分、已答/总题）。报告永久保留，不随后续改题变化。
-
-**建议改法**：新增 `GET /exams/history?range=&via=`，以 `practice_sessions(mode='EXAM', is_completed=1)` 的 `result_json` 为主，返回 `score / objective_total / answered_count / correct_count / items / time_spent / completed_at / via`。`via`（手动/到点）需要在 `complete_session` 时传入或写入 config。
-
-**验收**：交卷后 `GET /exams/history` 立刻多一条；报告字段与列表数值一致。
-
-### A4. 模考得分率的两套口径要分开返回
-
-**现状**：`grading.py:7-11` 的 `grade_report` 用 `score_ratio` 求和再减负分，`practice_service.py:466-468` 的 `accuracy` 用 `correct_count / objective_total`。两者分母不同（前者满分、后者总客观题），但报告里只有一个 `accuracy`，「得分率」和「已答正确率」在界面上容易被读成同一个数。
-
-**原型语义**：报告分列两个数——得分率 = 客观题得分 ÷ 客观题满分（未作答按 0 计但占满分）；已答正确率 = 答对的已答客观题 ÷ 已答客观题。
-
-**建议改法**：report 里补 `score_rate`（`score / objective_total`）与 `answered_accuracy`（`correct_count / answered_count`），保留 `accuracy` 作为兼容字段并加注释说明它是哪一个。
-
-**验收**：两个数在「只答一半」的场景下不同；前端不再需要自己算。
-
-### A5. 薄弱题不应该被映射成 FSRS 到期
-
-**现状**：`frontend/src/views/ReviewView.vue:430` 把 `weak` 页签映射到 `REVIEW_SOURCE_TABS` 的 `weak: 'all'`，而到期队列 `list_due_reviews` 在 SQL 里 `w.question_id IS NOT NULL` 就直接算到期（`practice_repository.py:930` 附近）。
-
-**原型语义**：薄弱是你自己的标记，带卡但不等于今天到期；它只在 `due_at` 到了才进「待复习」，否则只出现在「薄弱」页签。
-
-**建议改法**：`list_due_reviews` 去掉 `w.question_id IS NOT NULL` 这个或条件，只保留 `due_at <= now`，薄弱与否由前端标签表达；`mark_weak` 建卡的 `due_at` 用 `CURRENT_TIMESTAMP` 是否合适需要产品确认（原型里标薄弱当天的卡是到期状态，所以会进今天队列）。
-
-**验收**：标薄弱后不进「待复习」直到到期；「薄弱」页签能看到它。
-
-### A6. 「不再练习此题」的措辞与语义统一
-
-**现状**：接口叫 `kills`，前端文案是「删除」（`PracticeViewV1.vue:45` 用 `trash` 图标 + `ep.practice.kill`），而实际语义是「从推荐与复习队列移出、可恢复」。正式版还会因为「在淘汰队列里答错」自动恢复（`practice_service.py:380`，`save_attempt` 的 `inElimination` 分支）。
-
-**原型语义**：统一叫「不再练习此题 / 已排除题目 / 恢复练习」，不用「删除」；恢复入口固定放在「复习 · 已排除」。
-
-**建议改法**：只改文案与图标（`flag` 或 `minus`），不改表结构；`kill_records` 保留。前端所有入口统一措辞。
-
-**验收**：产品里再也搜不到把排除叫「删除」的字符串。
+状态标记：**已一致**（原型与后端行为相同，不需要改）/ **真实差异**（必须拍板或改一侧）/ **设计建议**（新增能力，不阻塞原型）/ **待确认**（产品语义）。
 
 ---
 
-## B. 建议（不改也能跑，但原型会缺能力）
+## 一、对上一版清单的更正（原 A1 / A2 / A4 / A5 / A6 / B4 / B5 / B6 / C3 / D）
 
-### B1. 今日队列的服务端聚合
-
-**现状**：`GET /learning/plan`（`api/routes/learning.py:23`）与 `/learning/recommendations`（`:41`）都能出推荐，但两者口径不同，前端要自己合并「到期 + 错题 + 薄弱 + 新题」并去重。
-
-**建议**：新增 `GET /today?minutes=30&new_limit=20`，服务端返回一份去重后的有序队列（原因标签 + 估算分钟 + 截断前总数）。理由：目前的 `new_ratio` 参数是比例而非上限，前端无法准确实现「每日新题上限」。
-
-### B2. 每日预算与「新题上限」需要独立字段
-
-**现状**：`minutes_per_day` 与 `questions_per_day` 都在 plan 参数里，但 `new_ratio` 是浮点比例（`learning.py:36`）。
-
-**建议**：新增 `new_limit_per_day`（整数，0 表示不主动加新题），推荐接口支持它；预算只截断推荐量，不改变任何学习记录（原型已按此实现）。
-
-### B3. 考试记录的「交卷方式」
-
-**现状**：`complete_session` 没有「是否到点自动交卷」的信息，`practice_sessions` 也没有对应列。
-
-**建议**：在 `config_json` 里记 `auto_submit: true`，或在 sessions 表加 `finish_reason` 列（migration 7）。前端目前靠这个字段区分「手动」与「到点」。
-
-### B4. 题目版本快照与历史作答
-
-**现状**：`question_versions` 已有版本号；`answer_attempts` 存 `question_version_id`，所以「按当时版本判分」在数据上是成立的，但接口没有回读历史版本内容的能力。
-
-**建议**：`GET /questions/{id}/versions` 返回版本列表与摘要；报告里逐题明细带上 `question_version_id`，便于解释「为什么这条历史判分和现在看到的不一样」。
-
-### B5. 导入的「取消即零写入」
-
-**现状**：导入是否分步落库需要看导入服务实现；原型已按「取消 = 零写入」设计。
-
-**建议**：确认导入在单事务内完成，中途取消不落任何行；返回 `added / duplicated / failed` 三个计数，「重复题策略」在响应里明确回显实际执行了哪一种。
-
-### B6. 实例管理的审计与「最后一个管理员」
-
-**现状**：账号管理接口存在，但没有看到「最后一个管理员不可禁用/降级」的服务端约束。
-
-**建议**：在服务端加这条约束（前端提示只是提示，不能作为唯一防线）；密码重置返回一次性明文，且记录 `PASSWORD_RESET` 事件。
+| 原条目 | 上一版说法 | 复核结果 | 依据 |
+| --- | --- | --- | --- |
+| A1 | 练习「首答即建卡」，后端无条件写 `fsrs_cards` | **不成立。** 练习路径只有 `fsrs_rating` 非空才建卡；首次答对且此前无错题时 `fsrs_rating` 保持 `None`，不会建卡。选择性建卡在练习路径已经成立。真正的差异在**考试**路径，见 2.1。 | `practice_repository.py:470-477`、`:475` |
+| A2 | 评级按钮写死间隔；示例「Stability 2.4 应显示 3 天后」 | **前半成立，示例数值错误。** `(+10m)(+1d)(+3d)(+7d)` 确实写死；但 `next_interval(2.4)` 实际是 **2 天**（`request_retention=0.9`），不是 3 天；`rating==1` 固定 1 天成立，所以 `+10m` 确实不可能出现。 | `PracticeViewV1.vue:378-381`、`fsrs.py:137-151`、`:167`、`:182` |
+| A4 | 报告只有一套口径，需要补 `score_rate` 与 `answered_accuracy` | **部分成立。** `accuracy = correct_count / objective_total`（未作答也进分母），确实既不是「得分率」也不是「已答正确率」；但 `answered_count = len(attempts)` 含主观题与部分正确，不能直接拿它当已答正确率的分母。补字段时应使用「已答客观题数」。另：`grade_report` 只减负分、不保底，分数可为负。 | `practice_service.py:468-473`、`:484`、`grading.py:4-9` |
+| A5 | 薄弱题被直接映射成 FSRS 到期，建议删掉 `w.question_id IS NOT NULL` | **不成立，方向相反。** `list_due_reviews` 同时要求 `due_at <= now` **且**（薄弱 **或** 未清除错题）；薄弱本身不会让题进到期队列。真实差异是反向的：一张已到期、但既非薄弱也无未清除错题的卡不会出现在「待复习」。 | `practice_repository.py:922-938` |
+| A6 | 前端把排除叫「删除」 | **不成立。** 中文文案已是「不再练这道题」，英文是 “Stop practising this question”；只有图标仍是 `trash`。答错自动恢复也只发生在淘汰队列内，且受 `record_mistakes` 控制，逻辑本身是对的。 | `zh-CN.json:1120`、`en-US.json:1120`、`PracticeViewV1.vue:45`、`practice_repository.py:431-434` |
+| B4 | 没有回读历史版本内容的能力 | **不成立。** `GET /questions/{id}/versions` 已存在。 | `api/routes/questions.py:68-70` |
+| B5 | 导入取消是否零写入「需要看实现」 | **不成立。** 异步导入每 25 题一批、批内事务提交，取消在批边界生效，**已提交的批次会保留**，这是可恢复设计，不是缺陷。原型弹窗写「取消，不写入」只适用于同步小批量；正式版文案需要区分。 | `import_service.py:19`、`:608-621` |
+| B6 | 没有「最后一个管理员不可禁用/降级」的服务端约束 | **不成立。** 降级与禁用都有双重保护（不能操作自己 + 管理员只剩一个时拒绝）。 | `api/routes/admin.py:67-73` |
+| C3 | 需要新增 `POST /ai/test` | **不成立。** `POST /ai/config/test` 已存在；`GET /ai/config` 也以 `mask_secrets=True` 返回，不会回传密钥。 | `api/routes/ai.py:49-52`、`:86-88`、`ai_tutor_service.py:30-32` |
+| D | 「写 attempt / 写 learning_record / 建卡」三者被 `record_mistakes` 绑在一起 | **不成立，而且实际情况更复杂。** `answer_attempts` 总是写；`learning_records` 在练习模式**无视** `record_mistakes`（`not is_exam` 即写），在考试模式才受控；`mistake_records` 受控；FSRS 建卡在练习模式也无视 `record_mistakes`，考试模式则由 `_schedule_exam_reviews` 统一受控。这本身是一条真实差异，见 2.5。 | `practice_repository.py:440`、`:453`、`:475`、`practice_service.py:347-355` |
 
 ---
 
-## C. 可选（有更好，没有不影响这版原型）
+## 二、真实差异（按影响排序）
 
-- **C1** 学习档案按天正确率接口：原型在前端用 `state.history` 现算；正式版建议 `GET /learning/trends` 增加 `daily` 数组，并明确「无作答的日期不返回，而不是返回 0」。
-- **C2** 题库成员来自实例账号：原型把成员表接到同一份用户列表；正式版确认 `question_bank_members` 与用户表的关系，并提供「可添加的账号」查询。
-- **C3** AI 配置的连通性测试：原型只做字段校验；正式版建议 `POST /ai/test` 由后端代理一次最小请求，绝不把密钥回传前端。
-- **C4** CSV 导出的列定义：原型导出「题干,题型,选项,答案,解析,章节,标签,难度」；正式版若能对齐导入模板，往返不会丢字段。
+### 2.1 考试交卷后，答对的题也会建卡
+
+**现状**：`schedule_exam_review` 对 `CORRECT` 且此前无错题给 `rating = 2`（Hard），仍然会 `INSERT/UPSERT fsrs_cards`。因此一场全对的模考会给每道客观题都排一张次日到期的卡。
+
+**原型语义**：首次答对且未标薄弱、无历史错题的题只写记录，不建卡；答错、部分正确、薄弱、已有卡才建卡。
+
+**建议**：`schedule_exam_review` 增加「是否已有卡 / 是否薄弱 / 是否曾有错题」判断；`CORRECT` 且三者皆否时直接返回 `False`。若产品希望模考全对也进入复习，则反过来把原型文案改成「模考答对也会进入复习」。
+
+**验收**：全对模考后 `fsrs_cards` 无新增；同一题答错后交卷，出现卡且次日到期。
+
+### 2.2 模考评分模型缺少分段分值、部分分按分值与保底
+
+**现状**：`grade_report` 只做 `sum(score_ratio) - incorrect * negative_mark`。每题等权 1 分；蓝图 `sections` 只支持 `type / count / tags / chapter_id / difficulty`，没有分值；负分只按 `INCORRECT` 计，但没有 `floor_zero`，总分可为负。
+
+**原型语义**：档案按分段给每题分值；`PARTIAL = ratio × 分值`；负分只对 `INCORRECT`；默认 `floorZero`，总分不低于 0；未作答按 0 分计入得分，但占满分。
+
+**建议**：蓝图 section 增加 `points`（或题目级 `points`），报告逐题返回 `full / points / ratio`；`grade_report` 接受 `floor_zero` 并在最后 `max(0, score)`；`objective_total` 改为「满分之和」而不是题数。
+
+**验收**：两道题分值 3 + 2，第二题多选部分正确（ratio 0.5）→ 得分 1、满分 5；全错且负分 1 → 得分 0（保底）；未作答仍占满分。
+
+### 2.3 到期队列额外要求「薄弱或未清除错题」
+
+**现状**：`list_due_reviews` 在 `due_at <= now` 之外还有 `(w.question_id IS NOT NULL OR (m.question_id IS NOT NULL AND m.is_cleared = 0))`。已到期的干净卡（例如 2.1 里考试答对产生的卡，或错题已连续答对清除但卡仍在）不会出现在「待复习」。
+
+**原型语义**：到期 = 有卡且 `dueAt <= now`；薄弱、错题、已排除是并列维度，不参与「是否到期」的判断。
+
+**建议**：修掉 2.1 后，卡只来自错题/薄弱/已有卡；此时删掉这个额外谓词，让 FSRS 的到期语义完整生效。若产品坚持「只复习错题与薄弱」，则保留谓词，但原型「到期」计数需要改成同一口径并在界面说明。
+
+**验收**：同一张卡在错题清除后仍然按 `due_at` 出现在待复习；薄弱但未到期的题不出现。
+
+### 2.4 考试历史列表与「交卷方式」缺失
+
+**现状**：`complete_session` 把报告写进 `practice_sessions.result_json`，但 `exams.py` 只有档案、蓝图、开考、交卷五个接口，没有按用户列考试历史的查询；`complete_session` 也不接收「手动 / 到点」，没有 `finish_reason`。
+
+**原型语义**：模考中心列出历史考试（名称、时间、方式、用时、得分/满分、已答/总题）；报告永久保留，不随后续改题变化。
+
+**建议**：新增 `GET /exams/history?range=&via=`，以 `practice_sessions(mode='EXAM', is_completed=1)` 的 `result_json` 为主；交卷时写入 `finish_reason`（`manual | timeout`），或在 `config_json` 记 `auto_submit`。
+
+**验收**：交卷后历史列表立刻多一条；手动与到点两种方式可区分；报告数值与列表一致。
+
+### 2.5 `record_mistakes` 在练习与考试两种模式下语义不一致
+
+**现状**：练习模式关闭 `record_mistakes` 时，`answer_attempts` 仍写、`learning_records` 仍写、FSRS 卡仍建，只有 `mistake_records` 与「淘汰队列答错自动恢复」被关闭；考试模式则由 `_schedule_exam_reviews` 统一控制学习记录与建卡。
+
+**原型语义**：「不纳入学习记录」表示这次作答不影响错题、复习与统计；成绩与报告仍保留。
+
+**建议（待确认）**：明确 `record_mistakes` 到底是「不记错题」还是「不记学习记录」。若按原型语义，练习模式也要用同一个开关同时跳过 `learning_records` 与建卡；若只想控制错题，则把字段改名为 `track_mistakes`，并在界面文案上区分。
+
+**验收**：练习会话传 `record_mistakes=false` 后，`learning_records`、`mistake_records`、`fsrs_cards` 均无新增，`answer_attempts` 仍有记录。
+
+### 2.6 评级按钮的间隔文案写死
+
+**现状**：`(+10m)(+1d)(+3d)(+7d)` 是常量，与 `next_interval` 的真实结果不一致；`rating==1` 固定 1 天，所以 `+10m` 永远不可能。
+
+**建议**：提交作答的响应里带四个评级各自的 `scheduled_days`（纯计算，不落库），前端显示「明天 / N 天后」；或只显示实际采用评级的间隔。
+
+**验收**：Stability 2.4 答对显示「2 天后」；答错显示「明天」；界面数字与 `fsrs_cards.due_at` 一致。
+
+### 2.7 导入取消的语义与原型文案不一致
+
+**现状**：异步导入按批提交，取消时已提交批次保留；原型的模拟导入弹窗写「取消，不写入」。
+
+**建议**：正式版把文案改成「已导入的前 N 题会保留，可继续导入」，并在取消确认里显示已导入数量；原型弹窗同步加一句说明，避免把同步小批量的行为当成大文件导入的承诺。
+
+**验收**：取消后 `import_jobs` 显示已导入数量；题目列表里能看到已提交批次。
+
+### 2.8 CSV 导出缺少「章节」列
+
+**现状**：`export_to_csv` 的列是 `题干 / 题型 / 选项A-F / 正确答案 / 解析 / 难度 / 标签`，没有章节；原型导出包含章节。
+
+**建议**：补 `章节` 列，并确认导入模板能读回同名列，保证往返不丢字段。
+
+**验收**：导出再导入后章节不丢。
 
 ---
 
-## D. 数据模型上的一处冲突（需要产品拍板）
+## 三、设计建议（后端暂无对应能力，原型不依赖其存在）
 
-原型里「是否纳入学习记录」关闭后，报告仍可回看，但错题与复习计划不变。正式后端的 `record_mistakes` 同时控制 `learning_records`、`mistake_records` 与 FSRS 建卡（`save_attempt` 的 `record_mistakes` 分支），三者被绑在一起。
+### 3.1 今日队列的服务端聚合与「每日新题上限」
 
-如果产品希望「不纳入记录」只影响错题与复习、但仍把这次作答计入累计作答次数，就需要把「写 attempt」「写 learning_record」「建卡」拆成三个独立的开关。目前原型按「三者一起不动」实现（更简单也更可解释），如果要拆，请明确。
+`GET /learning/plan` 与 `/recommendations` 口径不同，前端要自己合并「到期 + 错题 + 薄弱 + 新题」并去重；`new_ratio` 是浮点比例而不是上限，前端无法准确实现「每日新题上限」。
+
+建议新增 `GET /today?minutes=30&new_limit=20`，返回去重后的有序队列（原因标签 + 估算分钟 + 截断前总数），并增加整数 `new_limit_per_day`（0 表示不主动加新题）。预算只截断推荐量，不改变任何学习记录。
+
+### 3.2 学习档案的按天正确率
+
+`/learning/trends` 目前只返回窗口内聚合与基线对比，没有 `daily` 数组；原型在前端用 `state.history` 现算。建议增加 `daily`，并明确「无作答的日期不返回，而不是返回 0」。
+
+### 3.3 题库成员的可添加账号查询
+
+现有接口只有成员列表、角色修改与移除，没有「可添加的账号」查询；原型把成员表接到同一份用户列表。建议确认 `question_bank_members` 与用户表的关系，并提供候选账号查询。
 
 ---
 
-## E. 本轮未触碰的东西
+## 四、原型侧已按上述结论处理
 
-- 没有修改 `backend/` 与 `frontend/` 下任何文件。
+- 到期计数采用「有卡且到期」的宽口径；若后端保留 2.3 的额外谓词，界面上的「到期」会大于后端待复习数。这是当前唯一已知的口径分叉，已在 2.3 给出两种收敛方式。
+- 评级间隔由原型的 FSRS-5 镜像实时计算，不写死；后端一旦返回 `scheduled_days`，直接改用后端值。
+- 报告使用交卷时保存的逐题快照；后端已有 `questions_json` 与 `answer_attempts.question_version_id`，建议报告接口把快照一并返回。
+- AI 密钥在原型里从不持久化、不导出；后端 `GET /ai/config` 也已脱敏，两端一致。
+- 导入弹窗保留「取消不写入」的原型行为，但会注明正式版异步导入按批提交。
+
+## 五、本轮未触碰
+
+- 没有修改 `backend/`、`frontend/`、`docs/design-p2/`、门禁或正式测试。
 - 没有新增迁移、接口或测试。
 - 原型里的种子数据（`assets/domain.js`）是演示数据，界面用「示例数据 · 交互原型」标注，不冒充真实历史。

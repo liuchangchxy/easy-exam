@@ -8,7 +8,7 @@ P2 原型仍保留在 `docs/design-p2/`，两套可以并存对照。
 - 直接双击本目录下的 `index.html` 即可（`file://` 下已验证可用，无需构建、无需服务器）。
 - 或在仓库根目录起一个静态服务：`python -m http.server 8766`，打开 <http://127.0.0.1:8766/docs/design-p3/index.html>。
 
-首屏默认是「今天」。没有任何后端依赖；数据是 `assets/domain.js` 里的种子数据（界面左下角标着「示例数据 · 交互原型」），刷新即回到种子状态。
+首屏默认是「今天」。没有任何后端依赖；题库、学习记录、考试历史、资料与作答都只在当前页面的内存里，刷新即回到种子状态。只有外观、配色、密度、每日预算与练习偏好会写进 `localStorage` 的 `ee.settings.v3`；要连这些一起清掉，用「设置 → 账户与安全 → 重置演示数据与偏好」。界面左下角标着「示例数据 · 交互原型」，不冒充真实历史。
 
 ## 目录
 
@@ -20,7 +20,7 @@ assets/icons.js             图标符号表（沿用 P2）
 assets/domain.js            唯一的领域层：FSRS-5 调度、判分、建卡、错题清除、今日队列、复习四视图、统计
 assets/components.js        共享组件：题目行、题库卡、选项、判定块、解析、图表、组卷面板
 assets/app.js               外壳与路由（hash 路由）、对话框 / 抽屉 / 菜单 / toast、设置持久化
-assets/views/*.js           15 个视图模块
+assets/views/*.js           13 个视图模块
 BACKEND-ADJUSTMENTS.md      后端能力配套调整清单（本轮只记录，不改生产代码）
 ```
 
@@ -37,7 +37,7 @@ BACKEND-ADJUSTMENTS.md      后端能力配套调整清单（本轮只记录，�
 | `#/exams` / `#/exam/:id` / `#/exam/:id?report=1` | 模考中心 / 考场 / 成绩报告 |
 | `#/practice/:id` | 答题器（无外壳，整屏） |
 | `#/notes` / `#/notes/:id` | 资料 |
-| `#/settings?tab=appearance\|practice\|ai\|about` | 设置 |
+| `#/settings?tab=appearance\|practice\|ai\|account\|about` | 设置 |
 | `#/instance` | 实例管理 |
 | `#/login` / `#/forbidden?reason=admin` | 登录 / 403 |
 

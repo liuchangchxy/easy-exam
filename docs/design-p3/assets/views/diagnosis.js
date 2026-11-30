@@ -1,4 +1,5 @@
-/* 学习档案：默认只回答「是否在进步」「哪里在拖」；完整分析折叠。 */
+/* 学习档案：先回答「是否在进步」「哪里在拖」，完整分析折叠。
+   历史表现、当前可练覆盖率、当前薄弱程度分别计算；未纳入记录的比赛不进入学习统计。 */
 (function (global) {
 'use strict';
 var EE = global.EE, S = EE.S, C = EE.C;
@@ -22,6 +23,8 @@ V.diagnosis = {
       series.push({ label: (d.getMonth() + 1) + '/' + d.getDate(), value: n ? Math.round(ok / n * 100) : 0, empty: n === 0, n: n });
     }
     var hasTrend = series.some(function (p) { return !p.empty; });
+    var examAll = S.examHistory.length;
+    var examRecorded = S.examHistory.filter(function (r) { return r.record !== false; }).length;
 
     return '<header class="page-head"><div><p class="page-eyebrow">复习 / 学习档案</p><h1 class="page-title">学习档案</h1>' +
       '<p class="page-sub">先看两件事：最近有没有在进步，哪里在拖。完整分析在下面，需要时再展开。</p></div>' +
@@ -38,31 +41,44 @@ V.diagnosis = {
       '</section>' +
 
       '<section style="margin-top:36px"><div class="section-head"><h2 class="section-title">哪里在拖</h2>' +
-        '<span class="section-note">按错题数量排序</span></div>' +
+        '<span class="section-note">按当前未清除错题与薄弱排序</span></div>' +
         (chapters.length ? '<div class="list" style="margin-top:8px">' + chapters.slice(0, 6).map(function (c) {
-          var pct = Math.min(100, Math.round(c.wrong / Math.max(1, c.total) * 100));
+          var pct = Math.min(100, Math.round((c.wrong + c.weak) / Math.max(1, c.total) * 100));
           return '<div class="list-row static"><div class="list-main">' +
             '<span class="list-title">' + EE.esc(c.name) + '</span>' +
-            '<span class="list-meta">' + c.wrong + ' 道错题 · 共作答 ' + c.total + ' 次</span>' +
+            '<span class="list-meta">' + EE.esc(c.bankName) + ' · ' + c.wrong + ' 道未清除错题 · ' + c.weak + ' 道薄弱 · 共作答 ' + c.total + ' 次</span>' +
             '<div class="progress" style="margin-top:6px"><span class="progress-fill" style="width:' + pct + '%"></span></div></div>' +
-            '<div class="list-side"><button class="btn btn-sm" type="button" data-chapter="' + EE.esc(c.name) + '">练这一章</button></div></div>';
+            '<div class="list-side"><button class="btn btn-sm" type="button" data-chapter="' + EE.esc(c.name) + '" data-bank="' + EE.esc(c.bank) + '">练这一章</button></div></div>';
         }).join('') + '</div>'
-          : C.empty('还没有明显的薄弱章节', '继续做题，这里会按章节列出错得最多的部分。', '')) +
+          : C.empty('还没有明显的薄弱章节', '继续做题，这里会按章节列出当前错得最多、标了薄弱的部分。', '')) +
+        '<p class="hint" style="margin-top:8px">同名章节在不同题库里分开统计，不会把两个「沟通管理」混成一行。</p>' +
       '</section>' +
 
       '<section style="margin-top:36px"><button class="link-btn" type="button" id="dg-more">展开完整分析</button>' +
         '<div id="dg-full" hidden style="margin-top:20px">' +
-          '<div class="stat-row">' + C.stat(s.attempts, '累计作答') + C.stat(s.coverage == null ? '—' : s.coverage + '%', '题库覆盖率') +
-            C.stat(s.accuracy == null ? '—' : s.accuracy + '%', '累计正确率') + C.stat(s.due, '今日到期') + C.stat(s.mistakes, '未清除错题') + C.stat(s.weak, '薄弱') + '</div>' +
-          '<p class="hint" style="margin-top:10px">覆盖率 = 做过的题 ÷ 可练的题。可练的题已排除归档、已排除的题，所以分母是真实可练量。没有数据时显示「—」，不显示 0% 或 100%。</p>' +
-          '<div class="section-head" style="margin-top:28px"><h2 class="section-title" style="font-size:var(--fs-lg)">近期学习记录</h2></div>' +
-          '<div class="dtable-wrap" style="margin-top:8px"><table class="dtable"><thead><tr><th>时间</th><th>类型</th><th>题库</th><th class="num">已答/共</th><th class="num">得分</th><th class="num">得分率</th><th>报告</th></tr></thead><tbody>' +
-            S.examHistory.slice(0, 6).map(function (r) {
-              return '<tr><td>' + r.at + '</td><td>模考</td><td>' + EE.esc(r.name) + '</td><td class="num">' + r.answered + ' / ' + r.items + '</td><td class="num">' + r.score + ' / ' + r.full + '</td><td class="num">' + (EE.examRate(r) == null ? '—' : EE.examRate(r) + '%') + '</td>' +
+          '<div class="stat-row">' + C.stat(s.attempts, '累计作答次数') + C.stat(s.coverage == null ? '—' : s.coverage + '%', '当前可练覆盖率') +
+            C.stat(s.accuracy == null ? '—' : s.accuracy + '%', '累计正确率') + C.stat(s.due, '今日到期') +
+            C.stat(s.mistakes, '未清除错题') + C.stat(s.mistakeEvents, '累计答错次数') + C.stat(s.weak, '薄弱') + '</div>' +
+          '<p class="hint" style="margin-top:10px">覆盖率 = 做过的题 ÷ 当前可练的题。可练的题已排除归档与已排除的题，所以分母是真实可练量。没有数据时显示「—」。' +
+            '「未清除错题」是现在还没清掉的题数，「累计答错次数」是历史上答错的次数，两者不是一件事。</p>' +
+
+          '<div class="section-head" style="margin-top:28px"><h2 class="section-title" style="font-size:var(--fs-lg)">练习记录</h2></div>' +
+          (S.practiceHistory.length ? '<div class="dtable-wrap" style="margin-top:8px"><table class="dtable"><thead><tr><th>时间</th><th>练习</th><th class="num">已答</th><th class="num">答对</th><th class="num">正确率</th><th class="num">用时</th></tr></thead><tbody>' +
+            S.practiceHistory.slice(0, 8).map(function (r) {
+              return '<tr><td>' + EE.esc(EE.fmtAt(r.at)) + '</td><td>' + EE.esc(r.title) + (r.abandoned ? ' <span class="tag plain">已放弃</span>' : '') + '</td>' +
+                '<td class="num">' + r.answered + '</td><td class="num">' + r.correct + '</td>' +
+                '<td class="num">' + (r.answered ? Math.round(r.correct / r.answered * 100) + '%' : '—') + '</td><td class="num">' + r.minutes + ' 分</td></tr>';
+          }).join('') + '</tbody></table></div>' : '<p class="hint" style="margin-top:8px">还没有已完成的练习。</p>') +
+
+          '<div class="section-head" style="margin-top:28px"><h2 class="section-title" style="font-size:var(--fs-lg)">模考记录</h2>' +
+            '<span class="section-note">共 ' + examAll + ' 场，其中 ' + examRecorded + ' 场纳入学习记录</span></div>' +
+          '<div class="dtable-wrap" style="margin-top:8px"><table class="dtable"><thead><tr><th>时间</th><th>考试</th><th class="num">已答/共</th><th class="num">得分</th><th class="num">得分率</th><th>记录</th><th>报告</th></tr></thead><tbody>' +
+            S.examHistory.slice(0, 8).map(function (r) {
+              return '<tr><td>' + EE.esc(EE.fmtAt(r.at)) + '</td><td>' + EE.esc(r.name) + '</td><td class="num">' + r.answered + ' / ' + r.items + '</td><td class="num">' + r.score + ' / ' + r.full + '</td><td class="num">' + (EE.examRate(r) == null ? '—' : EE.examRate(r) + '%') + '</td>' +
+                '<td>' + (r.record === false ? '<span class="tag plain">未纳入</span>' : '<span class="tag ok">纳入</span>') + '</td>' +
                 '<td><button class="link-btn" type="button" data-report="' + r.id + '">回看</button></td></tr>';
-            }).join('') +
-          '</tbody></table></div>' +
-          '<p class="hint" style="margin-top:8px">这里只有考试记录。练习的逐次记录在题目页的「上次作答」里，不在档案里堆成一张大表。</p>' +
+            }).join('') + '</tbody></table></div>' +
+          '<p class="hint" style="margin-top:8px">未纳入学习记录的模考仍保留成绩与报告，但不进入上面的正确率、错题与复习计划。</p>' +
         '</div>' +
       '</section>';
   },
@@ -74,9 +90,9 @@ V.diagnosis = {
       more.textContent = full.hidden ? '展开完整分析' : '收起完整分析';
     };
     root.querySelectorAll('[data-chapter]').forEach(function (b) { b.onclick = function () {
-      var name = b.dataset.chapter;
-      var qs = S.questions.filter(EE.practiceable).filter(function (q) { return q.chapter === name; });
-      if (!qs.length) { EE.toast('这一章没有可练的题'); return; }
+      var name = b.dataset.chapter, bankId = b.dataset.bank;
+      var qs = S.questions.filter(EE.practiceable).filter(function (q) { return q.chapter === name && q.bank === bankId; });
+      if (!qs.length) { EE.toast('这一章当前没有可练的题'); return; }
       C.startSession({ qids: qs.map(function (q) { return q.id; }), mode: 'PRACTICE', title: '专项 · ' + name });
     }; });
     root.querySelectorAll('[data-report]').forEach(function (b) { b.onclick = function () { EE.nav('#/exam/' + b.dataset.report + '?report=1'); }; });

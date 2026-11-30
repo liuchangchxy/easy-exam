@@ -6,16 +6,27 @@ var V = EE.views;
 
 var statusFilter = 'all';
 var q = '';
-var registrationOpen = true;
+/* 注册开关以领域状态为准，按账号切换时不会被页内旧值覆盖 */
 
 V.instance = {
   render: function () {
+    var me = EE.currentUser();
+    var isAdmin = me && me.role === '管理员';
+    if (!isAdmin) {
+      return '<div class="forbidden">' +
+        '<span class="forbidden-code">403</span>' +
+        '<h1 class="page-title" style="font-size:var(--fs-2xl)">需要实例管理员权限</h1>' +
+        '<p class="page-sub" style="margin-top:12px">当前账号是「' + EE.esc(me ? me.name : '未知') + '」，不是管理员。实例管理只对管理员开放，其他账号可以照常做题与看自己的档案。</p>' +
+        '<div class="od-cluster" style="margin-top:24px;justify-content:center"><a class="btn btn-primary" href="#/today">回到今天</a><a class="btn" href="#/login">切换账号</a></div>' +
+        '<p class="hint" style="margin-top:20px;text-align:center">想体验管理员视角？去「切换示例账号」选一名管理员。</p></div>';
+    }
     var users = S.users.filter(function (u) {
       if (statusFilter !== 'all' && u.status !== statusFilter) return false;
       if (q && u.name.toLowerCase().indexOf(q.toLowerCase()) < 0) return false;
       return true;
     });
     var adminCount = S.users.filter(function (u) { return u.role === '管理员' && u.status === '正常'; }).length;
+    var registrationOpen = S.settings.registrationOpen !== false;
 
     return '<header class="page-head"><div><p class="page-eyebrow">设置 / 实例管理</p><h1 class="page-title">实例管理</h1>' +
       '<p class="page-sub">这个实例下所有账号。学习记录彼此隔离，管理员也看不到别人做过什么题。</p></div>' +
@@ -25,7 +36,18 @@ V.instance = {
         '<div class="notice-body"><span class="notice-title">这里改的是原型自己的示例账号</span>' +
         '<span>禁用、改角色、注册开关会真的改变这份示例数据，刷新后恢复种子状态。重置密码只生成一个演示字符串，不对应任何可用凭据。正式版本由后端执行并记录审计日志。</span></div></div>' +
 
-      '<section style="margin-top:20px"><div class="section-head"><h2 class="section-title">注册</h2>' +
+      '<section style="margin-top:20px"><div class="section-head"><h2 class="section-title">切换示例账号</h2>' +
+        '<span class="section-note">当前：' + EE.esc(me.name) + '（' + me.role + '）</span></div>' +
+        '<p class="hint" style="margin-top:6px">切换后，题库里的角色、可练范围、实例管理权限都会按新身份生效；学习记录仍然共用这一份示例数据（正式版按账号隔离）。</p>' +
+        '<div class="od-cluster" style="margin-top:10px">' +
+          S.users.filter(function (u) { return u.status === '正常'; }).map(function (u) {
+            var on = u.id === me.id;
+            return '<button class="chip' + (on ? ' is-on' : '') + '" type="button" data-as="' + u.id + '">' + EE.esc(u.name.replace(/^accept_/, '')) + ' · ' + u.role + (on ? ' · 当前' : '') + '</button>';
+          }).join('') +
+        '</div>' +
+      '</section>' +
+
+      '<section style="margin-top:28px"><div class="section-head"><h2 class="section-title">注册</h2>' +
         '<label class="switch-row" style="border:0;padding:0"><span class="switch-text"><span class="switch-title" id="reg-state">' + (registrationOpen ? '开放注册' : '关闭注册') + '</span>' +
         '<span class="switch-desc">' + (registrationOpen ? '任何人都可以注册账号。家庭使用通常保持开放。' : '登录页不再显示注册入口，已有账号仍可登录。') + '</span></span>' +
         '<input type="checkbox" class="switch" id="reg-switch"' + (registrationOpen ? ' checked' : '') + '></label></div>' +
@@ -41,7 +63,7 @@ V.instance = {
             }).join('') + '</div>' +
         '</div>' +
         '<div class="list" style="margin-top:14px">' + (users.length ? users.map(function (u) {
-          var isMe = !!u.me;
+          var isMe = u.id === EE.currentUser().id;
           var isLastAdmin = u.role === '管理员' && u.status === '正常' && adminCount <= 1;
           return '<div class="list-row static">' +
             '<span class="user-avatar" aria-hidden="true">' + EE.esc(u.name.replace(/^accept_/, '').slice(0, 1)) + '</span>' +
@@ -74,10 +96,15 @@ V.instance = {
       };
     }
     root.querySelectorAll('[data-status]').forEach(function (b) { b.onclick = function () { statusFilter = b.dataset.status; EE.render(); }; });
+    root.querySelectorAll('[data-as]').forEach(function (b) { b.onclick = function () {
+      S.currentUserId = b.dataset.as;
+      EE.toast('已切换到 ' + EE.currentUser().name + '，权限与可见范围随之变化');
+      EE.render();
+    }; });
     var reg = root.querySelector('#reg-switch');
     if (reg) reg.onchange = function () {
-      registrationOpen = reg.checked;
-      EE.toast(registrationOpen ? '已开放注册' : '已关闭注册，登录页不再显示注册入口');
+      S.settings.registrationOpen = reg.checked;
+      EE.toast(reg.checked ? '已开放注册' : '已关闭注册，登录页不再显示注册入口');
       EE.render();
     };
     root.querySelectorAll('[data-user-menu]').forEach(function (b) {

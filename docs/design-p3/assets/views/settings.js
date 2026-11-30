@@ -8,6 +8,7 @@ var TABS = [
   { key: 'appearance', label: '外观', note: '主题、配色、密度、语言' },
   { key: 'practice', label: '练习', note: '每日预算、评级、键盘与计时' },
   { key: 'ai', label: 'AI 辅助', note: '模型接入与密钥' },
+  { key: 'account', label: '账户与安全', note: '改密、会话、演示数据' },
   { key: 'about', label: '关于与数据', note: '版本、导出、隐私' }
 ];
 
@@ -32,17 +33,33 @@ V.settings = {
     if (tab === 'appearance') bindAppearance(root);
     else if (tab === 'practice') bindPractice(root);
     else if (tab === 'ai') bindAI(root);
+    else if (tab === 'account') bindAccount(root);
     else bindAbout(root);
   }
 };
 
-function persist() { if (EE.saveSettings) EE.saveSettings(); }
+function persist() {
+  /* 密钥永远不进持久化对象：导出与本地存储都只看到地址与模型 */
+  if (EE.S.settings.aiKey) delete EE.S.settings.aiKey;
+  if (EE.saveSettings) EE.saveSettings();
+}
+
+/* 导出时过滤敏感字段：即使旧配置里残留了密钥，也不写进文件 */
+function safeSettings() {
+  var out = {};
+  Object.keys(S.settings).forEach(function (k) {
+    if (/key|secret|token|password/i.test(k)) return;
+    out[k] = S.settings[k];
+  });
+  return out;
+}
 
 /* ------------------------------------------------------------- 外观 --- */
 function panel(tab) {
   if (tab === 'appearance') return appearancePanel();
   if (tab === 'practice') return practicePanel();
   if (tab === 'ai') return aiPanel();
+  if (tab === 'account') return accountPanel();
   return aboutPanel();
 }
 
@@ -137,9 +154,9 @@ function aiPanel() {
         '<div class="field"><label class="label" for="ai-model">模型</label><input class="input" id="ai-model" placeholder="例如 gpt-4o-mini / claude-sonnet" value="' + EE.esc(s.aiModel || '') + '">' +
           '<span class="hint"><button class="link-btn" type="button" id="ai-suggest">用这套题的默认模型</button></span></div>' +
         '<div class="field"><label class="label" for="ai-key">API 密钥</label>' +
-          '<div class="od-row"><input class="input" id="ai-key" type="password" placeholder="' + (configured ? '已保存，输入新值可替换' : 'sk-…') + '" autocomplete="off" style="flex:1">' +
-          (configured ? '<button class="btn btn-sm" type="button" id="ai-clear">清除密钥</button>' : '') + '</div>' +
-          '<span class="hint">密钥只存在这台机器的浏览器存储里，不会进入原型代码，也不会被打包。</span></div>' +
+          '<div class="od-row"><input class="input" id="ai-key" type="password" placeholder="输入密钥（只用于本次会话校验，不保存）" autocomplete="off" style="flex:1">' +
+          (configured ? '<button class="btn btn-sm" type="button" id="ai-clear">清除已保存状态</button>' : '') + '</div>' +
+          '<span class="hint">原型不保存、不写入本地存储、也不导出密钥。点「保存并校验」只检查字段格式，密钥用完即弃。正式版本由后端托管密钥并代理调用。</span></div>' +
         '<div class="od-cluster"><button class="btn btn-primary" type="button" id="ai-save">保存并校验</button>' +
           (configured ? '<button class="btn" type="button" id="ai-test">测试连接</button>' : '') + '</div>' +
       '</div></section>' +
@@ -148,18 +165,89 @@ function aiPanel() {
         '<p class="hint" style="margin-top:10px;max-width:66ch">只在题目页的「AI 补充」区域出现：追问、变式题、对解析的核查。它不改判分、不改评级、不改学习状态。未配置时该区域显示一行说明，不留空白。</p></section>';
 }
 
-function aboutPanel() {
-  return '<section class="set-section"><div class="section-head"><h2 class="section-title">关于这个原型</h2></div>' +
+/* ------------------------------------------------------------ 账户与安全 --- */
+function accountPanel() {
+  var me = EE.currentUser();
+  return '<section class="set-section"><div class="section-head"><h2 class="section-title">当前账号</h2>' +
+      '<span class="section-note">示例账号</span></div>' +
+      '<div class="od-row" style="margin-top:14px;gap:14px"><span class="user-avatar" aria-hidden="true">' + EE.esc(String(me.name).replace(/^accept_/, '').charAt(0)) + '</span>' +
+        '<div class="list-main"><span class="list-title">' + EE.esc(me.name) + '</span>' +
+        '<span class="list-meta">' + EE.esc(me.role) + ' · 状态 ' + EE.esc(me.status) + ' · 创建于 ' + EE.esc(me.created) + '</span></div>' +
+        '<div class="od-spacer"></div><a class="btn btn-sm" href="#/instance">切换示例账号</a></div>' +
+      '<p class="hint" style="margin-top:10px">学习记录属于账号本人，管理员也看不到别人做过什么题。切换账号后，题库角色与可练范围会跟着变。</p></section>' +
+
+    '<section class="set-section"><div class="section-head"><h2 class="section-title">修改密码</h2></div>' +
+      '<p class="hint" style="margin-top:10px">正式版本会校验旧密码、要求新密码强度，并在修改后撤销其他会话。原型只做表单校验，不保存也不发送密码。</p>' +
+      '<div class="od-stack" style="--gap:14px;margin-top:14px;max-width:520px">' +
+        '<div class="field"><label class="label" for="pw-old">当前密码</label><input class="input" id="pw-old" type="password" autocomplete="current-password"></div>' +
+        '<div class="field"><label class="label" for="pw-new">新密码</label><input class="input" id="pw-new" type="password" autocomplete="new-password"><span class="field-err" id="pw-err" hidden>至少 8 位，且不能与当前密码相同</span></div>' +
+        '<div class="field"><label class="label" for="pw-new2">再输一次</label><input class="input" id="pw-new2" type="password" autocomplete="new-password"></div>' +
+        '<div><button class="btn btn-primary" type="button" id="pw-save">修改密码</button></div>' +
+      '</div></section>' +
+
+    '<section class="set-section"><div class="section-head"><h2 class="section-title">登录设备</h2>' +
+      '<span class="section-note">示例数据</span></div>' +
+      '<div class="list" style="margin-top:12px">' +
+        '<div class="list-row static"><div class="list-main"><span class="list-title">这台设备 · 当前会话</span><span class="list-meta">Windows · 最近活跃 刚刚</span></div><span class="tag ok">当前</span></div>' +
+        '<div class="list-row static"><div class="list-main"><span class="list-title">手机浏览器</span><span class="list-meta">最近活跃 昨天 21:40</span></div><button class="btn btn-sm" type="button" data-signout="phone">退出</button></div>' +
+      '</div>' +
+      '<button class="btn btn-sm" style="margin-top:10px;align-self:flex-start" type="button" id="signout-others">退出其他设备</button></section>' +
+
+    '<section class="set-section"><div class="section-head"><h2 class="section-title">语言</h2></div>' +
+      '<p class="hint" style="margin-top:12px">当前界面语言：中文。英文界面尚未翻译完成，因此这里不提供会切出一半中文的假开关。</p></section>' +
+
+    '<section class="set-section"><div class="section-head"><h2 class="section-title">演示数据</h2></div>' +
+      '<p class="hint" style="margin-top:10px">题库、学习记录、资料与考试历史只在当前页面内存里，刷新即回到种子状态。只有外观、预算与练习偏好会写进本地存储。</p>' +
+      '<div class="od-cluster" style="margin-top:12px"><button class="btn" type="button" id="demo-reset">重置演示数据与偏好</button></div></section>';
+}
+
+function bindAccount(root) {
+  var save = root.querySelector('#pw-save');
+  if (save) save.onclick = function () {
+    var oldP = root.querySelector('#pw-old').value;
+    var a = root.querySelector('#pw-new').value;
+    var b = root.querySelector('#pw-new2').value;
+    var err = root.querySelector('#pw-err');
+    if (!oldP) { EE.toast('先填当前密码'); return; }
+    if (a.length < 8 || a === oldP) { err.hidden = false; return; }
+    err.hidden = true;
+    if (a !== b) { EE.toast('两次输入的新密码不一致'); return; }
+    root.querySelector('#pw-old').value = '';
+    root.querySelector('#pw-new').value = '';
+    root.querySelector('#pw-new2').value = '';
+    EE.toast('表单校验通过；原型不保存密码，也不撤销真实会话');
+  };
+  root.querySelectorAll('[data-signout]').forEach(function (b) { b.onclick = function () {
+    b.closest('.list-row').remove();
+    EE.toast('已退出该设备（示例操作）');
+  }; });
+  var others = root.querySelector('#signout-others');
+  if (others) others.onclick = function () {
+    root.querySelectorAll('[data-signout]').forEach(function (b) { b.closest('.list-row').remove(); });
+    EE.toast('已退出其他设备（示例操作）');
+  };
+  var reset = root.querySelector('#demo-reset');
+  if (reset) reset.onclick = function () {
+    EE.confirmDialog({ title: '重置演示数据？', body: '会清掉本地保存的外观与练习偏好，并回到种子状态。当前页面里的作答与编辑也会丢失。', confirm: '重置', danger: true,
+      onConfirm: function () {
+        try { localStorage.removeItem('ee.settings.v3'); } catch (e) {}
+        location.hash = '#/today';
+        location.reload();
+      } });
+  };
+}
+
+function aboutPanel() {  return '<section class="set-section"><div class="section-head"><h2 class="section-title">关于这个原型</h2></div>' +
       '<dl class="kv" style="margin-top:14px">' +
         '<div><dt>版本</dt><dd>0.3.0 · P3 交互原型</dd></div>' +
         '<div><dt>方向</dt><dd>Direction D · Editorial Precision</dd></div>' +
-        '<div><dt>数据</dt><dd>只在当前浏览器内存与本地存储中，刷新后学习记录回到种子状态</dd></div>' +
+        '<div><dt>数据</dt><dd>题库、学习记录、资料与考试历史只在当前浏览器内存里；刷新后回到种子状态。只有外观、预算与练习偏好会保存在本地</dd></div>' +
         '<div><dt>不包含</dt><dd>真实登录鉴权、真实文件上传、真实 AI 调用、真实导入解析</dd></div>' +
       '</dl>' +
-      '<p class="hint" style="margin-top:12px;max-width:66ch">原型里可以真实操作的：作答与判分、错题与薄弱的状态变化、复习间隔、排除与恢复、CSV 导出、考试计时与交卷。不能真实完成的动作，界面都会直说，不用「成功」提示掩盖。</p></section>' +
+      '<p class="hint" style="margin-top:12px;max-width:66ch">原型里可以真实操作的：作答与判分、错题与薄弱的状态变化、复习间隔、排除与恢复、CSV / JSON / Markdown 导出、考试计时与交卷、笔记与文件预览下载。不能真实完成的动作，界面都会直说，不用「成功」提示掩盖。</p></section>' +
 
       '<section class="set-section"><div class="section-head"><h2 class="section-title">导出数据</h2></div>' +
-      '<p class="hint" style="margin-top:10px">把当前的学习状态、题库与记录导出为 JSON，方便迁移或检查。导出的是这个原型此刻的真实状态。</p>' +
+      '<p class="hint" style="margin-top:10px">把当前的学习状态、题库与记录导出为 JSON，方便迁移或检查。导出的是这个原型此刻的真实状态，且不含任何密钥。</p>' +
       '<div class="od-cluster" style="margin-top:12px"><button class="btn" type="button" id="dt-export">导出 JSON</button>' +
       '<button class="btn" type="button" id="dt-preview">先看看里面有什么</button></div>' +
       '<div id="dt-box"></div></section>' +
@@ -203,7 +291,13 @@ function bindPractice(root) {
     range.onchange = function () { persist(); EE.toast('每日预算已改为 ' + s.dailyBudget + ' 分钟'); };
   }
   var nw = root.querySelector('#set-new');
-  if (nw) nw.onchange = function () { s.newPerDay = Math.max(0, +nw.value || 0); persist(); EE.toast('新题上限已改为 ' + s.newPerDay); };
+  if (nw) nw.onchange = function () {
+    var v = Math.max(0, +nw.value || 0);
+    s.newPerDay = v;
+    nw.value = v;   /* 0 也要如实回显，不弹回默认值 */
+    persist();
+    EE.toast(v === 0 ? '新题上限已设 0：今天不会主动放新题，到期与错题照常' : '新题上限已改为 ' + v);
+  };
   root.querySelectorAll('[data-flag]').forEach(function (el) {
     el.onchange = function () { s[el.dataset.flag] = el.checked; persist(); EE.toast('已保存'); EE.render(); };
   });
@@ -217,16 +311,24 @@ function bindAI(root) {
   if (save) save.onclick = function () {
     var base = root.querySelector('#ai-base').value.trim();
     var model = root.querySelector('#ai-model').value.trim();
-    var key = root.querySelector('#ai-key').value.trim();
-    s.aiBase = base; s.aiModel = model;
-    if (key) s.aiKey = key;
-    var ok = /^https?:\/\/.+/.test(base) && model && (s.aiKey || key);
+    var keyInput = root.querySelector('#ai-key');
+    var key = keyInput ? keyInput.value.trim() : '';
+    /* 校验失败不覆盖已经有效的配置 */
+    var ok = /^https:\/\/.+/.test(base) && !!model;
     if (!ok) {
-      s.aiState = 'error'; s.aiConfigured = false;
-      persist(); EE.toast('配置不完整，未保存生效'); EE.render(); return;
+      s.aiState = 'error';
+      persist();
+      EE.toast(base && !/^https:/.test(base) ? '服务地址需要以 https:// 开头' : '配置不完整，未生效；原有配置保持不变');
+      if (keyInput) keyInput.value = '';
+      EE.render(); return;
     }
+    s.aiBase = base; s.aiModel = model;
     s.aiState = 'saved'; s.aiConfigured = true;
-    persist(); EE.toast('已保存。原型未发起真实请求'); EE.render();
+    /* 密钥只在本次校验里使用，绝不写入 settings、不持久化、不导出 */
+    if (keyInput) keyInput.value = '';
+    persist();
+    EE.toast(key ? '字段校验通过，密钥未保存。原型不发起真实请求' : '已保存地址与模型；原型不发起真实请求');
+    EE.render();
   };
   var test = root.querySelector('#ai-test');
   if (test) test.onclick = function () {
@@ -247,8 +349,10 @@ function bindAI(root) {
   };
   var clr = root.querySelector('#ai-clear');
   if (clr) clr.onclick = function () {
-    EE.confirmDialog({ title: '清除 API 密钥？', body: '密钥会从这台机器的浏览器存储里删除。已保存的地址与模型保留。', confirm: '清除密钥', danger: true,
-      onConfirm: function () { s.aiKey = ''; s.aiConfigured = false; s.aiState = 'unconfigured'; persist(); EE.toast('已清除密钥'); EE.render(); } });
+    /* 旧版原型曾把密钥存进浏览器存储：这里一并清掉历史残留，不影响其他设置 */
+    try { localStorage.removeItem('ee.settings.v3'); } catch (e) {}
+    s.aiBase = ''; s.aiModel = ''; s.aiConfigured = false; s.aiState = 'unconfigured';
+    persist(); EE.toast('已清除本地保存的 AI 配置；如果之前输入过真实密钥，建议去服务商控制台轮换'); EE.render();
   };
 }
 
@@ -257,13 +361,14 @@ function bindAbout(root) {
   if (ex) ex.onclick = function () {
     var data = {
       exportedAt: new Date().toISOString(),
-      settings: S.settings,
+      settings: safeSettings(),
       banks: S.banks,
       questions: S.questions,
       state: S.state,
       notes: S.notes,
       examProfiles: S.examProfiles,
-      examHistory: S.examHistory
+      examHistory: S.examHistory,
+      practiceHistory: S.practiceHistory
     };
     var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     var a = document.createElement('a');

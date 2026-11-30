@@ -7,6 +7,7 @@
 'use strict';
 
 var EE = global.EE;
+var S = EE.S;
 var V = EE.views = EE.views || {};
 var root, shell, viewRoot;
 
@@ -97,12 +98,13 @@ function openDialog(opts) {
 function closeDialog() { var d = document.getElementById('ee-dialog'); if (d.open) d.close(); }
 EE.openDialog = openDialog; EE.closeDialog = closeDialog;
 
+/* 正文按文本渲染：调用方会拼进用户名、题库名等动态内容，不能当 HTML 解释 */
 function confirmDialog(opts) {
   openDialog({
     narrow: true,
     eyebrow: opts.eyebrow,
     title: opts.title,
-    body: '<p style="margin:0;color:var(--ink-2);font-size:var(--fs-sm);line-height:1.7">' + opts.body + '</p>',
+    body: '<p style="margin:0;color:var(--ink-2);font-size:var(--fs-sm);line-height:1.7;white-space:pre-wrap">' + esc(opts.body) + '</p>',
     foot: '<button class="btn" type="button" data-close>取消</button>' +
       '<button class="btn ' + (opts.danger ? 'btn-danger-solid' : 'btn-primary') + '" type="button" id="dlg-confirm">' + esc(opts.confirm || '确定') + '</button>',
     onMount: function (d) {
@@ -237,13 +239,15 @@ function renderShell(activeKey, ctx) {
     return (c.hash ? '<button type="button" data-go="' + c.hash + '">' + esc(c.label) + '</button>' : '<span>' + esc(c.label) + '</span>') + '<span class="sep">/</span>';
   }).join('');
 
+  var u = EE.currentUser ? EE.currentUser() : null;
+  var mark = u ? String(u.name).replace(/^accept_/, '').charAt(0).toUpperCase() : 'A';
   var top =
     '<header class="topbar">' +
       '<nav class="crumb" aria-label="位置">' + crumbHtml + '</nav>' +
       '<div class="od-spacer"></div>' +
-      '<button class="icon-btn" type="button" id="btn-search" aria-label="快速跳转">' + icon('search') + '</button>' +
+      '<button class="icon-btn" type="button" id="btn-search" aria-label="搜索题目、题库、资料">' + icon('search') + '</button>' +
       '<button class="icon-btn" type="button" id="btn-theme" aria-label="切换主题">' + icon(document.documentElement.dataset.theme === 'dark' ? 'sun' : 'moon') + '</button>' +
-      '<button class="icon-btn" type="button" id="btn-account" aria-label="账户菜单"><span class="brand-mark" style="width:26px;height:26px;font-size:14px;border:0;background:var(--brand);color:var(--brand-contrast)">A</span></button>' +
+      '<button class="icon-btn" type="button" id="btn-account" aria-label="账户菜单"><span class="user-avatar" title="' + esc(u ? u.name : '') + '">' + esc(mark) + '</span></button>' +
     '</header>';
 
   var mobileTitle = crumb.length ? crumb[crumb.length - 1].label : '今天';
@@ -251,8 +255,8 @@ function renderShell(activeKey, ctx) {
     '<header class="mobile-top">' +
       '<a href="#/today" class="brand-mark" aria-label="回到今天">易</a>' +
       '<span class="mt-title">' + esc(mobileTitle) + '</span>' +
-      '<button class="icon-btn" type="button" id="m-search" aria-label="快速跳转">' + icon('search') + '</button>' +
-      '<button class="icon-btn" type="button" id="m-account" aria-label="账户菜单"><span class="brand-mark" style="width:28px;height:28px;font-size:15px">A</span></button>' +
+      '<button class="icon-btn" type="button" id="m-search" aria-label="搜索">' + icon('search') + '</button>' +
+      '<button class="icon-btn" type="button" id="m-account" aria-label="账户菜单"><span class="user-avatar" title="' + esc(u ? u.name : '') + '">' + esc(mark) + '</span></button>' +
     '</header>';
 
   var bottom = '<div class="bn-wrap"><nav class="bottomnav" aria-label="底部导航">' + NAV.map(function (n) {
@@ -268,6 +272,7 @@ function renderShell(activeKey, ctx) {
   var accountItems = [
     { label: '设置', icon: 'settings', onClick: function () { EE.nav('#/settings'); } },
     { label: '学习档案', icon: 'chart', onClick: function () { EE.nav('#/diagnosis'); } },
+    { label: '切换到另一个示例账号', icon: 'users', onClick: function () { EE.nav('#/instance'); } },
     { sep: true },
     { label: '退出登录', icon: 'logout', danger: true, onClick: function () { EE.nav('#/login'); } }
   ];
@@ -290,30 +295,50 @@ function renderShell(activeKey, ctx) {
   viewRoot = document.getElementById('main-content');
 }
 
+/* 全局搜索：查有权访问的题目、题库、资料，以及常用命令。
+   只给固定页面跳转的搜索没有实际价值——这里必须真的搜到东西。 */
 function openSearch(anchor) {
+  var commands = [
+    { label: '开始今天的学习', hash: '#/today', kind: '命令' },
+    { label: '自主练习', hash: '#/banks', kind: '命令' },
+    { label: '复习 · 待复习', hash: '#/review?tab=due', kind: '命令' },
+    { label: '复习 · 错题', hash: '#/review?tab=mistakes', kind: '命令' },
+    { label: '复习 · 薄弱', hash: '#/review?tab=weak', kind: '命令' },
+    { label: '复习 · 已排除', hash: '#/review?tab=excluded', kind: '命令' },
+    { label: '学习档案', hash: '#/diagnosis', kind: '命令' },
+    { label: '模考中心', hash: '#/exams', kind: '命令' },
+    { label: '设置', hash: '#/settings', kind: '命令' }
+  ];
   openDialog({
-    narrow: true, title: '快速跳转', eyebrow: '在所有页面之间跳转',
-    body: '<div class="field"><label class="label" for="qs">去处</label><div class="search-box">' + icon('search') +
-      '<input class="input" id="qs" placeholder="今天 / 题库 / 复习 / 模考 / 资料 / 设置" autocomplete="off"></div>' +
-      '<p class="hint">这里只跳转页面，不搜索题目正文。</p></div>' +
+    wide: true, title: '搜索', eyebrow: '题目 · 题库 · 资料 · 命令',
+    body: '<div class="field"><label class="label" for="qs">关键词</label><div class="search-box">' + icon('search') +
+      '<input class="input" id="qs" placeholder="题干关键字、题库名、资料标题，或输入命令" autocomplete="off"></div></div>' +
       '<div id="qs-results" style="margin-top:12px"></div>',
     foot: '<button class="btn" type="button" data-close>关闭</button>',
     onMount: function (d) {
-      var input = d.querySelector('#qs');
-      var out = d.querySelector('#qs-results');
+      var input = d.querySelector('#qs'), out = d.querySelector('#qs-results');
+      function hit(label, meta, hash, kind) {
+        return '<button class="list-row" type="button" data-h="' + esc(hash) + '"><span class="list-main">' +
+          '<span class="list-title" style="font-weight:400">' + esc(label) + '</span>' +
+          '<span class="list-meta">' + esc(kind) + (meta ? ' · ' + esc(meta) : '') + '</span></span>' + icon('arrow-right') + '</button>';
+      }
       function paint() {
-        var v = input.value.trim();
-        var all = [
-          { label: '今天', hash: '#/today' }, { label: '题库', hash: '#/banks' },
-          { label: '复习 · 待复习', hash: '#/review?tab=due' }, { label: '复习 · 错题', hash: '#/review?tab=mistakes' },
-          { label: '复习 · 薄弱', hash: '#/review?tab=weak' }, { label: '复习 · 已排除', hash: '#/review?tab=excluded' },
-          { label: '学习档案', hash: '#/diagnosis' }, { label: '模考', hash: '#/exams' },
-          { label: '资料', hash: '#/notes' }, { label: '设置', hash: '#/settings' }, { label: '实例管理', hash: '#/instance' }
-        ];
-        var hits = all.filter(function (x) { return !v || x.label.indexOf(v) >= 0; });
-        out.innerHTML = hits.length ? '<div class="list">' + hits.map(function (x) {
-          return '<button class="list-row" type="button" data-h="' + x.hash + '"><span class="list-main"><span class="list-title">' + x.label + '</span></span>' + icon('arrow-right') + '</button>';
-        }).join('') + '</div>' : '<p class="hint">没有匹配的页面。</p>';
+        var v = input.value.trim().toLowerCase();
+        var groups = [];
+        var qHits = S.questions.filter(function (x) {
+          if (!EE.practiceable(x)) return false;
+          return !v || x.stem.toLowerCase().indexOf(v) >= 0 || x.tags.join(' ').toLowerCase().indexOf(v) >= 0 || x.chapter.toLowerCase().indexOf(v) >= 0;
+        }).slice(0, 8);
+        if (qHits.length) groups.push({ title: '题目', rows: qHits.map(function (x) { return hit(x.stem, x.chapter + ' · ' + (EE.bank(x.bank) || {}).name, '#/banks/' + x.bank + '/q/' + x.id, '题目'); }) });
+        var bHits = S.banks.filter(function (b) { return !b.archived && EE.canAccess(b) && (!v || b.name.toLowerCase().indexOf(v) >= 0 || b.subject.toLowerCase().indexOf(v) >= 0); }).slice(0, 5);
+        if (bHits.length) groups.push({ title: '题库', rows: bHits.map(function (b) { return hit(b.name, b.subject + ' · ' + EE.bankCounts(b).mine + ' 题可练', '#/banks/' + b.id, '题库'); }) });
+        var nHits = S.notes.filter(function (n) { return !v || (n.title + n.body).toLowerCase().indexOf(v) >= 0; }).slice(0, 5);
+        if (nHits.length) groups.push({ title: '资料', rows: nHits.map(function (n) { return hit(n.title, n.type, '#/notes/' + n.id, '资料'); }) });
+        var cHits = commands.filter(function (c) { return !v || c.label.toLowerCase().indexOf(v) >= 0; }).slice(0, 6);
+        if (cHits.length) groups.push({ title: '命令', rows: cHits.map(function (c) { return hit(c.label, '', c.hash, c.kind); }) });
+        out.innerHTML = groups.length ? groups.map(function (g) {
+          return '<div class="section-head" style="margin-top:10px"><span class="expl-label">' + esc(g.title) + '</span></div><div class="list">' + g.rows.join('') + '</div>';
+        }).join('') : '<p class="hint">没有匹配的题目、题库或资料。</p>';
         out.querySelectorAll('[data-h]').forEach(function (b) { b.onclick = function () { closeDialog(); EE.nav(b.dataset.h); }; });
       }
       input.oninput = paint; paint();
@@ -355,7 +380,9 @@ function render() {
   var segs = ctx.segs;
   var name = 'today', activeKey = 'today', crumb;
   var focusSnap = captureFocus();
-  if (lastPath != null && lastPath !== ctx.path) closeOverlays();
+  var scrollY = window.scrollY;
+  var pathChanged = lastPath != null && lastPath !== ctx.path;
+  if (pathChanged) closeOverlays();
   lastPath = ctx.path;
 
   if (mountedView && mountedView.unmount) { try { mountedView.unmount(); } catch (e) {} }
@@ -383,7 +410,7 @@ function render() {
   else if (name === 'diagnosis') crumb = [{ label: '复习', hash: '#/review?tab=due' }, { label: '学习档案' }];
   else if (name === 'instance') crumb = [{ label: '设置', hash: '#/settings' }, { label: '实例管理' }];
   else if (name === 'practice') crumb = [{ label: '今天', hash: '#/today' }, { label: '练习' }];
-  else if (name === 'exam') crumb = [{ label: '模考', hash: '#/exams' }, { label: '成绩报告' }];
+  else if (name === 'exam') crumb = [{ label: '模考', hash: '#/exams' }, { label: ctx.query.report ? '成绩报告' : '考场' }];
 
   if (name === 'login') { renderLogin(); return; }
   if (name === 'practice' || (name === 'exam' && !ctx.query.report)) { renderFocus(name, ctx); return; }
@@ -397,9 +424,18 @@ function render() {
   restoreFocus(focusSnap);
   document.title = (TITLES[activeKey] ? TITLES[activeKey][0] : '今天') + ' · 易考宝';
   if (!location.hash) location.replace('#/today');
-  window.scrollTo(0, 0);
+  /* 只有真的换了页面才回到顶部；筛选、保存、展开等状态更新保留阅读位置 */
+  if (pathChanged) window.scrollTo(0, 0);
+  else window.scrollTo(0, scrollY);
+  if (ctx.query.focus) focusElement(ctx.query.focus);
 }
 EE.render = render;
+
+/* 局部重绘：只换一个视图的 DOM，不动整个外壳，避免搜索框与滚动位置被打断 */
+function focusElement(id) {
+  var el = document.getElementById(id);
+  if (el) { el.focus(); }
+}
 
 function renderLogin() {
   shell.innerHTML = '';
