@@ -173,7 +173,10 @@ function accountPanel() {
       '<div class="od-row" style="margin-top:14px;gap:14px"><span class="user-avatar" aria-hidden="true">' + EE.esc(String(me.name).replace(/^accept_/, '').charAt(0)) + '</span>' +
         '<div class="list-main"><span class="list-title">' + EE.esc(me.name) + '</span>' +
         '<span class="list-meta">' + EE.esc(me.role) + ' · 状态 ' + EE.esc(me.status) + ' · 创建于 ' + EE.esc(me.created) + '</span></div>' +
-        '<div class="od-spacer"></div><a class="btn btn-sm" href="#/instance">切换示例账号</a></div>' +
+        '<div class="od-spacer"></div><label class="vh" for="acct-switch">切换示例账号</label>' +
+        '<select class="select" id="acct-switch" style="max-width:190px">' + S.users.filter(function (u) { return u.status === '正常'; }).map(function (u) {
+          return '<option value="' + u.id + '"' + (u.id === me.id ? ' selected' : '') + '>' + EE.esc(String(u.name).replace(/^accept_/, '')) + ' · ' + EE.esc(u.role) + '</option>';
+        }).join('') + '</select></div>' +
       '<p class="hint" style="margin-top:10px">学习记录属于账号本人，管理员也看不到别人做过什么题。切换账号后，题库角色与可练范围会跟着变。</p></section>' +
 
     '<section class="set-section"><div class="section-head"><h2 class="section-title">修改密码</h2></div>' +
@@ -202,6 +205,12 @@ function accountPanel() {
 }
 
 function bindAccount(root) {
+  var sw = root.querySelector('#acct-switch');
+  if (sw) sw.onchange = function () {
+    S.currentUserId = sw.value;
+    EE.toast('已切换示例账号：' + String(EE.currentUser().name).replace(/^accept_/, ''));
+    EE.render();
+  };
   var save = root.querySelector('#pw-save');
   if (save) save.onclick = function () {
     var oldP = root.querySelector('#pw-old').value;
