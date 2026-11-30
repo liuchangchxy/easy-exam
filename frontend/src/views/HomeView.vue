@@ -82,8 +82,8 @@
           <button type="button" class="plan-row" @click="startSprint">
             <span class="plan-mark">03</span>
             <span class="list-main">
-              <span class="plan-title">{{ t('ep.today.plan_new') }}</span>
-              <span class="plan-sub">{{ todayPlanCount ? t('ep.today.plan_items', { count: todayPlanCount }) : t('ep.today.plan_empty') }}</span>
+              <span class="plan-title">{{ t('ep.today.plan_recommended') }}</span>
+              <span class="plan-sub">{{ todayQueueSummary }}</span>
             </span>
             <span class="plan-cta"><LinearIcon name="arrow-right" :size="15" /></span>
           </button>
@@ -479,7 +479,7 @@ import { listBanks, createBank, createQuestion, addBankMember, listBankMembers, 
 import { startExam, listProfiles, getBlueprint } from '../api/exams'
 import { listActiveSessions, getSession, abandonSession, abandonAllSessions } from '../api/practice'
 import { listDueMistakes, listMistakes } from '../api/mistakes'
-import { getLearningSummary, getLearningTrends, getStudyPlan } from '../api/learning'
+import { getLearningSummary, getLearningTrends, getStudyPlan, getTodayQueue } from '../api/learning'
 import { getAiBatchStatus, startAiBatchGenerate, stopAiBatchGenerate } from '../api/ai'
 import { triggerSyncEvent } from '../api/sync'
 import { useLocale } from '../composables/useLocale.js'
@@ -524,6 +524,7 @@ const mistakesCount = ref(0)
 const summary = ref(null)
 const trends = ref(null)
 const todayPlan = ref(null)
+const todayQueue = ref(null)
 
 const dateLine = computed(() => {
   try {
@@ -567,8 +568,22 @@ function planBarHeight(questionCount) {
 const difficultyOptions = computed(() => [1, 2, 3, 4, 5].map(value => ({ value, label: t('ep.difficulty.' + value) })))
 
 const todayPlanCount = computed(() => {
+  if (Array.isArray(todayQueue.value?.items)) return todayQueue.value.items.length
   const day = todayPlan.value?.days?.[0]
   return day?.question_count || 0
+})
+
+const todayQueueSummary = computed(() => {
+  if (Array.isArray(todayQueue.value?.items)) {
+    if (!todayQueue.value.items.length) return t('ep.today.plan_empty')
+    return t('ep.today.queue_items', {
+      count: todayQueue.value.items.length,
+      minutes: todayQueue.value.estimated_minutes ?? 0,
+    })
+  }
+  return todayPlanCount.value
+    ? t('ep.today.plan_items', { count: todayPlanCount.value })
+    : t('ep.today.plan_empty')
 })
 
 const aiBatchPercent = computed(() => {
@@ -579,18 +594,20 @@ const aiBatchPercent = computed(() => {
 
 async function refreshLearningStats() {
   if (!props.token) return
-  const [dueRes, misRes, summaryRes, trendsRes, planRes] = await Promise.allSettled([
+  const [dueRes, misRes, summaryRes, trendsRes, planRes, queueRes] = await Promise.allSettled([
     listDueMistakes(props.token),
     listMistakes(props.token),
     getLearningSummary(props.token),
     getLearningTrends(props.token, { window_days: 7 }),
     getStudyPlan(props.token, { days: 7, minutes_per_day: 30 }),
+    getTodayQueue(props.token, { minutes: 30, new_limit: 20 }),
   ])
   dueMistakesCount.value = dueRes.status === 'fulfilled' && Array.isArray(dueRes.value) ? dueRes.value.length : 0
   mistakesCount.value = misRes.status === 'fulfilled' && Array.isArray(misRes.value) ? misRes.value.length : 0
   summary.value = summaryRes.status === 'fulfilled' ? summaryRes.value : null
   trends.value = trendsRes.status === 'fulfilled' ? trendsRes.value : null
   todayPlan.value = planRes.status === 'fulfilled' ? planRes.value : null
+  todayQueue.value = queueRes.status === 'fulfilled' ? queueRes.value : null
 }
 
 function sessionPercent(session) {
@@ -636,6 +653,22 @@ async function startBankPractice(bank) {
 }
 
 function todayPlanTask() {
+  // The server's today queue is already deduplicated, budgeted and limited by
+  // the daily new-question cap; group it by bank so one session can span banks.
+  const queueItems = Array.isArray(todayQueue.value?.items) ? todayQueue.value.items : []
+  if (queueItems.length) {
+    const tasks = new Map()
+    for (const item of queueItems) {
+      if (!item?.bank_id || !item?.question_id) continue
+      if (!tasks.has(item.bank_id)) tasks.set(item.bank_id, [])
+      tasks.get(item.bank_id).push(item.question_id)
+    }
+    if (tasks.size) {
+      const bankIds = [...tasks.keys()]
+      const questionIds = [...new Set([...tasks.values()].flat())]
+      return { bankIds, questionIds }
+    }
+  }
   const day = todayPlan.value?.days?.[0]
   const tasks = Array.isArray(day?.bank_tasks)
     ? day.bank_tasks.filter(task => task?.bank_id && Array.isArray(task.question_ids) && task.question_ids.length)

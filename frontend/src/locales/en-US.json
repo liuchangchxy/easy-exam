@@ -796,6 +796,7 @@
       "back": "Back",
       "back_to_banks": "Back to banks",
       "back_to_bank": "Back to bank",
+      "back_home": "Back to home",
       "clear_filters": "Clear filters",
       "retry": "Retry",
       "load_failed": "Could not load",
@@ -830,8 +831,7 @@
       "keep_editing": "Keep editing",
       "unsaved_title": "Unsaved changes",
       "unsaved_desc": "Unsaved changes will be lost when you close.",
-      "owner_only_action": "Owners only",
-      "back_home": "Back to home"
+      "owner_only_action": "Owners only"
     },
     "today": {
       "title": "Today",
@@ -848,6 +848,8 @@
       "plan_due": "Due review",
       "plan_mistakes": "Mistake drill",
       "plan_new": "New practice",
+      "plan_recommended": "Today’s recommendation",
+      "queue_items": "{count} questions · about {minutes} min",
       "plan_empty": "Nothing scheduled for today.",
       "plan_items": "Questions scheduled: {count}",
       "next": "Next",
@@ -895,12 +897,6 @@
       "forbidden_desc": "This bank is members-only. Ask the bank owner to add you, or go back to the bank list.",
       "missing_title": "This bank does not exist",
       "missing_desc": "It may have been deleted, or the link is wrong."
-    },
-    "questions": {
-      "crumb_one": "Question {code}",
-      "not_found_title": "Question not found",
-      "not_found_desc": "It may have been deleted, or it does not belong to this bank.",
-      "copy_hint": "A copy becomes a new question; learning history is not copied."
     },
     "banks": {
       "title": "Banks",
@@ -1054,6 +1050,12 @@
       "add_failed": "Could not add member: {message}",
       "readonly_notice": "You are a member of this bank: you can browse and practise, but cannot edit content."
     },
+    "questions": {
+      "crumb_one": "Question {code}",
+      "not_found_title": "Question not found",
+      "not_found_desc": "It may have been deleted, or it does not belong to this bank.",
+      "copy_hint": "A copy becomes a new question; learning history is not copied."
+    },
     "question_types": {
       "single": "Single choice",
       "multi": "Multiple choice",
@@ -1101,6 +1103,10 @@
       "hard": "Hard",
       "good": "Good",
       "easy": "Easy",
+      "interval_tomorrow": "tomorrow",
+      "interval_days": "in {days} days",
+      "adjust_easy": "This one was easy",
+      "adjust_easy_hint": "After auto-rating you can still mark it Easy; the next interval gets longer.",
       "index": "Questions",
       "source": "Source",
       "notes": "My notes",
@@ -1380,9 +1386,26 @@
       "paper_desc_placeholder": "e.g. Assembled to the official outline",
       "bank_pick": "Bank",
       "profile_pick": "Blueprint",
-      "scores_note": "The report is generated on submission; the exam centre keeps no copy of past scores.",
+      "scores_note": "Reports are generated on submission and kept fixed; later question edits do not rewrite them.",
       "no_banks": "No bank available to assemble a paper.",
-      "start_hint": "Answers, accuracy and explanations stay hidden until submission."
+      "start_hint": "Answers, accuracy and explanations stay hidden until submission.",
+      "score_rate": "Score rate",
+      "answered_accuracy": "Answered accuracy",
+      "objective_full": "Objective full marks",
+      "finish_via": "Submitted",
+      "finish_manual": "Manually",
+      "finish_timeout": "At the deadline",
+      "ungraded_note": "{count} subjective questions are not auto-graded and are excluded from accuracy.",
+      "history_title": "Exam history",
+      "history_desc": "Newest first. Reports are fixed and do not change when questions are edited.",
+      "history_range_all": "All time",
+      "history_range_7d": "Last 7 days",
+      "history_range_30d": "Last 30 days",
+      "history_range_90d": "Last 90 days",
+      "history_via_all": "Any method",
+      "history_answered": "Answered {answered}/{total}",
+      "history_open": "Open report",
+      "section_points": "Points each"
     },
     "imports": {
       "title": "Import questions",
@@ -1521,7 +1544,7 @@
       "job_progress": "{done} of {total} imported",
       "job_cancel": "Cancel import",
       "job_cancelling": "Cancelling",
-      "job_cancelled": "Import cancelled.",
+      "job_cancelled": "Cancelled; questions already written are kept. You can import again.",
       "job_failed": "Import failed",
       "job_failed_reason": "Import failed: {reason}",
       "job_unknown_reason": "Unknown reason",
@@ -1604,6 +1627,8 @@
       "col_actions": "Actions",
       "empty_bank": "This bank has no questions",
       "empty_bank_hint": "Create one by hand, or import a file.",
+      "archived_empty": "No archived questions",
+      "archived_empty_hint": "Archive a question to take it out of practice without deleting it.",
       "no_match": "No matching questions",
       "no_match_hint": "Adjust the search or filters.",
       "edit": "Edit",
@@ -1693,8 +1718,6 @@
       "hide_archived": "Hide archived",
       "archived_updating": "Updating archived list…",
       "archived_badge": "Archived",
-      "archived_empty": "No archived questions",
-      "archived_empty_hint": "Archive a question to take it out of practice without deleting it.",
       "archive": "Archive",
       "restore": "Restore",
       "archive_done": "Question archived",

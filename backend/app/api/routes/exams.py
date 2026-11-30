@@ -26,6 +26,10 @@ class ExamSessionPayload(BaseModel):
     record_mistakes: bool | None = None
 
 
+class CompleteExamPayload(BaseModel):
+    finish_reason: str | None = None
+
+
 @router.get("/profiles")
 def list_profiles(request: Request, user=Depends(current_user)):
     return request.app.state.services.exams.list_profiles(user["id"])
@@ -79,9 +83,38 @@ def start_exam(payload: ExamSessionPayload, request: Request, user=Depends(curre
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@router.get("/history")
+def exam_history(
+    range: str = "all",
+    via: str | None = None,
+    request: Request = None,
+    user=Depends(current_user),
+):
+    """Completed mock exams for the signed-in user.
+
+    ``range`` accepts ``7d`` / ``30d`` / ``90d`` / ``all``. ``via`` narrows to
+    ``manual`` or ``timeout`` submissions.
+    """
+    days_map = {"7d": 7, "30d": 30, "90d": 90}
+    if range not in {*days_map, "all"}:
+        raise HTTPException(status_code=400, detail="range must be 7d, 30d, 90d or all")
+    if via is not None and via not in {"manual", "timeout"}:
+        raise HTTPException(status_code=400, detail="via must be manual or timeout")
+    return request.app.state.services.exams.list_history(user["id"], days_map.get(range), via)
+
+
 @router.post("/sessions/{session_id}/complete")
-def complete_exam(session_id: str, request: Request, user=Depends(current_user)):
+def complete_exam(
+    session_id: str,
+    payload: CompleteExamPayload | None = None,
+    request: Request = None,
+    user=Depends(current_user),
+):
     try:
-        return request.app.state.services.practice.complete_session(user["id"], session_id)
+        return request.app.state.services.practice.complete_session(
+            user["id"], session_id, payload.finish_reason if payload else None
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc

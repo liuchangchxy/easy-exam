@@ -472,6 +472,7 @@ class PracticeRepository:
                         fsrs_rating = 1
                     elif result["correctness"] == "CORRECT" and previous and int(previous["mistake_count"]) > 0:
                         fsrs_rating = 3
+            scheduled_days = None
             if not is_exam and result.get("is_objective", True) and fsrs_rating is not None:
                 current_card = before_card
                 elapsed_days = 0.0
@@ -489,6 +490,7 @@ class PracticeRepository:
                     elapsed_days=elapsed_days,
                     now=now,
                 )
+                scheduled_days = fsrs_result.scheduled_days
                 conn.execute(
                     """INSERT INTO fsrs_cards(user_id, question_id, state, stability, difficulty, due_at, last_review_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -499,6 +501,35 @@ class PracticeRepository:
                     (user_id, question["id"], fsrs_result.state, fsrs_result.stability,
                      fsrs_result.difficulty, fsrs_result.due.isoformat(), now.isoformat()),
                 )
+            # Four-rating interval preview, computed from the card state before
+            # this answer. It is a pure projection: no card is written for the
+            # ratings the learner did not pick.
+            fsrs_preview = []
+            if not is_exam and result.get("is_objective", True):
+                base_stability = float(before_card["stability"]) if before_card else 0.0
+                base_difficulty = float(before_card["difficulty"]) if before_card else 5.0
+                base_elapsed = 0.0
+                if before_card and before_card["last_review_at"]:
+                    try:
+                        last_review = datetime.fromisoformat(before_card["last_review_at"])
+                        if last_review.tzinfo is None:
+                            last_review = last_review.replace(tzinfo=timezone.utc)
+                        base_elapsed = max(0.0, (now - last_review).total_seconds() / 86400)
+                    except (TypeError, ValueError):
+                        base_elapsed = 0.0
+                for preview_rating in (1, 2, 3, 4):
+                    projection = self.fsrs.schedule(
+                        rating=preview_rating,
+                        stability=base_stability,
+                        difficulty=base_difficulty,
+                        elapsed_days=base_elapsed,
+                        now=now,
+                    )
+                    fsrs_preview.append({
+                        "rating": preview_rating,
+                        "scheduled_days": projection.scheduled_days,
+                        "due_at": projection.due.isoformat(),
+                    })
             conn.execute(
                 "INSERT INTO learning_events(id, user_id, event_type, aggregate_type, aggregate_id, payload_json) VALUES (?, ?, 'ANSWER_ATTEMPTED', 'question', ?, ?)",
                 (str(uuid.uuid4()), user_id, question["id"], json.dumps(result, ensure_ascii=False)),
@@ -511,6 +542,9 @@ class PracticeRepository:
             **result,
             "is_correct": result["correctness"] == "CORRECT",
             "fsrs_rating": fsrs_rating,
+            "scheduled_days": scheduled_days,
+            "fsrs_preview": fsrs_preview,
+            "has_card": before_card is not None,
             "mistake_cause": mistake_cause,
             "duplicate": False,
             "idempotent_replay": False,
@@ -740,6 +774,21 @@ class PracticeRepository:
         if correctness in {"INCORRECT", "PARTIAL"}:
             rating = 1
         elif correctness == "CORRECT":
+            if not had_previous_mistakes:
+                # Selective card creation also applies to exams: a first-time
+                # correct answer with no existing card and no weak flag only
+                # writes history, it does not open a review card.
+                with transaction(self.db_path) as conn:
+                    card = conn.execute(
+                        "SELECT 1 FROM fsrs_cards WHERE user_id = ? AND question_id = ?",
+                        (user_id, question_id),
+                    ).fetchone()
+                    weak = conn.execute(
+                        "SELECT 1 FROM weak_question_flags WHERE user_id = ? AND question_id = ?",
+                        (user_id, question_id),
+                    ).fetchone()
+                if not card and not weak:
+                    return False
             rating = 3 if had_previous_mistakes else 2
         else:
             return False
@@ -935,7 +984,6 @@ class PracticeRepository:
                   LEFT JOIN kill_records k ON k.user_id = f.user_id AND k.question_id = f.question_id
                   WHERE f.user_id = ? AND k.question_id IS NULL
                     AND datetime(replace(f.due_at, 'T', ' ')) <= CURRENT_TIMESTAMP
-                    AND (w.question_id IS NOT NULL OR (m.question_id IS NOT NULL AND m.is_cleared = 0))
                     AND qv.version_number = (SELECT MAX(version_number) FROM question_versions WHERE question_id = f.question_id)"""
         params = [user_id]
         if bank_id:
@@ -1032,8 +1080,7 @@ class PracticeRepository:
                    LEFT JOIN mistake_records mr ON mr.user_id = f.user_id AND mr.question_id = f.question_id
                    LEFT JOIN weak_question_flags w ON w.user_id = f.user_id AND w.question_id = f.question_id
                    WHERE f.user_id = ? AND k.question_id IS NULL
-                     AND datetime(replace(f.due_at, 'T', ' ')) <= CURRENT_TIMESTAMP
-                     AND (w.question_id IS NOT NULL OR (mr.question_id IS NOT NULL AND mr.is_cleared = 0))""" + due_filter,
+                     AND datetime(replace(f.due_at, 'T', ' ')) <= CURRENT_TIMESTAMP""" + due_filter,
                 [user_id, *bank_params],
             ).fetchone()[0]
 
@@ -1110,6 +1157,44 @@ class PracticeRepository:
             "review_completion_rate": review_completion_rate,
             "reviews_completed": int(reviews_done),
         }
+
+    def new_questions_attempted_today(self, user_id: str, bank_id: str | None = None) -> int:
+        """How many questions were attempted for the first time today.
+
+        The daily new-question limit only throttles recommendations; it never
+        touches due reviews or stored history.
+        """
+        attempt_bank_filter = " AND a.bank_id = ?" if bank_id else ""
+        params = [user_id, *([bank_id] if bank_id else [])]
+        with transaction(self.db_path) as conn:
+            row = conn.execute(
+                """SELECT COUNT(*) FROM (
+                       SELECT a.question_id, MIN(a.created_at) AS first_at
+                       FROM answer_attempts a
+                       JOIN questions q ON q.id = a.question_id AND q.is_deleted = 0
+                       WHERE a.user_id = ?""" + attempt_bank_filter + """
+                       GROUP BY a.question_id
+                       HAVING date(first_at) = date('now')
+                   )""",
+                params,
+            ).fetchone()
+            return int(row[0] or 0)
+
+    def average_attempt_seconds(self, user_id: str, bank_id: str | None = None, fallback: int = 120) -> int:
+        attempt_bank_filter = " AND a.bank_id = ?" if bank_id else ""
+        params = [user_id, *([bank_id] if bank_id else [])]
+        with transaction(self.db_path) as conn:
+            row = conn.execute(
+                """SELECT AVG(a.time_spent) FROM answer_attempts a
+                   JOIN question_versions qv ON qv.id = a.question_version_id
+                   WHERE a.user_id = ? AND a.time_spent > 0
+                     AND UPPER(qv.type) NOT IN ('ESSAY', 'SHORT_ANSWER', 'SUBJECTIVE')
+                     AND a.created_at >= datetime('now', '-60 days')""" + attempt_bank_filter,
+                params,
+            ).fetchone()
+            if row and row[0]:
+                return max(20, min(600, int(round(float(row[0])))))
+            return fallback
 
     def recommendation_candidates(self, user_id: str, bank_id: str | None = None, question_type: str | None = None) -> list[dict]:
         """Return private learning state joined with current question content.

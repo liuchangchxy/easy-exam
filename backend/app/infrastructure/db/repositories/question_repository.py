@@ -699,10 +699,11 @@ class QuestionRepository:
                 f"""SELECT q.id, q.is_deleted, q.archived_at, q.created_at, q.updated_at,
                           qv.id AS version_id, qv.version_number, qv.type,
                           qv.stem, qv.options_json, qv.answer, qv.explanation,
-                          qv.difficulty, qv.tags_json, qv.chapter_id, i.bank_id
+                          qv.difficulty, qv.tags_json, qv.chapter_id, c.name AS chapter_name, i.bank_id
                    FROM bank_question_items i
                    JOIN questions q ON q.id = i.question_id
                    JOIN question_versions qv ON qv.question_id = q.id
+                   LEFT JOIN chapters c ON c.id = qv.chapter_id
                    JOIN question_bank_members m ON m.bank_id = i.bank_id AND m.user_id = ?
                    WHERE i.bank_id = ? {archive_clause} AND qv.version_number = (
                      SELECT MAX(version_number) FROM question_versions WHERE question_id = q.id

@@ -690,3 +690,18 @@
   3. **门禁放宽有边界**：允许的是"同一行文本原样重放"，不允许"删除后补一条等价断言"——后者文本不同，仍会红。
 - **对应 SPEC 章节**：`TESTING.md` 第 7 条（门禁即证据）。
 - **影响范围**：`scripts/guard_test_tampering.py`、`tests/test_guard_checks.py`、`frontend/tests/components/import_view.test.js`（CRLF → LF）。
+
+### [2026-11-30] P3 正式落地：模考分值、到期口径、今日队列与评级预览
+
+- **触发背景**：P3 交互原型（PR #96）的产品语义需要进入真实前后端。`docs/design-p3/BACKEND-ADJUSTMENTS.md` 列出九项真实差异，本节只记录本轮实际改动的裁定。
+- **核心决策**：
+  1. **到期只看 `due_at`**：删除 `list_due_reviews` 与趋势统计中「薄弱或未清除错题」的附加谓词。薄弱、错题、已排除是并列维度；已清除错题但仍在有效期内的到期卡继续出现。
+  2. **模考选择性建卡**：交卷时首次答对、无既往错题、无薄弱标记且无既有卡片的题只写学习记录，不建卡；错题/部分正确/薄弱/已有卡仍按原规则调度。
+  3. **分段分值模型**：蓝图 `sections[].points` 在开考时写入 `questions_json` 快照，报告按 `score_ratio × points` 计分；`negative_mark` 只对完全错误计一次；`floor_zero` 为显式开启项（默认关闭，保留既有负分行为），报告同时返回 `raw_score`。
+  4. **报告口径拆开**：新增 `objective_full_score`、`paper_full_score`、`score_rate`、`answered_accuracy`、`ungraded_subjective_count`；旧 `accuracy`（全部客观题分母）保留兼容。
+  5. **考试历史与交卷方式**：新增 `GET /exams/history`，读取 `practice_sessions.result_json` 快照；交卷可带 `finish_reason=manual|timeout`。报告仍以第一次交卷为准，重复交卷不重算。
+  6. **今日队列由服务端聚合**：新增 `GET /learning/today`，按错题/薄弱、到期、新题、巩固排序并去重；每日预算与整数新题上限只截断推荐，不改变到期总量或学习记录。
+  7. **评级间隔来自服务端**：作答响应返回四档 `scheduled_days` 与 `has_card`；前端删除 `+10m/+1d/+3d/+7d` 常量。普通练习可在自动评级后把已有卡微调为 Easy，没有卡时不出此入口。
+  8. **保留显式交卷**：未采用后台自动结算。到点后仍由用户在明确提示下提交，避免静默交卷改写学习状态；交卷方式记为 `timeout`。
+- **对应 SPEC 章节**：§3.2、§3.3、§4.2。
+- **影响范围**：`backend/app/{domain/exams/{blueprint,grading}.py,application/{practice_service,learning_service}.py,infrastructure/db/repositories/{practice,exam,question}_repository.py,api/routes/{exams,learning,practice}.py}`、`frontend/src/{api/{exams,learning,practice}.js,views/{HomeView,ExamCenterView,PracticeViewV1}.vue,features/exam/ExamView.vue,locales/ep-{zh-CN,en-US}.js,locales/{zh-CN,en-US}.json}`、`tests/test_p3_product_slices.py`（新）。

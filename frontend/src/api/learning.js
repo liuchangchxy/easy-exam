@@ -13,6 +13,10 @@ export const getStudyPlan = (token, params = {}) => {
   const query = new URLSearchParams(params).toString()
   return request(`/learning/plan${query ? `?${query}` : ''}`, { headers: authHeaders(token) })
 }
+export const getTodayQueue = (token, params = {}) => {
+  const query = new URLSearchParams(params).toString()
+  return request(`/learning/today${query ? `?${query}` : ''}`, { headers: authHeaders(token) })
+}
 
 export const markWeak = (token, questionId) => request(`/learning/weak/${encodeURIComponent(questionId)}`, {
   method: 'POST',

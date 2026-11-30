@@ -22,6 +22,7 @@ def select_questions_by_blueprint(
     Sections can define:
     - type: question type (SINGLE, MULTI, JUDGE, ESSAY)
     - count: number of questions to pick for this section
+    - points: full mark of each question in this section (default 1)
     - tags: list of tags or tag string to match
     - chapter_id: chapter identifier
     - difficulty: target difficulty (1-5)
@@ -46,6 +47,10 @@ def select_questions_by_blueprint(
         sec_chapter = sec.get("chapter_id")
         sec_difficulty = sec.get("difficulty")
         sec_count = int(sec.get("count") or 0)
+        try:
+            sec_points = max(0.0, float(sec.get("points", 1) or 0))
+        except (TypeError, ValueError):
+            sec_points = 1.0
         if sec_count <= 0:
             continue
         if requested_total > 0:
@@ -69,7 +74,7 @@ def select_questions_by_blueprint(
 
         picked = matches[:sec_count]
         for p in picked:
-            selected.append(p)
+            selected.append({**p, "points": sec_points})
             selected_ids.add(p["id"])
 
     # If target total questions hasn't been reached (either from total_questions or sum of section counts),
@@ -81,7 +86,7 @@ def select_questions_by_blueprint(
         if allow_fallback:
             for q in candidate_questions:
                 if q["id"] not in selected_ids:
-                    selected.append(q)
+                    selected.append({**q, "points": 1.0})
                     selected_ids.add(q["id"])
                     if len(selected) >= target_total:
                         break

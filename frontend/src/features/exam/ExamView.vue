@@ -82,15 +82,24 @@
       <header class="report-head">
         <div>
           <div class="rule-label">{{ t('ep.exam.report') }}</div>
-          <h1 id="exam-report-title" class="report-score">{{ report.score }}</h1>
-          <p class="report-score-cap">{{ t('ep.exam.score') }}</p>
+          <h1 id="exam-report-title" class="report-score">
+            {{ report.score }}<span v-if="reportFullScore" class="report-score-full"> / {{ reportFullScore }}</span>
+          </h1>
+          <p class="report-score-cap">{{ t('ep.exam.score') }}<span v-if="reportFullScore"> · {{ t('ep.exam.objective_full') }}</span></p>
         </div>
         <dl class="report-facts">
+          <div v-if="report.score_rate !== undefined"><dt>{{ t('ep.exam.score_rate') }}</dt><dd class="mono">{{ report.score_rate }}%</dd></div>
+          <div v-if="report.answered_accuracy !== undefined"><dt>{{ t('ep.exam.answered_accuracy') }}</dt><dd class="mono">{{ report.answered_accuracy }}%</dd></div>
           <div><dt>{{ t('ep.exam.accuracy') }}</dt><dd class="mono">{{ report.accuracy }}%</dd></div>
           <div><dt>{{ t('ep.exam.answered') }}</dt><dd class="mono">{{ report.answered_count }} / {{ report.total_questions }}</dd></div>
+          <div><dt>{{ t('ep.exam.finish_via') }}</dt><dd class="mono">{{ finishReasonText }}</dd></div>
           <div><dt>{{ t('ep.exam.time_used') }}</dt><dd class="mono">{{ formatRemainingTime(report.time_spent ?? elapsedSeconds) }}</dd></div>
         </dl>
       </header>
+
+      <p v-if="report.ungraded_subjective_count" class="report-note hint">
+        {{ t('ep.exam.ungraded_note', { count: report.ungraded_subjective_count }) }}
+      </p>
 
       <div class="report-counts">
         <span class="tag ok">{{ t('ep.exam.correct') }} {{ report.correct_count }}</span>
@@ -425,6 +434,14 @@ const currentIndex = ref(0)
 const elapsedSeconds = ref(0)
 const report = ref(null)
 const reportLoadFailed = ref(false)
+const reportFullScore = computed(() => {
+  const value = report.value?.objective_full_score
+  if (value !== undefined && value !== null) return value
+  return report.value?.objective_total ?? null
+})
+const finishReasonText = computed(() => (
+  report.value?.finish_reason === 'timeout' ? t('ep.exam.finish_timeout') : t('ep.exam.finish_manual')
+))
 const loading = ref(true)
 const error = ref('')
 const showMobileSheet = ref(false)
@@ -649,7 +666,7 @@ async function submitWithServerAnswers() {
   error.value = ''
   showExpiredSubmitConfirm.value = false
   try {
-    report.value = await completeSession(props.token, props.sessionId)
+    report.value = await completeSession(props.token, props.sessionId, { finish_reason: 'timeout' })
     report.value.time_spent = elapsedSeconds.value
     syncExpired.value = false
     pendingSubmit.value = false
@@ -849,7 +866,7 @@ async function submitExam(automatic) {
     }
     pendingSubmit.value = false
     try {
-      report.value = await completeSession(props.token, props.sessionId)
+      report.value = await completeSession(props.token, props.sessionId, { finish_reason: automatic || timeExpired.value ? 'timeout' : 'manual' })
       report.value.time_spent = elapsedSeconds.value
       clearLocalExamDraft()
       if (automatic) error.value = t('ui.k0114')
@@ -1412,10 +1429,21 @@ onBeforeUnmount(() => {
   text-transform: uppercase;
   color: var(--ink-3);
 }
+.report-score-full {
+  font-family: var(--font-sans);
+  font-size: 22px;
+  letter-spacing: 0;
+  font-weight: 400;
+  color: var(--ink-3);
+}
+.report-note { margin: 10px 0 0; }
 .report-facts {
   display: flex;
-  gap: 28px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 18px 28px;
   margin: 0;
+  max-width: 64%;
 }
 .report-facts div { display: flex; flex-direction: column; gap: 4px; }
 .report-facts dt {

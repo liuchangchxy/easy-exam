@@ -42,6 +42,7 @@ vi.mock('../../src/api/practice', () => ({
 vi.mock('../../src/api/learning', () => ({
   getLearningTrends: vi.fn().mockResolvedValue(null),
   getStudyPlan: vi.fn().mockResolvedValue(null),
+  getTodayQueue: vi.fn().mockResolvedValue(null),
   getRecommendations: vi.fn().mockResolvedValue([]),
 }))
 

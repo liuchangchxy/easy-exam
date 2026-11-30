@@ -1,4 +1,4 @@
-from backend.app.domain.learning.recommendation import build_recommendations
+from backend.app.domain.learning.recommendation import build_recommendations, rank_recommendation
 from backend.app.domain.learning.study_plan import build_study_plan
 
 
@@ -65,3 +65,94 @@ class LearningService:
             days=days,
             questions_per_day=questions_per_day,
         )
+
+    def today_queue(
+        self,
+        user_id: str,
+        bank_id: str | None = None,
+        minutes: int = 30,
+        new_limit: int = 20,
+        question_type: str | None = None,
+    ) -> dict:
+        """The deduplicated "today" queue.
+
+        One question appears once even if it is due, weak and previously wrong.
+        The queue ranks mistakes/weak first, then due cards, then new material,
+        then consolidation. The daily budget and the new-question limit only
+        trim this recommendation list; the review page always exposes the full
+        due set.
+        """
+        minutes = max(5, min(int(minutes), 600))
+        new_limit = max(0, min(int(new_limit), 500))
+        candidates = self.practices.recommendation_candidates(user_id, bank_id, question_type)
+
+        ranked = [rank_recommendation(record) for record in candidates]
+        ranked.sort(key=lambda item: (-item["priority"], item.get("last_attempt_at") or "", item["question_id"]))
+
+        deduped: dict[str, dict] = {}
+        for item in ranked:
+            qid = item["question_id"]
+            if qid not in deduped:
+                deduped[qid] = item
+        ordered = list(deduped.values())
+
+        new_done_today = self.practices.new_questions_attempted_today(user_id, bank_id)
+        effective_new_limit = max(0, new_limit - new_done_today)
+        new_kept = 0
+        filtered: list[dict] = []
+        for item in ordered:
+            if item["category"] == "NEW":
+                if new_kept >= effective_new_limit:
+                    continue
+                new_kept += 1
+            filtered.append(item)
+
+        counts = {"due": 0, "weak": 0, "mistake": 0, "new": 0, "consolidate": 0}
+        for item in filtered:
+            category = item["category"]
+            if category == "NEW":
+                counts["new"] += 1
+            elif category == "CONSOLIDATE":
+                counts["consolidate"] += 1
+            elif item.get("is_weak_flagged") or item.get("reason") == "标记薄弱":
+                counts["weak"] += 1
+            elif item.get("is_due"):
+                counts["due"] += 1
+            else:
+                counts["mistake"] += 1
+
+        seconds_per_question = self.practices.average_attempt_seconds(user_id, bank_id)
+        capacity = max(1, (minutes * 60) // seconds_per_question)
+        kept = filtered[:capacity]
+        estimated = round(len(kept) * seconds_per_question / 60)
+        items = [
+            {
+                "question_id": item["question_id"],
+                "bank_id": item["bank_id"],
+                "stem": item.get("stem"),
+                "type": item.get("type"),
+                "tags": item.get("tags") or [],
+                "difficulty": item.get("difficulty"),
+                "reason": item.get("reason"),
+                "category": item.get("category"),
+                "priority": item.get("priority"),
+                "is_due": bool(item.get("is_due")),
+                "is_weak": bool(item.get("is_weak_flagged")),
+                "estimated_minutes": round(seconds_per_question / 60, 1),
+            }
+            for item in kept
+        ]
+        return {
+            "bank_id": bank_id,
+            "budget_minutes": minutes,
+            "new_limit": new_limit,
+            "new_done_today": new_done_today,
+            "effective_new_limit": effective_new_limit,
+            "seconds_per_question": seconds_per_question,
+            "queue_total": len(filtered),
+            "due_total": sum(1 for item in filtered if item.get("is_due")),
+            "counts": counts,
+            "truncated": len(filtered) > len(kept),
+            "estimated_minutes": estimated,
+            "items": items,
+        }

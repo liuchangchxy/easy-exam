@@ -375,12 +375,23 @@
             <div v-if="session?.mode === 'FSRS' || session?.mode === 'MISTAKE'" class="fsrs-block">
               <div class="rule-label">{{ t('ep.practice.rate') }}</div>
               <div class="fsrs-buttons">
-                <button type="button" class="btn btn-sm" :class="{ 'is-on': selectedFsrsRating === 1 }" @click="submitRating(1)">{{ t('ep.practice.again') }} <span class="mono">(+10m)</span></button>
-                <button type="button" class="btn btn-sm" :disabled="result.correctness === 'INCORRECT'" :class="{ 'is-on': selectedFsrsRating === 2 }" @click="submitRating(2)">{{ t('ep.practice.hard') }} <span class="mono">(+1d)</span></button>
-                <button type="button" class="btn btn-sm" :disabled="result.correctness !== 'CORRECT'" :class="{ 'is-on': selectedFsrsRating === 3 }" @click="submitRating(3)">{{ t('ep.practice.good') }} <span class="mono">(+3d)</span></button>
-                <button type="button" class="btn btn-sm" :disabled="result.correctness !== 'CORRECT'" :class="{ 'is-on': selectedFsrsRating === 4 }" @click="submitRating(4)">{{ t('ep.practice.easy') }} <span class="mono">(+7d)</span></button>
+                <button type="button" class="btn btn-sm" :class="{ 'is-on': selectedFsrsRating === 1 }" @click="submitRating(1)">{{ t('ep.practice.again') }} <span v-if="ratingIntervalLabel(1)" class="mono">({{ ratingIntervalLabel(1) }})</span></button>
+                <button type="button" class="btn btn-sm" :disabled="result.correctness === 'INCORRECT'" :class="{ 'is-on': selectedFsrsRating === 2 }" @click="submitRating(2)">{{ t('ep.practice.hard') }} <span v-if="ratingIntervalLabel(2)" class="mono">({{ ratingIntervalLabel(2) }})</span></button>
+                <button type="button" class="btn btn-sm" :disabled="result.correctness !== 'CORRECT'" :class="{ 'is-on': selectedFsrsRating === 3 }" @click="submitRating(3)">{{ t('ep.practice.good') }} <span v-if="ratingIntervalLabel(3)" class="mono">({{ ratingIntervalLabel(3) }})</span></button>
+                <button type="button" class="btn btn-sm" :disabled="result.correctness !== 'CORRECT'" :class="{ 'is-on': selectedFsrsRating === 4 }" @click="submitRating(4)">{{ t('ep.practice.easy') }} <span v-if="ratingIntervalLabel(4)" class="mono">({{ ratingIntervalLabel(4) }})</span></button>
               </div>
               <p v-if="fsrsRatingStatus" class="hint">{{ fsrsRatingStatus }}</p>
+            </div>
+
+            <div
+              v-if="canAdjustEasy"
+              class="fsrs-adjust"
+            >
+              <span class="hint">{{ t('ep.practice.adjust_easy_hint') }}</span>
+              <button type="button" class="btn btn-sm btn-quiet" @click="submitRating(4)">
+                {{ t('ep.practice.adjust_easy') }}
+                <span v-if="ratingIntervalLabel(4)" class="mono">({{ ratingIntervalLabel(4) }})</span>
+              </button>
             </div>
 
             <div class="ai-entry">
@@ -778,6 +789,38 @@ const showHelpTip = ref(false)
 const slideTransition = ref('slide-next')
 const selectedFsrsRating = ref(null)
 const fsrsRatingStatus = ref('')
+// Server-calculated FSRS intervals for the four ratings, keyed by rating.
+// The backend returns the projection with each answer; never invent one here.
+const ratingPreviews = computed(() => {
+  const map = {}
+  const preview = result.value?.fsrs_preview
+  if (Array.isArray(preview)) {
+    for (const item of preview) {
+      if (item && item.rating) map[item.rating] = Number(item.scheduled_days)
+    }
+  }
+  return map
+})
+
+function ratingIntervalLabel(rating) {
+  const days = ratingPreviews.value[rating]
+  if (!Number.isFinite(days) || days <= 0) return ''
+  return days <= 1
+    ? t('ep.practice.interval_tomorrow')
+    : t('ep.practice.interval_days', { days })
+}
+
+// In ordinary practice the server auto-rates the answer. A learner who found a
+// question trivially easy can still lengthen this interval, but only for a
+// question that already has a card — otherwise the micro-adjust would defeat
+// selective card creation.
+const canAdjustEasy = computed(() => {
+  const current = result.value
+  if (!current || !current.is_objective || current.correctness !== 'CORRECT') return false
+  if (session.value?.mode === 'FSRS' || session.value?.mode === 'MISTAKE') return false
+  if (selectedFsrsRating.value) return false
+  return Boolean(current.has_card)
+})
 const loading = ref(true)
 const submitting = ref(false)
 const answerVersions = ref([])
@@ -2419,6 +2462,17 @@ function handleRestartPractice() {
 .fsrs-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .fsrs-buttons .btn.is-on { border-color: var(--brand); color: var(--brand); background: var(--brand-soft); }
 .fsrs-buttons .mono { color: var(--ink-3); font-size: 12px; }
+.fsrs-adjust {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--line);
+}
+.fsrs-adjust .hint { max-width: 46ch; }
 
 /* ---------- AI (secondary) ---------- */
 .ai-entry {

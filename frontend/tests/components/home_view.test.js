@@ -32,6 +32,7 @@ vi.mock('../../src/api/exams', () => ({
   startExam: vi.fn(),
   listProfiles: vi.fn().mockResolvedValue([]),
   getBlueprint: vi.fn().mockResolvedValue(null),
+  listExamHistory: vi.fn().mockResolvedValue([]),
 }))
 
 vi.mock('../../src/api/practice', () => ({
@@ -51,6 +52,7 @@ vi.mock('../../src/api/learning', () => ({
   getLearningSummary: vi.fn().mockResolvedValue({}),
   getLearningTrends: vi.fn().mockResolvedValue(null),
   getStudyPlan: vi.fn(async () => mockState.plan),
+  getTodayQueue: vi.fn(async () => mockState.queue ?? null),
 }))
 
 vi.mock('../../src/api/ai', () => ({

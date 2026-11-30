@@ -22,6 +22,7 @@ vi.mock('../../src/api/exams', () => ({
   getBlueprint: vi.fn(),
   saveBlueprint: vi.fn(),
   startExam: vi.fn(),
+  listExamHistory: vi.fn().mockResolvedValue([]),
 }))
 
 vi.mock('../../src/api/practice', () => ({
