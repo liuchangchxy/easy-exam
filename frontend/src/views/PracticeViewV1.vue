@@ -394,6 +394,17 @@
               </button>
             </div>
 
+            <div
+              v-if="canAddToReview"
+              class="fsrs-adjust"
+              data-testid="add-to-review"
+            >
+              <span class="hint">{{ t('ep.practice.add_to_review_hint') }}</span>
+              <button type="button" class="btn btn-sm btn-quiet" @click="submitRating(3)">
+                {{ t('ep.practice.add_to_review') }}
+              </button>
+            </div>
+
             <div class="ai-entry">
               <div class="ai-entry-text">
                 <span class="ai-entry-title"><LinearIcon name="cpu" :size="14" />{{ t('ep.practice.ai_title') }}</span>
@@ -820,6 +831,16 @@ const canAdjustEasy = computed(() => {
   if (session.value?.mode === 'FSRS' || session.value?.mode === 'MISTAKE') return false
   if (selectedFsrsRating.value) return false
   return Boolean(current.has_card)
+})
+
+// A clean first-time correct answer deliberately creates no card. The learner
+// can still decide the question was a guess or worth reviewing and add it.
+const canAddToReview = computed(() => {
+  const current = result.value
+  if (!current || !current.is_objective || current.correctness !== 'CORRECT') return false
+  if (session.value?.mode === 'FSRS' || session.value?.mode === 'MISTAKE') return false
+  if (selectedFsrsRating.value) return false
+  return current.has_card === false
 })
 const loading = ref(true)
 const submitting = ref(false)

@@ -138,6 +138,37 @@
           </div>
         </section>
 
+        <!-- Learning -->
+        <section v-else-if="activeSection === 'learning'" class="settings-section">
+          <div class="settings-section-head">
+            <h2>{{ t('ep.settings.nav_learning') }}</h2>
+            <p>{{ t('ep.settings.learning_note') }}</p>
+          </div>
+          <div class="settings-fields">
+            <label class="field">
+              <span class="label">{{ t('ep.settings.daily_minutes') }}</span>
+              <input v-model.number="learningPreferences.daily_minutes" class="input" type="number" min="5" max="600" step="5" />
+              <span class="hint">{{ t('ep.settings.daily_minutes_hint') }}</span>
+            </label>
+            <label class="field">
+              <span class="label">{{ t('ep.settings.daily_new_limit') }}</span>
+              <input v-model.number="learningPreferences.daily_new_limit" class="input" type="number" min="0" max="500" step="1" />
+              <span class="hint">{{ t('ep.settings.daily_new_limit_hint') }}</span>
+            </label>
+          </div>
+          <div class="notice info settings-note">
+            <LinearIcon name="info" :size="15" />
+            <span>{{ t('ep.settings.learning_boundary') }}</span>
+          </div>
+          <div class="bank-actions" style="margin-top: 18px">
+            <span v-if="preferencesSaved" class="hint">{{ t('ep.settings.saved') }}</span>
+            <span class="spacer"></span>
+            <button type="button" class="btn btn-primary" :disabled="savingPreferences" @click="saveLearningPreferences">
+              {{ savingPreferences ? t('ep.common.loading') : t('ep.common.save') }}
+            </button>
+          </div>
+        </section>
+
         <!-- AI -->
         <section v-else-if="activeSection === 'ai'" class="settings-section">
           <div class="settings-section-head">
@@ -381,6 +412,7 @@ import { useToast } from '../composables/useToast.js'
 import { useTheme } from '../composables/useTheme.js'
 import { DENSITY_STORAGE_KEY, normalizeDensityPreference, restoreDensityPreference } from '../composables/density.js'
 import { getAiConfig, updateAiConfig, testAiConfig } from '../api/ai'
+import { getPreferences, updatePreferences } from '../api/users'
 import { listSessions, revokeOtherSessions } from '../api/admin'
 import pkg from '../../package.json'
 
@@ -398,10 +430,46 @@ const { mode, setMode, palette, palettes, setPalette } = useTheme()
 const { confirm: confirmAction } = useConfirm()
 const toast = useToast()
 
+const learningPreferences = ref({ daily_minutes: 30, daily_new_limit: 20 })
+const savingPreferences = ref(false)
+const preferencesSaved = ref(false)
+
+async function loadPreferences() {
+  try {
+    learningPreferences.value = await getPreferences(props.token)
+  } catch (_) {
+    // Keep defaults; the inputs remain editable and the save surfaces errors.
+  }
+}
+
+async function saveLearningPreferences() {
+  const minutes = Number(learningPreferences.value.daily_minutes)
+  const newLimit = Number(learningPreferences.value.daily_new_limit)
+  if (!Number.isInteger(minutes) || minutes < 5 || minutes > 600
+    || !Number.isInteger(newLimit) || newLimit < 0 || newLimit > 500) {
+    toast.error(t('ep.settings.learning_invalid'))
+    return
+  }
+  savingPreferences.value = true
+  preferencesSaved.value = false
+  try {
+    learningPreferences.value = await updatePreferences(props.token, {
+      daily_minutes: minutes,
+      daily_new_limit: newLimit,
+    })
+    preferencesSaved.value = true
+  } catch (err) {
+    toast.error(err.detail || err.message)
+  } finally {
+    savingPreferences.value = false
+  }
+}
+
 const DEFAULT_SECTION = 'appearance'
 const SECTION_QUERY = {
   appearance: 'appearance',
   language: 'language',
+  learning: 'learning',
   ai: 'ai',
   web: 'network',
   account: 'account',
@@ -460,9 +528,10 @@ const density = ref('balanced')
 const NAV_ITEM_ORDER = {
   appearance: 2,
   language: 3,
-  account: 4,
-  instance: 6,
-  ai: 8,
+  learning: 4,
+  account: 5,
+  instance: 7,
+  ai: 9,
   web: 9,
   about: 11,
 }
@@ -471,6 +540,7 @@ const navItems = computed(() => {
   const items = [
     { key: 'appearance', label: 'ep.settings.nav_appearance', icon: 'sun' },
     { key: 'language', label: 'ep.settings.nav_language', icon: 'globe' },
+    { key: 'learning', label: 'ep.settings.nav_learning', icon: 'book' },
     { key: 'ai', label: 'ep.settings.nav_ai', icon: 'cpu' },
     { key: 'web', label: 'ep.settings.nav_web', icon: 'link' },
     { key: 'account', label: 'ep.settings.nav_account', icon: 'user' },
@@ -772,6 +842,7 @@ async function testConnection(kind) {
 onMounted(() => {
   restoreDensity()
   loadConfig()
+  loadPreferences()
 })
 </script>
 

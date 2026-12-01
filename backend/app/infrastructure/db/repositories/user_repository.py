@@ -84,6 +84,28 @@ class UserRepository:
             ).fetchall()
             return [dict(row) for row in rows]
 
+    def get_preferences(self, user_id: str) -> dict:
+        with transaction(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT COALESCE(daily_minutes, 30) AS daily_minutes, "
+                "COALESCE(daily_new_limit, 20) AS daily_new_limit FROM users WHERE id = ?",
+                (user_id,),
+            ).fetchone()
+            if not row:
+                return {"daily_minutes": 30, "daily_new_limit": 20}
+            return {
+                "daily_minutes": int(row["daily_minutes"]),
+                "daily_new_limit": int(row["daily_new_limit"]),
+            }
+
+    def update_preferences(self, user_id: str, daily_minutes: int, daily_new_limit: int) -> dict:
+        with transaction(self.db_path) as conn:
+            conn.execute(
+                "UPDATE users SET daily_minutes = ?, daily_new_limit = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (int(daily_minutes), int(daily_new_limit), user_id),
+            )
+        return self.get_preferences(user_id)
+
     def search(self, prefix: str, exclude_user_id: str | None = None, limit: int = 10) -> list[dict]:
         clean = str(prefix or "").strip().lower()
         if not clean:

@@ -5,7 +5,7 @@ EXAM_TIME_EXPIRED = "EXAM_TIME_EXPIRED"
 
 
 class ExamTimeExpiredError(ValueError):
-    """An answer/draft arrived after the exam deadline (plus grace window).
+    """An answer/draft arrived after the exam deadline.
 
     The server must never extend the deadline or score answers that arrived
     late. The stable ``EXAM_TIME_EXPIRED`` marker lets the client treat this as
@@ -93,11 +93,13 @@ class PracticeService:
                 candidate_questions.append(item)
 
         # EE-001: Dynamic exam blueprint assembly and section-based question selection
+        blueprint_dict = None
         if blueprint_id and self.exams:
             saved_bp = self.exams.get_blueprint(user_id, blueprint_id)
             if saved_bp and saved_bp.get("blueprint"):
                 from backend.app.domain.exams.blueprint import select_questions_by_blueprint
-                candidate_questions = select_questions_by_blueprint(candidate_questions, saved_bp["blueprint"], total_questions)
+                blueprint_dict = saved_bp["blueprint"]
+                candidate_questions = select_questions_by_blueprint(candidate_questions, blueprint_dict, total_questions)
 
         if question_ids is not None:
             allowed_map = {q["id"]: q for q in candidate_questions}
@@ -127,6 +129,10 @@ class PracticeService:
         session_config["bank_ids"] = requested_banks
         if record_mistakes is not None:
             session_config["record_mistakes"] = record_mistakes
+        elif mode == "EXAM" and blueprint_dict and "record_mistakes" in blueprint_dict:
+            # Persist the blueprint's learning-impact choice on the session so
+            # stats, new-question usage and review scheduling share one source.
+            session_config["record_mistakes"] = bool(blueprint_dict["record_mistakes"])
 
         return self.practices.create_session(
             user_id, bank_id, mode, len(selected), time_limit, exam_profile_id, blueprint_id, question_refs,
@@ -187,7 +193,9 @@ class PracticeService:
             elapsed_sec = (datetime.now(timezone.utc) - created_dt).total_seconds()
         except Exception:
             return False
-        return elapsed_sec > limit_sec + 60
+        # The answer window ends at the deadline. The server never extends it,
+        # so a delayed or offline draft cannot keep scoring after time is up.
+        return elapsed_sec >= limit_sec
 
     def _check_exam_timeout(self, session: dict):
         if self._exam_expired(session):
@@ -516,9 +524,9 @@ class PracticeService:
             if a.get("correctness") == "CORRECT"
             and str(a.get("type", "SINGLE")).upper() not in {"ESSAY", "SHORT_ANSWER", "SUBJECTIVE"}
         )
-        accuracy = round(correct_count / max(1, objective_total) * 100, 2) if objective_total > 0 else 0.0
-        answered_accuracy = round(answered_correct_count / answered_objective_count * 100, 2) if answered_objective_count > 0 else 0.0
-        score_rate = round(grading["score"] / objective_full_score * 100, 2) if objective_full_score > 0 else 0.0
+        accuracy = round(correct_count / objective_total * 100, 2) if objective_total > 0 else None
+        answered_accuracy = round(answered_correct_count / answered_objective_count * 100, 2) if answered_objective_count > 0 else None
+        score_rate = round(grading["score"] / objective_full_score * 100, 2) if objective_full_score > 0 else None
         report = {
             "session_id": session_id,
             "bank_id": session["bank_id"],

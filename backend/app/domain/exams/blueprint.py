@@ -27,7 +27,8 @@ def select_questions_by_blueprint(
     - chapter_id: chapter identifier
     - difficulty: target difficulty (1-5)
 
-    Gracefully degrades if not enough matching questions exist in a section.
+    A blueprint is a contract: if the bank cannot fill a quota, assembly fails
+    explicitly instead of silently changing the type mix or per-question marks.
     """
     sections = blueprint.get("sections")
     if not sections:
@@ -77,20 +78,12 @@ def select_questions_by_blueprint(
             selected.append({**p, "points": sec_points})
             selected_ids.add(p["id"])
 
-    # If target total questions hasn't been reached (either from total_questions or sum of section counts),
-    # gracefully degrade by drawing remaining questions from candidates if allowed or in fallback mode.
-    target_total = requested_total if requested_total > 0 else sum(int(s.get("count") or 0) for s in sections)
+    section_total = sum(int(s.get("count") or 0) for s in sections)
+    target_total = min(requested_total, section_total) if requested_total > 0 else section_total
     if target_total > len(selected):
-        # Check if fallback is explicitly allowed or default to graceful fallback when not specified
-        allow_fallback = bool(blueprint.get("allow_fallback", True))
-        if allow_fallback:
-            for q in candidate_questions:
-                if q["id"] not in selected_ids:
-                    selected.append({**q, "points": 1.0})
-                    selected_ids.add(q["id"])
-                    if len(selected) >= target_total:
-                        break
-        else:
-            raise ValueError(f"蓝图题目配比不足: 期望 {target_total} 道，实际仅匹配到 {len(selected)} 道")
+        raise ValueError(
+            f"蓝图题目配比不足：按题型/章节/标签需要 {target_total} 道，题库实际仅匹配到 {len(selected)} 道；"
+            "请补充题目或调整蓝图配额，系统不会静默改变题型配比与分值"
+        )
 
     return selected

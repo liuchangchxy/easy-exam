@@ -77,17 +77,17 @@ class LearningService:
         """The deduplicated "today" queue.
 
         One question appears once even if it is due, weak and previously wrong.
-        The queue ranks mistakes/weak first, then due cards, then new material,
-        then consolidation. The daily budget and the new-question limit only
-        trim this recommendation list; the review page always exposes the full
-        due set.
+        Due reviews come first, then mistakes/weak cards that are not yet due,
+        then new material, then consolidation. Due reviews are never truncated
+        by the daily budget; the budget only trims non-due recommendations. The
+        new-question limit only trims new material.
         """
         minutes = max(5, min(int(minutes), 600))
         new_limit = max(0, min(int(new_limit), 500))
         candidates = self.practices.recommendation_candidates(user_id, bank_id, question_type)
 
         ranked = [rank_recommendation(record) for record in candidates]
-        ranked.sort(key=lambda item: (-item["priority"], item.get("last_attempt_at") or "", item["question_id"]))
+        ranked.sort(key=self._today_sort_key)
 
         deduped: dict[str, dict] = {}
         for item in ranked:
@@ -107,23 +107,36 @@ class LearningService:
                 new_kept += 1
             filtered.append(item)
 
-        counts = {"due": 0, "weak": 0, "mistake": 0, "new": 0, "consolidate": 0}
+        seconds_per_question = self.practices.average_attempt_seconds(user_id, bank_id)
+        studied_seconds = self.practices.study_seconds_today(user_id, bank_id)
+        remaining_seconds = max(0, minutes * 60 - studied_seconds)
+        capacity = max(0, remaining_seconds // seconds_per_question)
+        kept: list[dict] = []
+        non_due_kept = 0
         for item in filtered:
+            if item.get("is_due"):
+                # A due review is never dropped because today's budget is spent.
+                kept.append(item)
+                continue
+            if non_due_kept >= capacity:
+                continue
+            kept.append(item)
+            non_due_kept += 1
+
+        counts = {"due": 0, "weak": 0, "mistake": 0, "new": 0, "consolidate": 0}
+        for item in kept:
             category = item["category"]
-            if category == "NEW":
+            if item.get("is_due"):
+                counts["due"] += 1
+            elif category == "NEW":
                 counts["new"] += 1
             elif category == "CONSOLIDATE":
                 counts["consolidate"] += 1
-            elif item.get("is_weak_flagged") or item.get("reason") == "标记薄弱":
+            elif category == "WEAK":
                 counts["weak"] += 1
-            elif item.get("is_due"):
-                counts["due"] += 1
             else:
                 counts["mistake"] += 1
 
-        seconds_per_question = self.practices.average_attempt_seconds(user_id, bank_id)
-        capacity = max(1, (minutes * 60) // seconds_per_question)
-        kept = filtered[:capacity]
         estimated = round(len(kept) * seconds_per_question / 60)
         items = [
             {
@@ -142,6 +155,15 @@ class LearningService:
             }
             for item in kept
         ]
+        empty_reason = None
+        if not items:
+            if not ordered:
+                empty_reason = "completed"
+            elif not filtered:
+                # Everything available was new and the daily new cap is spent.
+                empty_reason = "new_limit"
+            else:
+                empty_reason = "budget"
         return {
             "bank_id": bank_id,
             "budget_minutes": minutes,
@@ -149,10 +171,22 @@ class LearningService:
             "new_done_today": new_done_today,
             "effective_new_limit": effective_new_limit,
             "seconds_per_question": seconds_per_question,
+            "studied_minutes_today": round(studied_seconds / 60, 1),
+            "budget_remaining_minutes": round(remaining_seconds / 60, 1),
             "queue_total": len(filtered),
             "due_total": sum(1 for item in filtered if item.get("is_due")),
             "counts": counts,
             "truncated": len(filtered) > len(kept),
             "estimated_minutes": estimated,
+            "empty_reason": empty_reason,
             "items": items,
         }
+
+    @staticmethod
+    def _today_sort_key(item: dict) -> tuple:
+        """Due first, then not-yet-due weak/mistakes, new, consolidation."""
+        if item.get("is_due"):
+            return (0, item.get("due_at") or "", -item["priority"], item["question_id"])
+        category = item.get("category")
+        rank = {"WEAK": 1, "NEW": 2, "CONSOLIDATE": 3}.get(category, 2)
+        return (rank, "", -item["priority"], item["question_id"])

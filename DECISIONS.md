@@ -163,7 +163,7 @@
 - **核心决策**：
   1. **模考防作弊动态脱敏**：在 `QuestionRepository` 查询层检查当前用户是否存在活跃未完成模考会话，若是则动态清空标准答案与官方解析，防止通过普通题目详情或列表接口泄题；
   2. **模考 FSRS 与错题隔离**：模考会话单题提交禁止推进 `fsrs_cards` 复习调度，并严格遵循会话 `record_mistakes` 开关；
-  3. **服务端硬限时**：`PracticeService` 引入 `_check_exam_timeout` 校验（限时 + 60s 宽限），超时严格拒绝作答与草稿同步（HTTP 409），终结纯前端倒计时漏洞；
+  3. **服务端硬限时**：`PracticeService` 引入 `_check_exam_timeout` 校验，到达 `time_limit` 即锁定作答与草稿同步（HTTP 409），在线时由客户端自动交卷、离线时保留待交卷状态；服务端不延长截止时间；
   4. **导入健壮性**：表格导入修复 1~5 难度离散映射，缺失/无法识别规范映射为 0（未分级）；PDF 导入对 `UNCERTAIN` 置信度题目强制拒绝直接批量入库，收敛至校对草稿箱；
   5. **学习趋势指标科学收敛**：弱项统计限定题目最新版本号 `MAX(version_number)`；到期复习统计排除已斩杀题目；学习完成率仅统计 `s.mode = 'FSRS'`；客观正确率基线完全剥离主观题；
   6. **题库元数据安全与完整性**：章节与标签补全修改与删除 REST 路由，施加 ADMIN/EDITOR 权限校验与循环父级检查；
@@ -683,7 +683,8 @@
 
 ### [2026-11-13] 防篡改门禁：同一文件里原样重放的断言不算篡改
 
-- **触发背景**：`frontend/tests/components/import_view.test.js` 在 P1 提交时带入了 480 行 CRLF。CI 的 `git diff --check` 把行尾 `` 判为 trailing whitespace，是必需检查 `Whitespace & Guard Checks` 的红灯。把文件规范化为 LF 后，本地 `guard_test_tampering.py` 又把"整份文件同时出现在删除侧与新增侧"误判为删除断言，导致无法提交。
+- **触发背景**：`frontend/tests/components/import_view.test.js` 在 P1 提交时带入了 480 行 CRLF。CI 的 `git diff --check` 把行尾 `
+` 判为 trailing whitespace，是必需检查 `Whitespace & Guard Checks` 的红灯。把文件规范化为 LF 后，本地 `guard_test_tampering.py` 又把"整份文件同时出现在删除侧与新增侧"误判为删除断言，导致无法提交。
 - **核心决策**：
   1. **门禁按"内容是否仍在"判断，而不是按"是否出现过 - 行"判断**：解析 diff 时收集被删除的断言行与新增行；同一文件内如果存在逐字相同的新增行，就视为原样保留。逐字改写（`toBe(1)` → `toBeTruthy()`）或真正删除仍然拦截。
   2. **只修解析、不放开关键词、不引入 allowlist**：断言关键词、测试文件识别、退出码语义都不变；新增 `tests/test_guard_checks.py::TamperGuardDiffAnalysisTest` 四条变体（换行规范化、真删除、改写、只删两条中的一条）锁定红绿行为。
@@ -705,3 +706,17 @@
   8. **保留显式交卷**：未采用后台自动结算。到点后仍由用户在明确提示下提交，避免静默交卷改写学习状态；交卷方式记为 `timeout`。
 - **对应 SPEC 章节**：§3.2、§3.3、§4.2。
 - **影响范围**：`backend/app/{domain/exams/{blueprint,grading}.py,application/{practice_service,learning_service}.py,infrastructure/db/repositories/{practice,exam,question}_repository.py,api/routes/{exams,learning,practice}.py}`、`frontend/src/{api/{exams,learning,practice}.js,views/{HomeView,ExamCenterView,PracticeViewV1}.vue,features/exam/ExamView.vue,locales/ep-{zh-CN,en-US}.js,locales/{zh-CN,en-US}.json}`、`tests/test_p3_product_slices.py`（新）。
+
+### [2026-12-01] 业务收口：今日到期优先、到点自动交卷、章节导入与设置持久化
+
+- **触发背景**：两轮独立审查发现正式产品仍存在推荐顺序、预算口径、复习建卡、模考到点、统计隔离与章节回导等真实业务缺口。本轮按用户新确认的规则收口，并显式取代 2026-11-30 中「保留显式交卷」的旧裁定。
+- **核心决策**：
+  1. **今日队列到期优先**：顺序改为到期、未到期错题/薄弱、新题、巩固；到期项不被每日预算截断。预算扣除当天已完成学习量，新题上限只截断新题；预算与新题上限通过 `GET/PUT /users/preferences` 按账号持久化。空队列必须显示真实完成/预算/新题上限状态，前端不得回退到旧周计划或整库刷题。
+  2. **复习建卡与旧评级保护**：首次答对仍默认不建卡，但练习结果提供「加入复习」主动建卡；已有卡的正确复习自动推进；旧会话后提交的评级在卡片已有更新复习时间时只记录反馈，不再回滚调度。
+  3. **模考规则**：蓝图配额不足显式返回 422，不再静默补题；支持 `time_limit=0` 不限时与 `floor_zero` 负分保底；无客观题时得分率/正确率为 `null`，前端显示「不适用」；答题页显示每题分值。
+  4. **到点锁定与自动交卷**：服务端到达 `time_limit` 即拒绝作答与草稿（不再保留 60s 答题宽限）；在线客户端到点自动走正常交卷，离线时保留本机待交卷与冲突恢复。旧测试 `exam_view.test.js` 中「绝不自动交卷」的两条断言已按新规则标记为 `it.skip` 并保留原文，同文件新增自动交卷回归测试；`home_view.test.js` 中两条旧周计划启动断言同理保留并跳过。
+  5. **统计隔离**：`record_mistakes=false` 的模考保留 `result_json` 与考试历史，但不写入学习记录/错题/FSRS，也不进入学习汇总、趋势、新题消耗与平均用时。
+  6. **趋势与诊断**：基线改为与近期窗口等长的前一段窗口，并返回 `daily` 每日序列；复习诊断页展示每日作答。
+  7. **章节导入导出**：CSV/Excel 增加章节列；导入映射新增 `chapter`，章节按名称映射为题库章节而不是标签；JSON 回导同样保留 `chapter_name`。导入向导新增「章节」映射项。
+- **对应 SPEC 章节**：§3.2、§3.3、§4.2、§5。
+- **影响范围**：见本轮提交文件清单。

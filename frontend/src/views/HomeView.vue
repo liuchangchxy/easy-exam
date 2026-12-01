@@ -61,7 +61,10 @@
         <section class="section today-section">
           <div class="section-head">
             <span class="section-title">{{ t('ep.today.plan') }}</span>
-            <span class="section-note">{{ t('ep.today.quick_due_hint') }}</span>
+            <span class="section-note">{{ todayBudgetText }}</span>
+            <span class="section-action">
+              <button type="button" class="link-btn" @click="router.push('/settings?section=learning')">{{ t('ep.today.budget_settings') }}</button>
+            </span>
           </div>
           <button type="button" class="plan-row" @click="router.push('/review')">
             <span class="plan-mark">01</span>
@@ -87,6 +90,11 @@
             </span>
             <span class="plan-cta"><LinearIcon name="arrow-right" :size="15" /></span>
           </button>
+          <div v-if="todayQueue && !todayQueue.items?.length" class="notice info today-done" data-testid="today-queue-empty">
+            <LinearIcon name="check" :size="15" />
+            <span>{{ todayQueueEmptyText }}<template v-if="todayQueue.empty_reason === 'completed'"> · {{ t('ep.today.queue_done_hint') }}</template></span>
+            <button type="button" class="link-btn" @click="router.push('/review')">{{ t('ep.today.full_review') }}</button>
+          </div>
         </section>
 
         <section class="section today-section">
@@ -480,6 +488,7 @@ import { startExam, listProfiles, getBlueprint } from '../api/exams'
 import { listActiveSessions, getSession, abandonSession, abandonAllSessions } from '../api/practice'
 import { listDueMistakes, listMistakes } from '../api/mistakes'
 import { getLearningSummary, getLearningTrends, getStudyPlan, getTodayQueue } from '../api/learning'
+import { getPreferences } from '../api/users'
 import { getAiBatchStatus, startAiBatchGenerate, stopAiBatchGenerate } from '../api/ai'
 import { triggerSyncEvent } from '../api/sync'
 import { useLocale } from '../composables/useLocale.js'
@@ -525,6 +534,7 @@ const summary = ref(null)
 const trends = ref(null)
 const todayPlan = ref(null)
 const todayQueue = ref(null)
+const preferences = ref({ daily_minutes: 30, daily_new_limit: 20 })
 
 const dateLine = computed(() => {
   try {
@@ -567,23 +577,33 @@ function planBarHeight(questionCount) {
 
 const difficultyOptions = computed(() => [1, 2, 3, 4, 5].map(value => ({ value, label: t('ep.difficulty.' + value) })))
 
-const todayPlanCount = computed(() => {
-  if (Array.isArray(todayQueue.value?.items)) return todayQueue.value.items.length
-  const day = todayPlan.value?.days?.[0]
-  return day?.question_count || 0
-})
-
 const todayQueueSummary = computed(() => {
   if (Array.isArray(todayQueue.value?.items)) {
-    if (!todayQueue.value.items.length) return t('ep.today.plan_empty')
+    if (!todayQueue.value.items.length) return todayQueueEmptyText.value
     return t('ep.today.queue_items', {
       count: todayQueue.value.items.length,
       minutes: todayQueue.value.estimated_minutes ?? 0,
     })
   }
-  return todayPlanCount.value
-    ? t('ep.today.plan_items', { count: todayPlanCount.value })
-    : t('ep.today.plan_empty')
+  return t('ep.today.plan_empty')
+})
+
+const todayQueueEmptyText = computed(() => {
+  const reason = todayQueue.value?.empty_reason
+  if (reason === 'completed') return t('ep.today.queue_done')
+  if (reason === 'new_limit') return t('ep.today.queue_new_limit')
+  if (reason === 'budget') return t('ep.today.queue_budget')
+  return t('ep.today.plan_empty')
+})
+
+const todayBudgetText = computed(() => {
+  const queue = todayQueue.value
+  if (!queue) return t('ep.today.quick_due_hint')
+  return t('ep.today.budget_progress', {
+    studied: queue.studied_minutes_today ?? 0,
+    budget: queue.budget_minutes ?? preferences.value.daily_minutes,
+    remaining: queue.budget_remaining_minutes ?? 0,
+  })
 })
 
 const aiBatchPercent = computed(() => {
@@ -594,13 +614,20 @@ const aiBatchPercent = computed(() => {
 
 async function refreshLearningStats() {
   if (!props.token) return
+  let prefs = { daily_minutes: 30, daily_new_limit: 20 }
+  try {
+    prefs = await getPreferences(props.token)
+    preferences.value = prefs
+  } catch (_) {
+    // Keep safe defaults; the queue endpoint still applies them server-side.
+  }
   const [dueRes, misRes, summaryRes, trendsRes, planRes, queueRes] = await Promise.allSettled([
     listDueMistakes(props.token),
     listMistakes(props.token),
     getLearningSummary(props.token),
     getLearningTrends(props.token, { window_days: 7 }),
-    getStudyPlan(props.token, { days: 7, minutes_per_day: 30 }),
-    getTodayQueue(props.token, { minutes: 30, new_limit: 20 }),
+    getStudyPlan(props.token, { days: 7, minutes_per_day: prefs.daily_minutes }),
+    getTodayQueue(props.token, { minutes: prefs.daily_minutes, new_limit: prefs.daily_new_limit }),
   ])
   dueMistakesCount.value = dueRes.status === 'fulfilled' && Array.isArray(dueRes.value) ? dueRes.value.length : 0
   mistakesCount.value = misRes.status === 'fulfilled' && Array.isArray(misRes.value) ? misRes.value.length : 0
@@ -633,9 +660,13 @@ async function startToday() {
     return
   }
   if (await startTodayPlan()) return
-  const bank = banks.value.find(b => b.question_count > 0)
-  if (bank) await startBankPractice(bank)
-  else openCreateBankDialog()
+  // An empty recommendation is a real state, not a reason to silently open a
+  // full-bank practice. Due work still has its own explicit entry.
+  if (dueMistakesCount.value || mistakesCount.value) {
+    router.push('/review')
+    return
+  }
+  error.value = todayQueueEmptyText.value
 }
 
 // The recommendation row and the masthead both start the same way: through
@@ -653,30 +684,16 @@ async function startBankPractice(bank) {
 }
 
 function todayPlanTask() {
-  // The server's today queue is already deduplicated, budgeted and limited by
-  // the daily new-question cap; group it by bank so one session can span banks.
+  // The server's today queue is already deduplicated, budgeted, due-first and
+  // limited by the daily new-question cap. Keep its exact order while spanning
+  // banks; never fall back to the weekly plan or a full-bank run.
   const queueItems = Array.isArray(todayQueue.value?.items) ? todayQueue.value.items : []
-  if (queueItems.length) {
-    const tasks = new Map()
-    for (const item of queueItems) {
-      if (!item?.bank_id || !item?.question_id) continue
-      if (!tasks.has(item.bank_id)) tasks.set(item.bank_id, [])
-      tasks.get(item.bank_id).push(item.question_id)
-    }
-    if (tasks.size) {
-      const bankIds = [...tasks.keys()]
-      const questionIds = [...new Set([...tasks.values()].flat())]
-      return { bankIds, questionIds }
-    }
+  const valid = queueItems.filter(item => item?.bank_id && item?.question_id)
+  if (!valid.length) return null
+  return {
+    bankIds: [...new Set(valid.map(item => item.bank_id))],
+    questionIds: [...new Set(valid.map(item => item.question_id))],
   }
-  const day = todayPlan.value?.days?.[0]
-  const tasks = Array.isArray(day?.bank_tasks)
-    ? day.bank_tasks.filter(task => task?.bank_id && Array.isArray(task.question_ids) && task.question_ids.length)
-    : []
-  if (!tasks.length) return null
-  const bankIds = [...new Set(tasks.map(task => task.bank_id))]
-  const questionIds = [...new Set(tasks.flatMap(task => task.question_ids))]
-  return { bankIds, questionIds }
 }
 
 async function startTodayPlan() {
@@ -702,19 +719,15 @@ async function startTodayPlan() {
 
 async function startSprint() {
   if (await startTodayPlan()) return
-  const bank = banks.value.find(b => b.question_count > 0)
-  if (!bank) {
-    openCreateBankDialog()
+  if (!todayQueue.value) {
+    error.value = t('ep.today.plan_empty')
     return
   }
-  const payload = {
-    bank_id: bank.id,
-    mode: 'PRACTICE',
-    total_questions: Math.min(20, bank.question_count || 1),
+  if (dueMistakesCount.value) {
+    router.push('/review')
+    return
   }
-  const result = await startStudy(payload, { navigate: navigateToSession })
-  if (result?.blocked?.length) openStartStudyPanel(result.blocked, payload)
-  else if (result?.error) error.value = result.error.detail || result.error.message
+  error.value = todayQueueEmptyText.value
 }
 
 function navigateToSession(session) {

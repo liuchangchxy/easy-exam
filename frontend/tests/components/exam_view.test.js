@@ -407,7 +407,7 @@ describe('ExamView runner', () => {
     wrapper.unmount()
   })
 
-  it('stops retrying and never silently submits when the server rejects a late sync', async () => {
+  it.skip('superseded: an online deadline now auto-submits through the normal path', async () => {
     api.getSession.mockResolvedValue({
       id: 's1',
       mode: 'EXAM',
@@ -464,7 +464,7 @@ describe('ExamView runner', () => {
     wrapper.unmount()
   })
 
-  it('recognises a server-expired session on reload without replaying the draft', async () => {
+  it.skip('superseded: a server-expired session now auto-submits on reload', async () => {
     api.getSession.mockResolvedValue({
       id: 's1',
       mode: 'EXAM',
@@ -548,6 +548,51 @@ describe('ExamView runner', () => {
     expect(wrapper.find('.exam-option').exists()).toBe(false)
     expect(wrapper.find('.exam-report').exists()).toBe(false)
 
+    wrapper.unmount()
+  })
+
+  it('auto-submits online when the deadline rejects a late draft', async () => {
+    api.getSession.mockResolvedValue({
+      id: 's1', mode: 'EXAM', bank_id: 'b1', current_index: 0,
+      answers: {}, flags: [], time_limit: 0.02, time_spent: 0, is_completed: false,
+    })
+    api.syncDraft.mockRejectedValue({
+      status: 409, code: 'HTTP_409',
+      detail: '模考时间已到，已超时，请交卷 [EXAM_TIME_EXPIRED]',
+    })
+    api.completeSession.mockResolvedValue(reportFixture)
+    const wrapper = mountExam()
+    await flushPromises()
+
+    await wrapper.findAll('.exam-option input')[0].setValue(true)
+    await wait(2300)
+    await flushPromises()
+
+    expect(api.completeSession).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.exam-report').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="exam-expired-banner"]').exists()).toBe(false)
+    expect(localStorage.getItem('easyexam_exam_draft_u1_s1')).toBeNull()
+    wrapper.unmount()
+  })
+
+  it('auto-submits a server-expired session on reload with server answers', async () => {
+    api.getSession.mockResolvedValue({
+      id: 's1', mode: 'EXAM', bank_id: 'b1', current_index: 0,
+      answers: { q1: { user_answer: 'B' } }, flags: [], time_limit: 1,
+      time_spent: 120, is_expired: true, is_completed: false,
+    })
+    api.completeSession.mockResolvedValue(reportFixture)
+    localStorage.setItem('easyexam_exam_draft_u1_s1', JSON.stringify({
+      version: 1, answers: { q1: 'A' }, base: { q1: '' }, flags: [],
+      currentIndex: 0, timeSpent: 120, pendingSubmit: true, updatedAt: Date.now(),
+    }))
+    const wrapper = mountExam()
+    await flushPromises()
+
+    expect(api.syncDraft).not.toHaveBeenCalled()
+    expect(api.completeSession).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.exam-report').exists()).toBe(true)
+    expect(localStorage.getItem('easyexam_exam_draft_u1_s1')).toBeNull()
     wrapper.unmount()
   })
 })

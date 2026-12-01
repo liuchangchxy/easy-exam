@@ -250,7 +250,8 @@
           <input id="setup-total" v-model.number="setup.total" type="number" min="1" :max="setupMax" />
         </label>
         <label>{{ t('ep.exam.time') }}
-          <input id="setup-minutes" v-model.number="setup.minutes" type="number" min="1" max="600" />
+          <input id="setup-minutes" v-model.number="setup.minutes" type="number" min="0" max="600" />
+          <span class="hint">{{ t('ep.exam.untimed_hint') }}</span>
         </label>
         <label class="setup-check">
           <input v-model="setup.recordMistakes" type="checkbox" />
@@ -294,6 +295,11 @@
             <span class="label">{{ t('ep.exam.blueprint_negative') }}</span>
             <input id="bp-negative" v-model.number="bpForm.negative_mark" class="input" type="number" min="0" max="5" step="0.5" />
           </label>
+          <label class="setup-check bp-floor">
+            <input v-model="bpForm.floor_zero" type="checkbox" />
+            <span>{{ t('ep.exam.floor_zero') }}</span>
+          </label>
+          <p class="hint bp-floor-hint">{{ t('ep.exam.floor_zero_hint') }}</p>
         </div>
 
         <div class="rule-label" style="margin: 20px 0 8px">{{ t('ep.exam.blueprint_chapters') }}</div>
@@ -414,7 +420,7 @@ const setupError = ref('')
 const setup = ref({ bankId: '', profileId: '', total: 50, minutes: 120, recordMistakes: true })
 
 const editingProfile = ref(null)
-const bpForm = ref({ negative_mark: 0, sections: [] })
+const bpForm = ref({ negative_mark: 0, floor_zero: false, sections: [] })
 const bpMeta = ref({})
 const bpError = ref('')
 const bpLoaded = ref(false)
@@ -436,7 +442,7 @@ const setupValid = computed(() => {
   const minutes = Number(setup.value.minutes)
   return !!setup.value.bankId
     && Number.isInteger(n) && n >= 1 && n <= setupMax.value
-    && Number.isInteger(minutes) && minutes >= 1 && minutes <= 600
+    && Number.isInteger(minutes) && minutes >= 0 && minutes <= 600
 })
 
 const bpTotal = computed(() => bpForm.value.sections.reduce((sum, s) => sum + (Number(s.count) || 0), 0))
@@ -448,6 +454,7 @@ const bpFullScore = computed(() => bpForm.value.sections.reduce(
 function blueprintSnapshot() {
   return JSON.stringify({
     negative_mark: Number(bpForm.value.negative_mark) || 0,
+    floor_zero: Boolean(bpForm.value.floor_zero),
     sections: bpForm.value.sections.map(section => ({
       name: section.name || '',
       type: section.type || 'SINGLE',
@@ -588,7 +595,7 @@ function onSetupProfileChange() {
 async function beginExam() {
   if (!setupValid.value) {
     const minutes = Number(setup.value.minutes)
-    setupError.value = Number.isInteger(minutes) && minutes >= 1 && minutes <= 600
+    setupError.value = Number.isInteger(minutes) && minutes >= 0 && minutes <= 600
       ? t('ep.exam.invalid_count', { max: setupMax.value })
       : t('ep.exam.invalid_time')
     return
@@ -628,12 +635,12 @@ async function openBlueprint(profile) {
   bpLoaded.value = false
   bpBaseline.value = ''
   bpMeta.value = {}
-  bpForm.value = { negative_mark: 0, sections: [] }
+  bpForm.value = { negative_mark: 0, floor_zero: false, sections: [] }
   try {
     const bp = await getBlueprint(props.token, profile.id)
     const data = bp?.blueprint || {}
     bpMeta.value = blueprintMetaOf(data)
-    bpForm.value = { negative_mark: Number(data.negative_mark) || 0, sections: blueprintSections(data) }
+    bpForm.value = { negative_mark: Number(data.negative_mark) || 0, floor_zero: Boolean(data.floor_zero), sections: blueprintSections(data) }
     bpLoaded.value = true
     bpBaseline.value = blueprintSnapshot()
   } catch (err) {
@@ -652,7 +659,7 @@ async function openBlueprint(profile) {
 }
 
 function blueprintMetaOf(blueprint) {
-  const { sections: _sections, negative_mark: _negative, ...meta } = blueprint || {}
+  const { sections: _sections, negative_mark: _negative, floor_zero: _floor, ...meta } = blueprint || {}
   return meta
 }
 
@@ -694,6 +701,7 @@ async function saveBp() {
     await saveBlueprint(props.token, editingProfile.value.id, {
       ...bpMeta.value,
       negative_mark: Number(bpForm.value.negative_mark) || 0,
+      floor_zero: Boolean(bpForm.value.floor_zero),
       sections: bpForm.value.sections.map(s => ({
         ...s,
         name: String(s.name || '').trim() || typeName(s.type),

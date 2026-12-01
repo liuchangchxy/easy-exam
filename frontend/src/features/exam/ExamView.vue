@@ -88,9 +88,9 @@
           <p class="report-score-cap">{{ t('ep.exam.score') }}<span v-if="reportFullScore"> · {{ t('ep.exam.objective_full') }}</span></p>
         </div>
         <dl class="report-facts">
-          <div v-if="report.score_rate !== undefined"><dt>{{ t('ep.exam.score_rate') }}</dt><dd class="mono">{{ report.score_rate }}%</dd></div>
-          <div v-if="report.answered_accuracy !== undefined"><dt>{{ t('ep.exam.answered_accuracy') }}</dt><dd class="mono">{{ report.answered_accuracy }}%</dd></div>
-          <div><dt>{{ t('ep.exam.accuracy') }}</dt><dd class="mono">{{ report.accuracy }}%</dd></div>
+          <div><dt>{{ t('ep.exam.score_rate') }}</dt><dd class="mono">{{ formatPercent(report.score_rate) }}</dd></div>
+          <div><dt>{{ t('ep.exam.answered_accuracy') }}</dt><dd class="mono">{{ formatPercent(report.answered_accuracy) }}</dd></div>
+          <div><dt>{{ t('ep.exam.accuracy') }}</dt><dd class="mono">{{ formatPercent(report.accuracy) }}</dd></div>
           <div><dt>{{ t('ep.exam.answered') }}</dt><dd class="mono">{{ report.answered_count }} / {{ report.total_questions }}</dd></div>
           <div><dt>{{ t('ep.exam.finish_via') }}</dt><dd class="mono">{{ finishReasonText }}</dd></div>
           <div><dt>{{ t('ep.exam.time_used') }}</dt><dd class="mono">{{ formatRemainingTime(report.time_spent ?? elapsedSeconds) }}</dd></div>
@@ -189,6 +189,7 @@
           <div class="exam-q-meta">
             <span>{{ t('ep.practice.question_no', { current: currentIndex + 1 }) }}</span>
             <span>{{ formatQuestionTypeName(question.type) }}</span>
+            <span v-if="question.points !== undefined && question.points !== null" class="mono" data-testid="exam-question-points">{{ t('ep.exam.question_points', { points: question.points }) }}</span>
             <span v-if="isFlagged" class="tag warn">{{ t('ep.exam.flagged') }}</span>
           </div>
           <h2 class="exam-stem">{{ question.stem }}</h2>
@@ -550,6 +551,10 @@ function answerButtonClass(questionId, index) {
   const state = answerState(questionId)
   return { current: index === currentIndex.value, answered: state.answered, flagged: state.flagged }
 }
+function formatPercent(value) {
+  return value === null || value === undefined || value === '' ? t('ep.exam.not_applicable') : `${value}%`
+}
+
 function displayAnswer(value) {
   if (Array.isArray(value)) return value.join('、') || t('ui.k0112')
   return value === undefined || value === null || value === '' ? t('ui.k0112') : String(value)
@@ -653,6 +658,11 @@ function enterExpiredState() {
   clearTimeout(draftHandle)
   clearInterval(tickHandle)
   saveLocalExamDraft()
+  // At the deadline the paper locks and, while online, finalises through the
+  // normal submission path with the answers the server already accepted. When
+  // offline, the device copy stays protected and the retry/online handlers
+  // complete it once the connection returns.
+  if (navigator?.onLine !== false) void submitWithServerAnswers()
 }
 
 /**

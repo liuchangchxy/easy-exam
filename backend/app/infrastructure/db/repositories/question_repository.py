@@ -157,6 +157,11 @@ class QuestionRepository:
                 payload.get("answer", ""),
             )
             payload = {**payload, "type": norm_type, "answer": norm_ans, "options": norm_opts}
+            if payload.get("chapter_name") and not payload.get("chapter_id"):
+                payload = {
+                    **payload,
+                    "chapter_id": self._chapter_id_for_name(conn, bank_id, payload["chapter_name"]),
+                }
             if op == "merge":
                 target_qid = op_info["question_id"]
                 if target_qid in active_exam_qids:
@@ -291,6 +296,33 @@ class QuestionRepository:
         conn.execute(
             "INSERT INTO chapters(id, bank_id, name) VALUES (?, ?, ?)",
             (chapter_id, target_bank_id, source[0]),
+        )
+        return chapter_id
+
+    def _chapter_id_for_name(self, conn, bank_id: str, name: str) -> str | None:
+        """Resolve an imported chapter name inside the target bank.
+
+        Import files carry a chapter *name*, not an id. Matching by name keeps
+        repeated imports in the same chapter and creates it on first use, while
+        never treating the chapter as a knowledge tag.
+        """
+        clean = str(name or "").strip()
+        if not clean:
+            return None
+        existing = conn.execute(
+            "SELECT id FROM chapters WHERE bank_id = ? AND name = ? ORDER BY sort_order ASC, rowid ASC LIMIT 1",
+            (bank_id, clean),
+        ).fetchone()
+        if existing:
+            return existing[0]
+        chapter_id = str(uuid.uuid4())
+        order_row = conn.execute(
+            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM chapters WHERE bank_id = ?",
+            (bank_id,),
+        ).fetchone()
+        conn.execute(
+            "INSERT INTO chapters(id, bank_id, parent_id, name, sort_order) VALUES (?, ?, NULL, ?, ?)",
+            (chapter_id, bank_id, clean, int(order_row[0] if order_row else 1)),
         )
         return chapter_id
 

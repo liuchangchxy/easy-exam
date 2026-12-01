@@ -459,7 +459,7 @@ class CsvExamParser:
             # Infer type and normalize answer
             q_type, norm_answer = infer_type_and_answer(raw_type, raw_answer, options, stem)
 
-            questions.append({
+            question = {
                 "stem": stem,
                 "type": q_type,
                 "options": options,
@@ -467,7 +467,13 @@ class CsvExamParser:
                 "explanation": explanation,
                 "difficulty": difficulty,
                 "tags": tags,
-            })
+            }
+            chapter_col = cls._find_column(header_map, {"chapter", "章节", "unit", "模块"})
+            if chapter_col and row.get(chapter_col):
+                chapter_name = str(row.get(chapter_col)).strip()
+                if chapter_name:
+                    question["chapter_name"] = chapter_name
+            questions.append(question)
 
         return questions
 

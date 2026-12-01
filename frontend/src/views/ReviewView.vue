@@ -330,6 +330,23 @@
               </div>
             </section>
 
+            <section class="panel diagnosis-daily">
+              <div class="panel-head">
+                <span class="panel-title">{{ t('ep.review.diagnosis_daily') }}</span>
+                <span class="section-note">{{ trends.window_days }} {{ t('ep.common.days') }}</span>
+              </div>
+              <div v-if="trends.daily?.length" class="daily-bars">
+                <div v-for="day in trends.daily" :key="day.date" class="daily-bar-row">
+                  <span class="daily-date mono">{{ day.date.slice(5) }}</span>
+                  <span class="daily-track"><i :style="{ width: dailyBarWidth(day.attempts) }"></i></span>
+                  <span class="daily-meta mono">{{ day.attempts }} · {{ day.correct_rate }}%</span>
+                </div>
+              </div>
+              <div v-else class="empty" style="padding: 24px 0">
+                <div class="empty-desc">{{ t('ep.review.diagnosis_daily_empty') }}</div>
+              </div>
+            </section>
+
             <section class="panel">
               <div class="panel-head">
                 <span class="panel-title">{{ t('ep.review.diagnosis_plan') }}</span>
@@ -451,6 +468,10 @@ const mistakes = ref([])
 const killed = ref([])
 const weakList = ref([])
 const trends = ref(null)
+const dailyMaxAttempts = computed(() => Math.max(1, ...((trends.value?.daily || []).map(day => Number(day.attempts) || 0))))
+function dailyBarWidth(attempts) {
+  return `${Math.max(4, Math.round((Number(attempts) || 0) / dailyMaxAttempts.value * 100))}%`
+}
 const plan = ref(null)
 const recommendations = ref([])
 const loading = ref(true)
@@ -905,6 +926,12 @@ onMounted(load)
 .mistake-actions { gap: 4px; flex-wrap: wrap; justify-content: flex-end; }
 .cause-select { height: 32px; font-size: 12px; width: 112px; }
 .diagnosis-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; margin: 4px 0 24px; }
+.diagnosis-daily .daily-bars { display: flex; flex-direction: column; gap: 9px; padding: 16px 0 4px; }
+.daily-bar-row { display: grid; grid-template-columns: 42px minmax(0, 1fr) 84px; gap: 10px; align-items: center; }
+.daily-date { font-size: 11px; color: var(--ink-3); }
+.daily-track { height: 6px; background: var(--surface-2, rgba(0,0,0,.06)); border-radius: 2px; overflow: hidden; }
+.daily-track i { display: block; height: 100%; background: var(--brand); border-radius: 2px; }
+.daily-meta { font-size: 11px; color: var(--ink-3); text-align: right; }
 .rank, .day-no { font-size: 12px; color: var(--ink-4); width: 28px; flex: none; }
 .plan-row .list-side { margin-left: 12px; }
 @media (max-width: 1280px) {

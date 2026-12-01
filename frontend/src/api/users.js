@@ -9,3 +9,15 @@ export const searchUsers = (token, q) => {
     headers: authHeaders(token),
   })
 }
+
+// Per-user daily recommendation settings. Stored on the server so the budget
+// follows the account across devices; it never caps free practice or due review.
+export const getPreferences = token => request('/users/preferences', {
+  headers: authHeaders(token),
+})
+
+export const updatePreferences = (token, payload) => request('/users/preferences', {
+  method: 'PUT',
+  headers: { ...authHeaders(token), 'Content-Type': 'application/json' },
+  body: JSON.stringify(payload),
+})

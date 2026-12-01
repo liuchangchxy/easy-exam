@@ -81,6 +81,8 @@ def start_exam(payload: ExamSessionPayload, request: Request, user=Depends(curre
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/history")

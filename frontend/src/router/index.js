@@ -43,12 +43,14 @@ const routes = [
     name: 'practice',
     component: PracticeViewV1,
     props: route => ({ token: useAuthStore().token.value, sessionId: route.params.sessionId }),
+    meta: { remountOnParamChange: true },
   },
   {
     path: '/exam/:sessionId',
     name: 'exam',
     component: ExamView,
     props: route => ({ token: useAuthStore().token.value, sessionId: route.params.sessionId }),
+    meta: { remountOnParamChange: true },
   },
   { path: '/:pathMatch(.*)*', redirect: '/' },
 ]

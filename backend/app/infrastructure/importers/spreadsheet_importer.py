@@ -156,6 +156,7 @@ def build_column_map(headers: List[str]) -> Dict[str, Any]:
         "explanation": None,
         "difficulty": None,
         "tags": None,
+        "chapter": None,
     }
     letters = "ABCDEFGH"
     slots: List[Optional[int]] = [None] * 8
@@ -185,8 +186,12 @@ def build_column_map(headers: List[str]) -> Dict[str, Any]:
         ):
             mapping["explanation"] = i
             continue
+        if mapping["chapter"] is None and (
+            "章节" in n or "chapter" in n or "unit" in n or "模块" in n
+        ):
+            mapping["chapter"] = i
+            continue
         if mapping["tags"] is None and (
-            "章节" in n or "chapter" in n or "unit" in n or "模块" in n or
             "学科" in n or "科目" in n or "课程" in n or "subject" in n or
             "标签" in n or "考点" in n or "分类" in n
         ):
@@ -251,6 +256,7 @@ def parse_rows_with_mapping(rows: List[List[Any]], mapping: Dict[str, Any]) -> L
     exp_idx = mapping.get("explanation")
     diff_idx = mapping.get("difficulty")
     tags_idx = mapping.get("tags")
+    chapter_idx = mapping.get("chapter")
     opt_idxs = mapping.get("options") or []
     comb_idx = mapping.get("combined_options")
     delimiter = mapping.get("options_delimiter") or None
@@ -317,12 +323,21 @@ def parse_rows_with_mapping(rows: List[List[Any]], mapping: Dict[str, Any]) -> L
         explanation = str(row[exp_idx]).strip() if exp_idx is not None and exp_idx < len(row) and row[exp_idx] is not None else ""
         difficulty = normalize_difficulty(row[diff_idx]) if diff_idx is not None and diff_idx < len(row) and row[diff_idx] is not None and str(row[diff_idx]).strip() else 0
 
+        chapter_name = ""
+        if chapter_idx is not None and chapter_idx < len(row) and row[chapter_idx] is not None:
+            chapter_name = str(row[chapter_idx]).strip()
+
         tags = []
-        if tags_idx is not None and tags_idx < len(row) and row[tags_idx] is not None:
+        if (
+            tags_idx is not None
+            and tags_idx != chapter_idx
+            and tags_idx < len(row)
+            and row[tags_idx] is not None
+        ):
             tag_val = str(row[tags_idx]).replace("，", ",").strip()
             tags = [p.strip() for p in tag_val.split(",") if p.strip()]
 
-        items.append({
+        item = {
             "stem": stem,
             "answer": answer,
             "type": qtype or "SINGLE",
@@ -330,7 +345,10 @@ def parse_rows_with_mapping(rows: List[List[Any]], mapping: Dict[str, Any]) -> L
             "difficulty": difficulty,
             "tags": tags,
             "options": options,
-        })
+        }
+        if chapter_name:
+            item["chapter_name"] = chapter_name
+        items.append(item)
     return items
 
 

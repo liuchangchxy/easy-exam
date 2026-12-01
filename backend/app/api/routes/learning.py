@@ -59,14 +59,19 @@ def recommendations(
 @router.get("/today")
 def today_queue(
     bank_id: str | None = None,
-    minutes: int = 30,
-    new_limit: int = 20,
+    minutes: int | None = None,
+    new_limit: int | None = None,
     question_type: str | None = None,
     request: Request = None,
     user=Depends(current_user),
 ):
+    preferences = request.app.state.services.users.get_preferences(user["id"])
     return request.app.state.services.learning.today_queue(
-        user["id"], bank_id, minutes, new_limit, question_type
+        user["id"],
+        bank_id,
+        minutes if minutes is not None else preferences["daily_minutes"],
+        new_limit if new_limit is not None else preferences["daily_new_limit"],
+        question_type,
     )
 
 

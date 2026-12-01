@@ -306,6 +306,13 @@
                   </select>
                 </label>
                 <label class="field">
+                  <span class="label">{{ t('ep.imports.col_chapter') }}</span>
+                  <select v-model.number="currentMapping.chapter" class="select">
+                    <option :value="null">{{ t('ep.imports.none') }}</option>
+                    <option v-for="(h, idx) in spreadsheetPreview.headers" :key="idx" :value="idx">{{ idx }}: {{ h }}</option>
+                  </select>
+                </label>
+                <label class="field">
                   <span class="label">{{ t('ep.imports.col_tags') }}</span>
                   <select v-model.number="currentMapping.tags" class="select">
                     <option :value="null">{{ t('ep.imports.none') }}</option>
@@ -843,6 +850,7 @@ function defaultMapping() {
     type: null,
     explanation: null,
     difficulty: null,
+    chapter: null,
     tags: null,
     combined_options: null,
     options_delimiter: '',
