@@ -1261,26 +1261,45 @@ class PracticeRepository:
         timer fall back to a conservative per-question estimate so a user who
         has already studied is not handed a full second budget.
         """
-        bank_filter = " AND bank_id = ?" if bank_id else ""
+        bank_filter = " AND s.bank_id = ?" if bank_id else ""
         params = [user_id, *([bank_id] if bank_id else [])]
+        no_counting_exam = """NOT (
+            s.mode = 'EXAM'
+            AND COALESCE(json_extract(s.config_json, '$.record_mistakes'), 1) = 0
+        )"""
         with transaction(self.db_path) as conn:
+            # Only sessions opened today contribute their timer. A practice
+            # session that spans midnight must not re-count its entire
+            # accumulated duration as today's study.
             row = conn.execute(
-                """SELECT COALESCE(SUM(time_spent), 0) FROM practice_sessions
-                   WHERE user_id = ? AND date(updated_at) = date('now')""" + bank_filter,
+                """SELECT COALESCE(SUM(CASE WHEN date(s.created_at) = date('now')
+                                            THEN s.time_spent ELSE 0 END), 0)
+                   FROM practice_sessions s
+                   WHERE s.user_id = ? AND date(s.updated_at) = date('now')
+                     AND """ + no_counting_exam + bank_filter,
                 params,
             ).fetchone()
             seconds = int(row[0] or 0)
+
+            # Attempts made today in an older, cross-midnight session are not
+            # represented by today's timer total; add a conservative estimate.
+            cross_day_attempts = conn.execute(
+                """SELECT COUNT(*) FROM answer_attempts a
+                   JOIN practice_sessions s ON s.id = a.session_id
+                   WHERE a.user_id = ? AND date(a.created_at) = date('now')
+                     AND date(s.created_at) < date('now')
+                     AND """ + no_counting_exam + (" AND a.bank_id = ?" if bank_id else ""),
+                params,
+            ).fetchone()[0]
             if seconds > 0:
-                return seconds
+                return seconds + int(cross_day_attempts or 0) * 120
+
             attempt_bank_filter = " AND a.bank_id = ?" if bank_id else ""
             count = conn.execute(
                 """SELECT COUNT(*) FROM answer_attempts a
                    JOIN practice_sessions s ON s.id = a.session_id
                    WHERE a.user_id = ? AND date(a.created_at) = date('now')
-                     AND NOT (
-                       s.mode = 'EXAM'
-                       AND COALESCE(json_extract(s.config_json, '$.record_mistakes'), 1) = 0
-                     )""" + attempt_bank_filter,
+                     AND """ + no_counting_exam + attempt_bank_filter,
                 params,
             ).fetchone()[0]
             return int(count or 0) * 120

@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 import json
+import re
 import sqlite3
 import uuid
 from typing import Any, Dict, List
@@ -300,30 +301,48 @@ class QuestionRepository:
         return chapter_id
 
     def _chapter_id_for_name(self, conn, bank_id: str, name: str) -> str | None:
-        """Resolve an imported chapter name inside the target bank.
+        """Resolve an imported chapter path inside the target bank.
 
-        Import files carry a chapter *name*, not an id. Matching by name keeps
-        repeated imports in the same chapter and creates it on first use, while
-        never treating the chapter as a knowledge tag.
+        Import files carry a chapter *path* (``父章节 / 子章节`` or ``父章节 > 子章节``).
+        Matching the full parent chain keeps same-named children under different
+        parents apart, and creates missing levels on first use. A bare name still
+        resolves to a top-level chapter for older exports.
         """
         clean = str(name or "").strip()
         if not clean:
             return None
-        existing = conn.execute(
-            "SELECT id FROM chapters WHERE bank_id = ? AND name = ? ORDER BY sort_order ASC, rowid ASC LIMIT 1",
-            (bank_id, clean),
-        ).fetchone()
-        if existing:
-            return existing[0]
-        chapter_id = str(uuid.uuid4())
-        order_row = conn.execute(
-            "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM chapters WHERE bank_id = ?",
-            (bank_id,),
-        ).fetchone()
-        conn.execute(
-            "INSERT INTO chapters(id, bank_id, parent_id, name, sort_order) VALUES (?, ?, NULL, ?, ?)",
-            (chapter_id, bank_id, clean, int(order_row[0] if order_row else 1)),
-        )
+        parts = [part.strip() for part in re.split(r"\s*(?:/|>|＞|::)\s*", clean) if part.strip()]
+        if parts and parts[0] == clean:
+            parts = [clean]
+        parent_id = None
+        chapter_id = None
+        for part in parts:
+            if parent_id is None:
+                existing = conn.execute(
+                    "SELECT id FROM chapters WHERE bank_id = ? AND parent_id IS NULL AND name = ? "
+                    "ORDER BY sort_order ASC, rowid ASC LIMIT 1",
+                    (bank_id, part),
+                ).fetchone()
+            else:
+                existing = conn.execute(
+                    "SELECT id FROM chapters WHERE bank_id = ? AND parent_id = ? AND name = ? "
+                    "ORDER BY sort_order ASC, rowid ASC LIMIT 1",
+                    (bank_id, parent_id, part),
+                ).fetchone()
+            if existing:
+                chapter_id = existing[0]
+            else:
+                chapter_id = str(uuid.uuid4())
+                order_row = conn.execute(
+                    "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM chapters WHERE bank_id = ? AND "
+                    "((parent_id IS NULL AND ? IS NULL) OR parent_id = ?)",
+                    (bank_id, parent_id, parent_id),
+                ).fetchone()
+                conn.execute(
+                    "INSERT INTO chapters(id, bank_id, parent_id, name, sort_order) VALUES (?, ?, ?, ?, ?)",
+                    (chapter_id, bank_id, parent_id, part, int(order_row[0] if order_row else 1)),
+                )
+            parent_id = chapter_id
         return chapter_id
 
     def _copy_latest_on_conn(self, conn, user_id: str, target_bank_id: str, source: dict) -> str:
@@ -742,6 +761,22 @@ class QuestionRepository:
                    ) ORDER BY q.created_at ASC, q.rowid ASC""",
                 (user_id, bank_id),
             ).fetchall()
+            chapter_rows = conn.execute(
+                "SELECT id, parent_id, name FROM chapters WHERE bank_id = ?",
+                (bank_id,),
+            ).fetchall()
+            chapter_by_id = {row["id"]: dict(row) for row in chapter_rows}
+
+            def chapter_path(chapter_id: str | None) -> str:
+                parts: list[str] = []
+                seen: set[str] = set()
+                current = chapter_by_id.get(chapter_id) if chapter_id else None
+                while current and current["id"] not in seen:
+                    seen.add(current["id"])
+                    parts.append(str(current["name"]))
+                    current = chapter_by_id.get(current.get("parent_id"))
+                return " / ".join(reversed(parts))
+
             result = []
             active_qids = self._get_active_exam_question_ids(conn, user_id)
             global_active_qids = self._get_active_exam_question_ids(conn)
@@ -771,6 +806,7 @@ class QuestionRepository:
                 item["options"] = json.loads(item.pop("options_json"))
                 snapshot_tags = json.loads(item.pop("tags_json") or "[]")
                 item["tags"] = tag_links.get(item["version_id"], []) if has_links else snapshot_tags
+                item["chapter_path"] = chapter_path(item.get("chapter_id")) or (item.get("chapter_name") or "")
                 item["archived"] = bool(item.pop("is_deleted"))
                 if item["id"] in active_qids:
                     item["answer"] = ""

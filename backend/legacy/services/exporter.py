@@ -23,6 +23,8 @@ def export_to_json(questions: List[Dict[str, Any]]) -> str:
             "difficulty": q.get("difficulty", 3),
             "tags": q.get("tags", []),
         }
+        if q.get("chapter_path") or q.get("chapter_name"):
+            item["chapter_name"] = q.get("chapter_path") or q.get("chapter_name")
         clean_questions.append(item)
     return json.dumps(clean_questions, ensure_ascii=False, indent=2)
 
@@ -55,6 +57,8 @@ def export_to_text(questions: List[Dict[str, Any]]) -> str:
             lines.append(f"【解析】{q.get('explanation', '')}")
         if q.get("difficulty"):
             lines.append(f"【难度】{q.get('difficulty', 3)}")
+        if q.get("chapter_path") or q.get("chapter_name"):
+            lines.append(f"【章节】{q.get('chapter_path') or q.get('chapter_name')}")
         if q.get("tags"):
             tags = q.get("tags")
             tag_str = ", ".join(tags) if isinstance(tags, list) else str(tags)
@@ -71,7 +75,8 @@ def export_to_csv(questions: List[Dict[str, Any]]) -> str:
     output.write("\ufeff")
 
     fieldnames = [
-        "题干", "题型", "选项A", "选项B", "选项C", "选项D", "选项E", "选项F",
+        "题干", "题型",
+        "选项A", "选项B", "选项C", "选项D", "选项E", "选项F", "选项G", "选项H",
         "正确答案", "解析", "难度", "章节", "标签"
     ]
     writer = csv.DictWriter(output, fieldnames=fieldnames, lineterminator="\n")
@@ -94,10 +99,12 @@ def export_to_csv(questions: List[Dict[str, Any]]) -> str:
             "选项D": "",
             "选项E": "",
             "选项F": "",
+            "选项G": "",
+            "选项H": "",
             "正确答案": q.get("answer", ""),
             "解析": q.get("explanation", ""),
             "难度": q.get("difficulty", 3),
-            "章节": q.get("chapter_name") or "",
+            "章节": q.get("chapter_path") or q.get("chapter_name") or "",
             "标签": ", ".join(q.get("tags", [])) if isinstance(q.get("tags"), list) else str(q.get("tags") or ""),
         }
         opts = q.get("options") or []
@@ -123,7 +130,8 @@ def export_to_excel(questions: List[Dict[str, Any]]) -> bytes:
     ws.title = "题库备份"
 
     headers = [
-        "题干", "题型", "选项A", "选项B", "选项C", "选项D", "选项E", "选项F",
+        "题干", "题型",
+        "选项A", "选项B", "选项C", "选项D", "选项E", "选项F", "选项G", "选项H",
         "正确答案", "解析", "难度", "章节", "标签"
     ]
     ws.append(headers)
@@ -138,7 +146,7 @@ def export_to_excel(questions: List[Dict[str, Any]]) -> bytes:
     for q in questions:
         stem = q.get("stem", "")
         q_type = type_map.get(q.get("type", "SINGLE"), "单选")
-        opt_dict = {"A": "", "B": "", "C": "", "D": "", "E": "", "F": ""}
+        opt_dict = {key: "" for key in "ABCDEFGH"}
 
         opts = q.get("options") or []
         for opt in opts:
@@ -152,11 +160,12 @@ def export_to_excel(questions: List[Dict[str, Any]]) -> bytes:
         explanation = q.get("explanation", "")
         diff = q.get("difficulty", 3)
         tags = ", ".join(q.get("tags", [])) if isinstance(q.get("tags"), list) else str(q.get("tags") or "")
-        chapter = q.get("chapter_name") or ""
+        chapter = q.get("chapter_path") or q.get("chapter_name") or ""
 
         ws.append([
             stem, q_type,
-            opt_dict["A"], opt_dict["B"], opt_dict["C"], opt_dict["D"], opt_dict["E"], opt_dict["F"],
+            opt_dict["A"], opt_dict["B"], opt_dict["C"], opt_dict["D"],
+            opt_dict["E"], opt_dict["F"], opt_dict["G"], opt_dict["H"],
             answer, explanation, diff, chapter, tags
         ])
 

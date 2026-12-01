@@ -13,6 +13,9 @@
             <button type="button" class="btn btn-primary" :disabled="!actionsReady" @click="startToday">
               <LinearIcon name="play" :size="15" />{{ todayActionLabel }}
             </button>
+            <button type="button" class="btn" data-testid="today-free-practice" :disabled="!banks.length" @click="openPracticeSetup()">
+              {{ t('ep.today.free_practice') }}
+            </button>
             <button v-if="dueMistakesCount" type="button" class="btn" @click="router.push('/review')">
               {{ t('ep.today.figure_due') }} {{ dueMistakesCount }}
             </button>
@@ -120,7 +123,7 @@
                 </span>
               </button>
               <span class="bank-row-actions">
-                <button type="button" class="btn btn-sm" @click="startBankPractice(bank)">{{ t('ep.today.start_practice') }}</button>
+                <button type="button" class="btn btn-sm" @click="openPracticeSetup(bank.id)">{{ t('ep.today.start_practice') }}</button>
                 <LinearIcon name="chevron-right" :size="16" />
               </span>
             </div>
@@ -466,6 +469,16 @@
       </div>
     </AppDialog>
 
+    <PracticeSetupDialog
+      :open="showPracticeSetup"
+      :token="token"
+      :banks="banks"
+      :initial-bank-id="practiceSetupBankId"
+      :busy="startingStudy"
+      @close="showPracticeSetup = false"
+      @start="handlePracticeSetupStart"
+    />
+
     <StartStudyPanel
       :show="showStartStudyPanel"
       :sessions="startStudySessions"
@@ -483,6 +496,7 @@ import { useRoute, useRouter } from 'vue-router'
 import LinearIcon from '../components/LinearIcon.vue'
 import AppDialog from '../components/AppDialog.vue'
 import StartStudyPanel from '../components/StartStudyPanel.vue'
+import PracticeSetupDialog from '../components/PracticeSetupDialog.vue'
 import { listBanks, createBank, createQuestion, addBankMember, listBankMembers, removeBankMember, copyQuestionToBank } from '../api/banks'
 import { startExam, listProfiles, getBlueprint } from '../api/exams'
 import { listActiveSessions, getSession, abandonSession, abandonAllSessions } from '../api/practice'
@@ -513,6 +527,8 @@ const abandoningSession = ref(false)
 const showStartStudyPanel = ref(false)
 const startStudySessions = ref([])
 const pendingStartStudyPayload = ref(null)
+const showPracticeSetup = ref(false)
+const practiceSetupBankId = ref('')
 // One start entry: it asks the server for unfinished work first and only POSTs
 // when the user has decided what to do with it.
 const {
@@ -672,16 +688,29 @@ async function startToday() {
 // The recommendation row and the masthead both start the same way: through
 // useStartStudy, so unfinished work surfaces the 继续/结束并新建 panel instead
 // of a second session. The parent's `start` event is no longer needed here.
-async function startBankPractice(bank) {
-  if (!bank || startingStudy.value) return
-  const payload = { bank_id: bank.id, mode: 'PRACTICE' }
+function openPracticeSetup(bankId = '') {
+  if (!banks.value.length || startingStudy.value) return
+  practiceSetupBankId.value = bankId
+  showPracticeSetup.value = true
+}
+
+async function handlePracticeSetupStart(payload) {
+  if (startingStudy.value) return
   const result = await startStudy(payload, { navigate: navigateToSession })
   if (result?.blocked?.length) {
+    showPracticeSetup.value = false
     openStartStudyPanel(result.blocked, payload)
   } else if (result?.error) {
     error.value = result.error.detail || result.error.message
+  } else if (result?.session) {
+    showPracticeSetup.value = false
   }
 }
+
+async function startBankPractice(bank) {
+  openPracticeSetup(bank?.id || '')
+}
+
 
 function todayPlanTask() {
   // The server's today queue is already deduplicated, budgeted, due-first and

@@ -85,12 +85,20 @@
           <h1 id="exam-report-title" class="report-score">
             {{ report.score }}<span v-if="reportFullScore" class="report-score-full"> / {{ reportFullScore }}</span>
           </h1>
-          <p class="report-score-cap">{{ t('ep.exam.score') }}<span v-if="reportFullScore"> · {{ t('ep.exam.objective_full') }}</span></p>
+          <p class="report-score-cap">
+            {{ t('ep.exam.score') }}
+            <span v-if="reportFullScore"> · {{ t('ep.exam.objective_full') }}</span>
+            <span v-if="paperFullScore && paperFullScore !== reportFullScore" class="report-score-paper" data-testid="exam-report-paper-full">
+              · {{ t('ep.exam.paper_full', { score: paperFullScore }) }}
+            </span>
+          </p>
         </div>
         <dl class="report-facts">
           <div><dt>{{ t('ep.exam.score_rate') }}</dt><dd class="mono">{{ formatPercent(report.score_rate) }}</dd></div>
           <div><dt>{{ t('ep.exam.answered_accuracy') }}</dt><dd class="mono">{{ formatPercent(report.answered_accuracy) }}</dd></div>
           <div><dt>{{ t('ep.exam.accuracy') }}</dt><dd class="mono">{{ formatPercent(report.accuracy) }}</dd></div>
+          <div><dt>{{ t('ep.exam.objective_full') }}</dt><dd class="mono" data-testid="exam-report-objective-full">{{ report.objective_full_score ?? report.objective_total ?? '—' }}</dd></div>
+          <div><dt>{{ t('ep.exam.paper_full_label') }}</dt><dd class="mono" data-testid="exam-report-paper-total">{{ report.paper_full_score ?? '—' }}</dd></div>
           <div><dt>{{ t('ep.exam.answered') }}</dt><dd class="mono">{{ report.answered_count }} / {{ report.total_questions }}</dd></div>
           <div><dt>{{ t('ep.exam.finish_via') }}</dt><dd class="mono">{{ finishReasonText }}</dd></div>
           <div><dt>{{ t('ep.exam.time_used') }}</dt><dd class="mono">{{ formatRemainingTime(report.time_spent ?? elapsedSeconds) }}</dd></div>
@@ -100,6 +108,25 @@
       <p v-if="report.ungraded_subjective_count" class="report-note hint">
         {{ t('ep.exam.ungraded_note', { count: report.ungraded_subjective_count }) }}
       </p>
+      <p v-if="paperFullScore && paperFullScore !== reportFullScore" class="report-note hint" data-testid="exam-report-paper-basis">
+        {{ t('ep.exam.paper_full_basis') }}
+      </p>
+
+      <section v-if="preservedAnswers.length" class="report-note warn exam-preserved" data-testid="exam-report-preserved">
+        <div class="exam-preserved-head">
+          <strong>{{ expiredCopy.preserved }}</strong>
+          <button type="button" class="btn btn-sm btn-quiet" data-testid="exam-preserved-clear" @click="discardPreservedAnswers">
+            {{ expiredCopy.preserved_clear }}
+          </button>
+        </div>
+        <p>{{ preservedNoteText }}</p>
+        <ul class="exam-preserved-list">
+          <li v-for="item in preservedAnswers" :key="item.question_id">
+            <span>{{ questionNumber(item.question_id) }}</span>
+            <strong class="mono">{{ displayAnswer(item.answer) }}</strong>
+          </li>
+        </ul>
+      </section>
 
       <div class="report-counts">
         <span class="tag ok">{{ t('ep.exam.correct') }} {{ report.correct_count }}</span>
@@ -440,6 +467,13 @@ const reportFullScore = computed(() => {
   if (value !== undefined && value !== null) return value
   return report.value?.objective_total ?? null
 })
+// The paper total includes subjective sections that are not auto-graded; it is
+// shown next to the objective full score so the denominator of the score is
+// never mistaken for the whole paper.
+const paperFullScore = computed(() => {
+  const value = report.value?.paper_full_score
+  return value !== undefined && value !== null && Number(value) > 0 ? value : null
+})
 const finishReasonText = computed(() => (
   report.value?.finish_reason === 'timeout' ? t('ep.exam.finish_timeout') : t('ep.exam.finish_manual')
 ))
@@ -456,6 +490,10 @@ const offlineRetryAvailable = ref(false)
 // finalise with the answers the server already saved.
 const syncExpired = ref(false)
 const showExpiredSubmitConfirm = ref(false)
+// A late paper is scored only from the answers the server saved in time. Set
+// once the report is in, so the runner can list the device answers that missed
+// the deadline instead of dropping them silently with the draft.
+const preservedAnswers = ref([])
 
 // Kept local to this runner because the shared locale files are owned by other
 // work in this batch; both shipped languages must still be complete.
@@ -469,6 +507,9 @@ const EXPIRED_COPY = {
     confirm: '将以服务器在截止前已保存的答案交卷，本机未提交的答案不会计入成绩。交卷后不可撤销。',
     confirm_submit: '确认交卷',
     cancel: '暂不交卷',
+    preserved: '未计入成绩的本地答案',
+    preserved_note: '以下 {count} 道本机答案未能在截止前同步，未计入成绩；它们仍保留在本机草稿中。',
+    preserved_clear: '清除这些本地答案',
   },
   'en-US': {
     notice: 'The exam deadline has passed and the server no longer accepts answer syncs from this device.',
@@ -479,10 +520,14 @@ const EXPIRED_COPY = {
     confirm: 'The paper will be finalised with the answers the server saved before the deadline. Local unsubmitted answers will not be scored. This cannot be undone.',
     confirm_submit: 'Submit now',
     cancel: 'Not yet',
+    preserved: 'Local answers not counted',
+    preserved_note: '{count} answers on this device were not synced before the deadline and were not scored; they remain saved in this device\'s draft.',
+    preserved_clear: 'Clear these local answers',
   },
 }
 
 const expiredCopy = computed(() => EXPIRED_COPY[getCurrentLocale() === 'en-US' ? 'en-US' : 'zh-CN'])
+const preservedNoteText = computed(() => expiredCopy.value.preserved_note.replace('{count}', String(preservedAnswers.value.length)))
 const unsubmittedAnswers = computed(() => unsubmittedExamAnswers(answers.value, draftBase.value))
 const unsubmittedQuestionNumbers = computed(() => {
   const order = new Map(questions.value.map((item, index) => [item?.id, index + 1]))
@@ -565,6 +610,11 @@ function isBlankReportItem(questionId) {
   return !entry || entry.correctness === 'UNANSWERED'
 }
 
+function questionNumber(questionId) {
+  const index = questions.value.findIndex(item => item?.id === questionId)
+  return index >= 0 ? t('ep.practice.question_no', { current: index + 1 }) : String(questionId)
+}
+
 function dismissDraftConflicts() {
   // The server keeps the value saved elsewhere, so dismissing means accepting
   // it. A paper that was already waiting on its time-up submission can then
@@ -628,6 +678,35 @@ function saveLocalExamDraft() {
   } catch (_) { /* quota / private mode: the server sync remains the fallback */ }
 }
 
+function preservedStorageKey() {
+  const { scoped } = draftStorageKeys()
+  return scoped ? `${scoped}_preserved` : ''
+}
+
+function savePreservedAnswers(items) {
+  const key = preservedStorageKey()
+  if (!key || typeof localStorage === 'undefined' || !items.length) return
+  try { localStorage.setItem(key, JSON.stringify(items)) } catch (_) {}
+}
+
+function readPreservedAnswers() {
+  const key = preservedStorageKey()
+  if (!key || typeof localStorage === 'undefined') return []
+  try {
+    const parsed = JSON.parse(localStorage.getItem(key) || '[]')
+    return Array.isArray(parsed) ? parsed : []
+  } catch (_) {
+    return []
+  }
+}
+
+function discardPreservedAnswers() {
+  const key = preservedStorageKey()
+  preservedAnswers.value = []
+  if (!key || typeof localStorage === 'undefined') return
+  try { localStorage.removeItem(key) } catch (_) {}
+}
+
 function clearLocalExamDraft() {
   const { scoped, legacy } = draftStorageKeys()
   for (const key of [scoped, legacy]) {
@@ -645,9 +724,10 @@ function markPendingSubmit() {
 }
 
 /**
- * The server rejected a late draft/answer with EXAM_TIME_EXPIRED. This is a
- * terminal state: stop every automatic retry, keep the device copy, and wait
- * for the user to explicitly choose the server-saved answers.
+ * The server rejected a late draft/answer with EXAM_TIME_EXPIRED. Answers
+ * typed before the deadline but never synchronised stay on this device until
+ * the submission is confirmed: the device copy is never cleared on the mere
+ * fact of the deadline passing.
  */
 function enterExpiredState() {
   if (report.value) return
@@ -658,11 +738,15 @@ function enterExpiredState() {
   clearTimeout(draftHandle)
   clearInterval(tickHandle)
   saveLocalExamDraft()
-  // At the deadline the paper locks and, while online, finalises through the
-  // normal submission path with the answers the server already accepted. When
-  // offline, the device copy stays protected and the retry/online handlers
-  // complete it once the connection returns.
-  if (navigator?.onLine !== false) void submitWithServerAnswers()
+  // Online: finalise through the normal submission path with the answers the
+  // server already holds. Offline: keep the protected device copy and let the
+  // retry/online handlers finish once the connection returns.
+  //
+  // Deferred by one task: this is usually reached from inside a draft sync
+  // that was itself started by the normal / time-up submission, which still
+  // holds the `isSubmitting` lock. Finalising synchronously here would be
+  // refused by that guard and the deadline would silently do nothing.
+  if (navigator?.onLine !== false) setTimeout(() => { void submitWithServerAnswers() }, 0)
 }
 
 /**
@@ -675,17 +759,24 @@ async function submitWithServerAnswers() {
   isSubmitting.value = true
   error.value = ''
   showExpiredSubmitConfirm.value = false
+  // Capture what this device holds before the draft is cleared. The report only
+  // scores server-saved answers; these stay visible to the learner afterwards.
+  const keptAnswers = unsubmittedAnswers.value.map(item => ({ ...item }))
   try {
     report.value = await completeSession(props.token, props.sessionId, { finish_reason: 'timeout' })
     report.value.time_spent = elapsedSeconds.value
     syncExpired.value = false
     pendingSubmit.value = false
+    preservedAnswers.value = keptAnswers
+    savePreservedAnswers(keptAnswers)
     clearLocalExamDraft()
   } catch (err) {
     if (isExamTimeExpiredError(err)) {
       enterExpiredState()
       error.value = err.detail || err.message
     } else {
+      // Never clear the device copy on a failed finalisation: the learner can
+      // retry, and the answers that did not make it must survive the reload.
       error.value = `${t('ui.k0115')}${err.detail || err.message}`
     }
   } finally {
@@ -876,8 +967,16 @@ async function submitExam(automatic) {
     }
     pendingSubmit.value = false
     try {
+      // Only answers the server saved before the deadline are scored. If this
+      // device still holds anything unsynced (a conflict or a rejected edit),
+      // keep it visible after the report instead of deleting it with the draft.
+      const keptAnswers = unsubmittedAnswers.value.map(item => ({ ...item }))
       report.value = await completeSession(props.token, props.sessionId, { finish_reason: automatic || timeExpired.value ? 'timeout' : 'manual' })
       report.value.time_spent = elapsedSeconds.value
+      if (keptAnswers.length) {
+        preservedAnswers.value = keptAnswers
+        savePreservedAnswers(keptAnswers)
+      }
       clearLocalExamDraft()
       if (automatic) error.value = t('ui.k0114')
     } catch (err) {
@@ -1039,6 +1138,7 @@ onMounted(async () => {
     currentIndex.value = Math.min(Math.max(0, restoredIndex), Math.max(0, questions.value.length - 1))
     elapsedSeconds.value = Math.max(Number(session.value.time_spent || 0), Number(localDraft?.timeSpent || 0))
     pendingSubmit.value = Boolean(localDraft?.pendingSubmit)
+    preservedAnswers.value = readPreservedAnswers()
     const localDiverged = Boolean(localDraft) && examLocalDraftDiffers(localDraft, serverAnswers)
     if (!report.value && session.value.time_limit > 0) {
       const createdAt = Date.parse(`${session.value.created_at}Z`)
@@ -1447,6 +1547,32 @@ onBeforeUnmount(() => {
   color: var(--ink-3);
 }
 .report-note { margin: 10px 0 0; }
+.exam-preserved {
+  margin-top: 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-left: 3px solid var(--warn);
+  background: var(--paper-2);
+}
+.exam-preserved-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.exam-preserved p { margin: 8px 0 0; font-size: 13px; color: var(--ink-2); }
+.exam-preserved-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 10px 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+.exam-preserved-list li { display: flex; align-items: baseline; gap: 6px; }
+.exam-preserved-list strong { color: var(--ink); font-weight: 500; }
 .report-facts {
   display: flex;
   flex-wrap: wrap;

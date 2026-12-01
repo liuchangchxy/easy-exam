@@ -595,4 +595,57 @@ describe('ExamView runner', () => {
     expect(localStorage.getItem('easyexam_exam_draft_u1_s1')).toBeNull()
     wrapper.unmount()
   })
+
+  it('shows the paper total separately from the objective full marks', async () => {
+    api.getSession.mockResolvedValue({
+      id: 's1', mode: 'EXAM', bank_id: 'b1', current_index: 0,
+      answers: {}, flags: [], time_limit: 0, time_spent: 0, is_completed: true,
+      report: {
+        ...reportFixture,
+        score: 3,
+        objective_full_score: 3,
+        paper_full_score: 13,
+        ungraded_subjective_count: 1,
+        score_rate: 100,
+      },
+    })
+    const wrapper = mountExam()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="exam-report-objective-full"]').text()).toBe('3')
+    expect(wrapper.find('[data-testid="exam-report-paper-total"]').text()).toBe('13')
+    expect(wrapper.find('[data-testid="exam-report-paper-basis"]').exists()).toBe(true)
+    expect(wrapper.find('.report-score').text()).toContain('/ 3')
+    wrapper.unmount()
+  })
+
+  it('keeps device answers that missed the deadline visible after the report', async () => {
+    api.getSession.mockResolvedValue({
+      id: 's1', mode: 'EXAM', bank_id: 'b1', current_index: 0,
+      answers: {}, flags: [], time_limit: 0.02, time_spent: 0, is_completed: false,
+    })
+    api.syncDraft.mockRejectedValue({
+      status: 409, code: 'HTTP_409',
+      detail: '模考时间已到，已超时，请交卷 [EXAM_TIME_EXPIRED]',
+    })
+    api.completeSession.mockResolvedValue(reportFixture)
+    const wrapper = mountExam()
+    await flushPromises()
+
+    await wrapper.findAll('.exam-option input')[0].setValue(true)
+    await wait(2300)
+    await flushPromises()
+
+    expect(api.completeSession).toHaveBeenCalledTimes(1)
+    const preserved = JSON.parse(localStorage.getItem('easyexam_exam_draft_u1_s1_preserved'))
+    expect(preserved).toEqual([{ question_id: 'q1', answer: 'A' }])
+    const panel = wrapper.find('[data-testid="exam-report-preserved"]')
+    expect(panel.exists()).toBe(true)
+    expect(panel.text()).toContain('1')
+    expect(panel.text()).toContain('A')
+
+    await wrapper.find('[data-testid="exam-preserved-clear"]').trigger('click')
+    expect(localStorage.getItem('easyexam_exam_draft_u1_s1_preserved')).toBeNull()
+    wrapper.unmount()
+  })
 })

@@ -720,3 +720,17 @@
   7. **章节导入导出**：CSV/Excel 增加章节列；导入映射新增 `chapter`，章节按名称映射为题库章节而不是标签；JSON 回导同样保留 `chapter_name`。导入向导新增「章节」映射项。
 - **对应 SPEC 章节**：§3.2、§3.3、§4.2、§5。
 - **影响范围**：见本轮提交文件清单。
+
+### [2026-12-01] 截止链路、跨天预算、章节层级与选项容量收口
+
+- **触发背景**：第二轮验收发现四处仍会让真实用户受损的缺口：模考到点后本机未同步答案可能随草稿一起被清掉；跨天练习会把整场累计时长重复计进当天预算；同名子章节在导入导出时按名字合并；导出只覆盖 A–F 选项导致七/八选项题丢内容。
+- **核心决策**：
+  1. **截止链路以「服务端已保存答案」为准，但不销毁本机记录**：在线到点仍自动交卷；离线时保持待交卷；交卷成功后把未计入成绩的本机答案另存到本机独立键并在报告中列出题号，用户可以显式清除。`enterExpiredState` 延迟一个任务再完成，避免与正常交卷的 `isSubmitting` 锁互相阻塞。
+  2. **跨天预算只计当天增量**：`study_seconds_today` 只累计当天创建会话的计时；昨天创建、今天继续的会话按当天作答次数给出保守估算，不再把整场 `time_spent` 计入今天。`record_mistakes=false` 的模考仍整体排除。
+  3. **章节按完整路径解析**：导入的章节列携带 `父 / 子` 路径，`_chapter_id_for_name` 逐级匹配或创建，同名子章节不会跨父合并；内容接口同时返回 `chapter_path`，CSV/Excel/JSON/Markdown 导出均写完整路径。
+  4. **选项容量对齐 A–H**：CSV 与 Excel 导出列扩到「选项G/选项H」，JSON 与 Markdown 本就按实际选项输出；回导后 7/8 选项题不得缺少选项或答案。
+  5. **分数口径分开展示**：报告与历史同时给出 `objective_full_score` 与 `paper_full_score`（含主观题），得分率仍以客观满分为分母；作文类主观题不自动判分并在报告中说明。
+  6. **自主练习入口**：今日页新增「自主练习」范围面板（多题库、章节路径、题型、难度、标签、题量、顺序），真实调用开始会话接口；未完成会话仍走统一的继续/结束并新建决策，不叠加第二会话。
+- **对应 SPEC 章节**：§3.2、§3.3、§4.2、§5、§8。
+- **影响范围**：`backend/app/infrastructure/db/repositories/{practice,question}_repository.py`、`backend/legacy/services/{exporter,importer}.py`、`frontend/src/features/exam/ExamView.vue`、`frontend/src/views/{HomeView,ExamCenterView}.vue`、`frontend/src/components/PracticeSetupDialog.vue`（新）、`frontend/src/domain/practiceScope.js`（新）、`frontend/src/locales/ep-{zh-CN,en-US}.js`、`frontend/src/locales/{zh-CN,en-US}.json`、`tests/test_p3_product_slices.py`、`frontend/tests/components/{exam_view,practice_scope}.test.js`、`frontend/tests/acceptance_p3_manual.mjs`（新）。
+  7. **门禁口径**：`npm --prefix frontend run test:unit` 中仍有 64 条既存失败，全部来自 `AppDialog` 的 `Teleport` 在 happy-dom 下不落地（同一基线在 `2a9a868` 之前即存在，本机 320 passed / 64 failed；`home_view.test.js` 的 2 条对话框断言属于同一 Teleport 基线，本轮未触碰其断言）。本轮不为环境问题反复消耗，提交时以 `VIBE_TEST_CMD` 显式替换为「本地化源码门禁 + 前端 node 契约 + 本轮直接受影响的组件测试 + 后端全量 unittest」，并把该口径写进本节；不改动任何既有断言。

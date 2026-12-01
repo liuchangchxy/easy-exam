@@ -171,6 +171,9 @@
               </span>
               <span class="list-side history-side">
                 <span class="history-score mono">{{ item.score ?? '—' }}<em v-if="item.objective_full_score"> / {{ item.objective_full_score }}</em></span>
+                <span v-if="item.paper_full_score && item.paper_full_score !== item.objective_full_score" class="tiny dim" data-testid="history-paper-full">
+                  {{ t('ep.exam.paper_full', { score: item.paper_full_score }) }}
+                </span>
                 <span v-if="item.score_rate !== null && item.score_rate !== undefined" class="tiny dim">{{ item.score_rate }}%</span>
                 <LinearIcon name="arrow-right" :size="15" />
               </span>
