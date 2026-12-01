@@ -110,6 +110,21 @@
             <button type="button" class="btn btn-sm btn-quiet file-download" @click="downloadFile(selected)">{{ t('ep.library.download_file') }}</button>
           </span>
         </div>
+        <div v-if="selected.question_id" class="notice info notes-reader-link" data-testid="notes-linked-question">
+          <LinearIcon name="link" :size="15" />
+          <div class="notice-body">
+            <span class="notice-title">{{ t('ep.library.linked_question') }}</span>
+            <span v-if="linkedQuestion">{{ linkedQuestion.stem }}</span>
+            <span v-else-if="linkedQuestionError">{{ linkedQuestionError }}</span>
+            <span v-else>{{ t('ep.library.linked_question_loading') }}</span>
+            <router-link
+              v-if="linkedQuestion && linkedQuestion.bank_id"
+              :to="{ name: 'question', params: { bankId: linkedQuestion.bank_id, questionId: linkedQuestion.id } }"
+              class="notes-reader-link-open"
+            >{{ t('ep.library.open_linked_question') }}</router-link>
+          </div>
+        </div>
+
         <div class="reader-foot notes-reader-foot">
           <button v-if="!editingNote" type="button" class="btn btn-sm note-edit" @click="startEdit(selected)">
             {{ t('ep.library.note_edit') }}
@@ -184,6 +199,7 @@ import { useLocale } from '../composables/useLocale.js'
 import { useKeyboardInset } from '../composables/useKeyboardInset.js'
 import { readQueryEnum, readQueryString, replaceQueryState } from '../utils/routeQuery.js'
 import { listAssets, createAsset, uploadAssetFile, updateAsset, deleteAsset, fetchAssetBlob } from '../api/assets'
+import { getQuestion } from '../api/questions'
 
 const props = defineProps({
   token: { type: String, required: true },
@@ -218,6 +234,11 @@ const unsavedError = ref('')
 let pendingAfterDiscard = null
 const fileInputRef = ref(null)
 const readerCloseRef = ref(null)
+// A note may be attached to one question. The note list only carries the id,
+// so the reader resolves the stem on demand and degrades to a plain reason
+// when the question was deleted or is no longer accessible.
+const linkedQuestion = ref(null)
+const linkedQuestionError = ref('')
 const readerTrigger = ref(null)
 
 const tabs = computed(() => [
@@ -276,6 +297,19 @@ watch(selectedId, () => {
   editingNote.value = false
   editContent.value = ''
 })
+
+watch(() => selected.value?.question_id, async questionId => {
+  linkedQuestion.value = null
+  linkedQuestionError.value = ''
+  if (!questionId) return
+  try {
+    const question = await getQuestion(props.token, questionId)
+    linkedQuestion.value = question || null
+    if (!linkedQuestion.value) linkedQuestionError.value = t('ep.library.linked_question_missing')
+  } catch (err) {
+    linkedQuestionError.value = err?.detail || err?.message || t('ep.library.linked_question_missing')
+  }
+}, { immediate: true })
 
 function hasUnsavedEdit() {
   if (!editingNote.value || !selected.value) return false
@@ -602,6 +636,9 @@ onUnmounted(() => {
 .notes-reader-edit { flex: 1; overflow-y: auto; padding: 18px 24px; }
 .notes-reader-file { padding: 10px 24px; background: var(--surface); }
 .notes-reader-foot { flex: none; padding: 12px 24px calc(12px + env(safe-area-inset-bottom)); }
+.notes-reader-link { margin: 0 24px 8px; }
+.notes-reader-link :deep(.notice-body) { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.notes-reader-link-open { align-self: flex-start; margin-top: 2px; font-size: 12px; color: var(--brand); text-decoration: underline; text-underline-offset: 2px; }
 .reader-title { margin: 6px 0 0; font-family: var(--font-serif); font-size: 24px; font-weight: 600; line-height: 1.45; overflow-wrap: anywhere; }
 .reader-body { font-family: var(--font-serif); font-size: 15.5px; line-height: 1.95; color: var(--ink); white-space: pre-wrap; overflow-wrap: anywhere; }
 .reader-edit { display: flex; flex-direction: column; gap: 10px; }
@@ -628,6 +665,7 @@ onUnmounted(() => {
   .notes-reader-edit { padding: 16px 16px 20px; }
   .notes-reader-file { padding: 10px 16px; }
   .notes-reader-foot { padding: 10px 16px calc(10px + env(safe-area-inset-bottom)); }
+  .notes-reader-link { margin: 0 16px 8px; }
   .notes-reader-foot .btn { flex: 1; }
 }
 @media (max-width: 640px) {

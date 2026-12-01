@@ -223,6 +223,30 @@ check('review mobile has no horizontal overflow', (await overflowX(mpage)) <= 0,
 await mpage.screenshot({ path: `${OUT}/10-review-mobile.png`, fullPage: true })
 
 const realErrors = consoleErrors.filter(text => !/ERR_INTERNET_DISCONNECTED|ERR_NETWORK_CHANGED|Failed to load resource: net::ERR|status of 409 \(Conflict\)/i.test(text))
+// Bank workspace and materials: chapter paths stay unambiguous across every
+// picker, and a note attached to a question can show and open it.
+await page.goto(`${BASE}/#/banks/${bank.id}`, { waitUntil: 'networkidle' })
+await page.waitForTimeout(700)
+const chapterCells = await page.locator('.bank-manage-table tbody tr .bank-manage-col-chapter').allInnerTexts()
+check('workspace question rows show full chapter paths', chapterCells.every(text => text.includes(' / ')), chapterCells.join(' | '))
+await page.screenshot({ path: `${OUT}/17-workspace-chapters.png`, fullPage: true })
+
+const firstQuestion = (await api(`/banks/${bank.id}/questions`, { token }))[0]
+await api('/assets', {
+  method: 'POST',
+  token,
+  body: { asset_type: 'NOTE', content: '验收用关联笔记', question_id: firstQuestion.id },
+})
+await page.goto(`${BASE}/#/notes`, { waitUntil: 'networkidle' })
+await page.waitForTimeout(600)
+await page.locator('.library-row').first().click()
+await page.waitForTimeout(600)
+const linked = page.locator('[data-testid="notes-linked-question"]')
+const linkedText = (await linked.innerText().catch(() => '')).split('\n').join(' | ')
+check('note reader shows the linked question', (await linked.count()) === 1, linkedText)
+check('note reader links to the question', (await linked.locator('a').count()) === 1)
+await page.screenshot({ path: `${OUT}/22-notes-linked.png`, fullPage: true })
+
 check('no uncaught browser errors', realErrors.length === 0, realErrors.slice(0, 3).join(' | '))
 
 await browser.close()

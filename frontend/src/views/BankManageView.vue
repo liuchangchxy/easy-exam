@@ -106,7 +106,7 @@
           </select>
           <select v-if="chapters.length" v-model="filters.chapterId" class="select" :aria-label="t('ep.manage.filter_chapter')">
             <option value="">{{ t('ep.manage.filter_chapter') }}</option>
-            <option v-for="c in chapters" :key="c.id" :value="c.id">{{ c.name }}</option>
+            <option v-for="c in chapterOptions" :key="c.id" :value="c.id">{{ c.path }}</option>
           </select>
           <select v-model="filters.difficulty" class="select" :aria-label="t('ep.manage.filter_difficulty')">
             <option value="">{{ t('ep.manage.filter_difficulty') }}</option>
@@ -158,7 +158,7 @@
               <div class="batch-group">
                 <select v-model="batchChapterId" class="select" data-testid="batch-chapter" :aria-label="t('ep.manage.batch_chapter_label')" :disabled="batchBusy || batchBlocked">
                   <option value="" disabled>{{ t('ep.manage.batch_chapter_placeholder') }}</option>
-                  <option v-for="c in chapters" :key="c.id" :value="c.id">{{ c.name }}</option>
+                  <option v-for="c in chapterOptions" :key="c.id" :value="c.id">{{ c.path }}</option>
                 </select>
                 <button type="button" class="btn btn-sm" data-testid="batch-apply-chapter" :disabled="batchBusy || batchBlocked || !batchChapterId" @click="runBatch('chapter')">
                   {{ t('ep.manage.batch_apply_chapter') }}
@@ -316,7 +316,7 @@
                   <input v-model.trim="chapterDraft" class="input chapter-input" :placeholder="t('ep.manage.chapter_name_placeholder')" />
                   <select v-model="chapterParentDraft" class="select">
                     <option value="">{{ t('ep.manage.chapter_root') }}</option>
-                    <option v-for="opt in chapterParentOptions(c.id)" :key="opt.id" :value="opt.id">{{ opt.name }}</option>
+                    <option v-for="opt in chapterParentOptions(c.id)" :key="opt.id" :value="opt.id">{{ chapterLabels.get(opt.id) || opt.name }}</option>
                   </select>
                   <span class="list-side">
                     <button type="button" class="btn btn-sm" :disabled="chapterSaving || !chapterDraft" @click="saveChapter(c)">{{ t('ep.common.save') }}</button>
@@ -917,6 +917,8 @@ import {
   buildBatchRequest,
   filterBankQuestions,
   flattenChapterTree,
+  chapterLabelMap,
+  chapterPathMap,
   buildChapterReorderPayload,
   paginateList,
   sortQuestionList,
@@ -1189,6 +1191,16 @@ const pageInfoText = computed(() => {
 const pagedQuestions = computed(() => pageState.value.items)
 
 const chapterTree = computed(() => flattenChapterTree(chapters.value))
+// Same-named children under different parents must stay distinguishable in
+// every picker, filter, batch target and table cell.
+const chapterPaths = computed(() => chapterPathMap(chapters.value))
+const chapterLabels = computed(() => chapterLabelMap(chapters.value))
+const chapterOptions = computed(() => chapterTree.value.map(chapter => ({
+  id: chapter.id,
+  path: chapterLabels.value.get(chapter.id) || chapter.name,
+  depth: chapter.depth,
+  name: chapter.name,
+})))
 
 const canEdit = computed(() => canEditQuestionInBank({
   role: bank.value?.role,
@@ -1713,7 +1725,7 @@ function difficultyLabel(value) {
 
 function getChapterName(chapId) {
   if (!chapId) return '—'
-  return chapters.value.find(item => item.id === chapId)?.name || '—'
+  return chapterPaths.value.get(chapId) || chapters.value.find(item => item.id === chapId)?.name || '—'
 }
 
 function chapterCount(id) {

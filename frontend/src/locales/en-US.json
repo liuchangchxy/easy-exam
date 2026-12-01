@@ -1591,6 +1591,10 @@
       "job_left_hint": "You can leave this page; the job keeps running and appears in the bank's import records."
     },
     "library": {
+      "linked_question": "Linked question",
+      "linked_question_loading": "Loading the linked question…",
+      "linked_question_missing": "The linked question was deleted or is no longer accessible; this material is still kept.",
+      "open_linked_question": "Open this question",
       "title": "Library",
       "sub": "Notes, files and linked questions",
       "upload": "Upload file",

@@ -1591,6 +1591,10 @@
       "job_left_hint": "可以离开本页；任务会继续，并显示在题库的导入记录里。"
     },
     "library": {
+      "linked_question": "关联题目",
+      "linked_question_loading": "正在读取关联题目…",
+      "linked_question_missing": "关联题目已删除或暂无权限访问，资料本身仍然保留。",
+      "open_linked_question": "打开这道题",
       "title": "资料",
       "sub": "笔记、文件与关联题目",
       "upload": "上传文件",

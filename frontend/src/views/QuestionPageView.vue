@@ -198,7 +198,7 @@ import StartStudyPanel from '../components/StartStudyPanel.vue'
 import { useLocale } from '../composables/useLocale.js'
 import { useToast } from '../composables/useToast.js'
 import { useStartStudy } from '../composables/useStartStudy.js'
-import { canEditBankContent, questionCode } from '../domain/bankManage.js'
+import { canEditBankContent, chapterPathMap, questionCode } from '../domain/bankManage.js'
 import { getBank, listBanks, listChapters, copyQuestionToBank, batchBankQuestions } from '../api/banks'
 import { getQuestion, listQuestionVersions } from '../api/questions'
 import { readQueryString, replaceQueryState } from '../utils/routeQuery.js'
@@ -295,8 +295,10 @@ function difficultyLabel(value) {
   return t('ep.difficulty.' + Math.max(1, Math.min(5, n)))
 }
 
+const chapterPaths = computed(() => chapterPathMap(chapters.value))
+
 function chapterName(id) {
-  return chapters.value.find(c => c.id === id)?.name || t('ep.common.none')
+  return chapterPaths.value.get(id) || chapters.value.find(c => c.id === id)?.name || t('ep.common.none')
 }
 
 function isCorrectOption(q, key) {

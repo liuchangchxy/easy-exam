@@ -3,6 +3,10 @@ import { mount } from '@vue/test-utils'
 import { createRouter, createMemoryHistory } from 'vue-router'
 import NotesView from '../../src/views/NotesView.vue'
 
+vi.mock('../../src/api/questions', () => ({
+  getQuestion: vi.fn(),
+}))
+
 vi.mock('../../src/api/assets', () => ({
   listAssets: vi.fn(),
   createAsset: vi.fn(),
@@ -13,6 +17,7 @@ vi.mock('../../src/api/assets', () => ({
 }))
 
 import { listAssets, updateAsset, fetchAssetBlob } from '../../src/api/assets'
+import { getQuestion } from '../../src/api/questions'
 
 const noteAsset = {
   id: 'a1',
@@ -42,6 +47,7 @@ function notesRouter() {
     history: createMemoryHistory(),
     routes: [
       { path: '/notes', name: 'notes', component: { template: '<div />' } },
+      { path: '/banks/:bankId/q/:questionId', name: 'question', component: { template: '<div />' } },
       { path: '/:pathMatch(.*)*', component: { template: '<div />' } },
     ],
   })
@@ -237,5 +243,35 @@ describe('NotesView', () => {
     expect(wrapper.find('[data-testid="unsaved-edit-dialog"]').exists()).toBe(false)
     expect(wrapper.find('.notes-reader-title').text()).toContain('PDF 提取出的文本')
     expect(wrapper.find('.reader-edit-input').exists()).toBe(false)
+  })
+
+  it('shows the linked question and links to it when the note is attached', async () => {
+    listAssets.mockResolvedValue([{ ...noteAsset, id: 'linked', question_id: 'q9' }])
+    getQuestion.mockResolvedValue({ id: 'q9', bank_id: 'b9', stem: '分页与索引的关系' })
+    const wrapper = await mountNotes()
+    await flush()
+
+    await wrapper.find('.library-row').trigger('click')
+    await flush()
+    const block = wrapper.find('[data-testid="notes-linked-question"]')
+    expect(block.exists()).toBe(true)
+    expect(block.text()).toContain('分页与索引的关系')
+    expect(block.find('a').attributes('href')).toContain('/banks/b9/q/q9')
+    wrapper.unmount()
+  })
+
+  it('keeps the material and explains when the linked question is gone', async () => {
+    listAssets.mockResolvedValue([{ ...noteAsset, id: 'linked', question_id: 'q9' }])
+    getQuestion.mockRejectedValue({ status: 404, detail: 'question not found' })
+    const wrapper = await mountNotes()
+    await flush()
+
+    await wrapper.find('.library-row').trigger('click')
+    await flush()
+    const block = wrapper.find('[data-testid="notes-linked-question"]')
+    expect(block.exists()).toBe(true)
+    expect(block.text()).toContain('question not found')
+    expect(block.find('a').exists()).toBe(false)
+    wrapper.unmount()
   })
 })
