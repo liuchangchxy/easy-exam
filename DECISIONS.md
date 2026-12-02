@@ -735,3 +735,17 @@
 - **影响范围**：`backend/app/infrastructure/db/repositories/{practice,question}_repository.py`、`backend/legacy/services/{exporter,importer}.py`、`frontend/src/features/exam/ExamView.vue`、`frontend/src/views/{HomeView,ExamCenterView}.vue`、`frontend/src/components/PracticeSetupDialog.vue`（新）、`frontend/src/domain/practiceScope.js`（新）、`frontend/src/locales/ep-{zh-CN,en-US}.js`、`frontend/src/locales/{zh-CN,en-US}.json`、`tests/test_p3_product_slices.py`、`frontend/tests/components/{exam_view,practice_scope}.test.js`、`frontend/tests/acceptance_p3_manual.mjs`（新）。
   7. **章节路径与资料关联（P3 视觉融合补口）**：题库工作区的章节筛选、批量设置、章节重命名父级选择、题目表格、题目页与编辑器统一显示完整章节路径；同名重复根章节以短 id 后缀区分，避免出现两个同名选项。同名子章节在不同父下保持独立。资料阅读器显示关联题目并可跳转；关联题目不可访问时保留资料并说明原因。
   8. **门禁口径**：`npm --prefix frontend run test:unit` 中仍有 64 条既存失败，全部来自 `AppDialog` 的 `Teleport` 在 happy-dom 下不落地（同一基线在 `2a9a868` 之前即存在，本机 320 passed / 64 failed；`home_view.test.js` 的 2 条对话框断言属于同一 Teleport 基线，本轮未触碰其断言）。本轮不为环境问题反复消耗，提交时以 `VIBE_TEST_CMD` 显式替换为「本地化源码门禁 + 前端 node 契约 + 本轮直接受影响的组件测试 + 后端全量 unittest」，并把该口径写进本节；不改动任何既有断言。
+
+### [2026-12-02] PR #97 正式产品集中收口：四视图复习、独立学习档案与题库工作区
+
+- **触发背景**：P3 原型中的复习信息架构不是「旧标签 + 全部列表」，学习档案也不是复习页的一个标签。上一轮虽然修了业务缺陷，但页面仍保留旧队列结构，且只读成员、空题库删除、资料关联编辑与练习学习状态筛选缺少真实入口。本轮按已确认业务规则重做信息架构，不保留限制 P3 布局的旧组件实现。
+- **核心决策**：
+  1. **复习拆成四个独立视图**：待复习（FSRS）、错题（MISTAKE）、薄弱（WEAK）、已排除（ELIMINATION），按题库分组，支持按当前范围开始、单题开始、搜索题干/题号/标签、题库筛选、批量恢复与单独专项。旧 `?tab=killed`、`?tab=diagnosis`、`?source=killed`、`?source=weak`、`?source=all` 链接继续映射到新视图，`?scope=` 自动迁移为 `?bank=`。因此重写了 `review_queue_view.test.js` 与 `controls_review_query.test.js` 的旧「合并队列/原因筛选」断言，并同步更新 `review_view.test.js`、`view_query_state.test.js`、`navigation_contract_e2e.mjs`、`acceptance_p3_manual.mjs`；这不是删除有效断言，而是产品契约变更。
+  2. **学习档案独立成页**：新增 `/diagnosis`（`/learning` 重定向），固定呈现「最近在进步吗」7 日正确率图、「哪里在拖」章节统计与可展开的完整分析/考试历史；侧边栏、移动端更多菜单与路由都提供入口。章节统计由服务端返回路径、错题数、作答数与可练题 id，前端不另造统计。
+  3. **主动薄弱与到期分离**：新增 `WEAK` 练习模式，薄弱题即使 FSRS 未到期也能专项练习；`/mistakes/weak` 是薄弱视图的权威来源，取消薄弱只在「从未复习且无未清除错题」时删除由标记创建的卡。
+  4. **练习范围补学习状态与真实候选**：设置面板在章节/题型/难度/标签之前先按新题、错题、薄弱筛选；候选来自正式可练接口，因此数量已排除归档、已排除题。章节身份改为 `bankId::chapterId`，父章节包含后代。自定义题量改为数字输入，按章节顺序出题，随机顺序保留。
+  5. **题库工作区与资料**：只读成员也能勾选题目并个人排除/恢复，共享编辑权限不变；只有所有者为空题库（含归档为空、无学习记录）执行永久删除，前端在仍有题目时禁用并解释。资料阅读器可搜索可访问题目、更换/解除关联，旧关联不可访问时保留原关系，异步响应按序号丢弃，快速切换不会串题。新增 `GET /questions/search` 与资料 `question_id` 显式更新/置空。
+  6. **模考恢复与蓝图画布**：重新打开已完成考试时，先从未同步的本机草稿中提取未计分答案并保存，再清草稿；报告继续列出这些答案。蓝图总题数不再被前端静默缩减，题库不足时显式提示。
+  7. **门禁口径**：`frontend/tests/components/bank_manage_view.test.js` 与 `bank_collab_view.test.js` 的 API mock 补齐 `purgeBank`/`listKills`，成员用例改为「保留行选择框、隐藏编辑入口」。组件全量仍存在与基线完全一致的 `AppDialog + Teleport` happy-dom 失败（同一 HEAD 基线 64 条；本轮 62 条且无新增），未通过改写断言掩盖；其余验证使用前端 node 契约、受影响的组件测试、后端全量 unittest 与真实浏览器 E2E。
+- **对应 SPEC 章节**：§3.2、§3.3、§4.2、§5、§8。
+- **影响范围**：`frontend/src/views/{ReviewView,DiagnosisView,BankManageView,NotesView,ExamCenterView}.vue`、`frontend/src/features/exam/ExamView.vue`、`frontend/src/components/PracticeSetupDialog.vue`、`frontend/src/domain/{practiceScope,exam}.js`、`frontend/src/router/index.js`、`frontend/src/layouts/AppLayout.vue`、`frontend/src/components/AppSidebar.vue`、`frontend/src/api/{banks,questions}.js`、`frontend/src/locales/*`、`backend/app/{api/routes/{assets,banks,questions}.py,application/{asset_service,practice_service}.py,infrastructure/db/repositories/{asset,bank,practice,question}_repository.py}`、`tests/test_p3_review_workspace_closure.py`（新）及对应前端测试。

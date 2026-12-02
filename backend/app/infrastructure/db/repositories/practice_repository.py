@@ -901,6 +901,7 @@ class PracticeRepository:
             sql = """SELECT m.user_id, m.question_id, m.mistake_count, m.consecutive_correct,
                              l.mastery_status, m.is_cleared, l.last_attempt_at, m.mistake_cause,
                              i.bank_id, qv.stem, qv.type, qv.answer, f.due_at,
+                             qv.tags_json, qv.chapter_id,
                              CASE WHEN f.due_at IS NOT NULL
                                        AND datetime(replace(f.due_at, 'T', ' ')) <= CURRENT_TIMESTAMP
                                   THEN 1 ELSE 0 END AS is_due
@@ -923,6 +924,7 @@ class PracticeRepository:
             results = []
             for row in rows:
                 item = dict(row)
+                item["tags"] = json.loads(item.pop("tags_json", "[]") or "[]")
                 if item["question_id"] in active_exam_qids:
                     item["answer"] = ""
                 results.append(item)
@@ -981,6 +983,7 @@ class PracticeRepository:
         would show an empty reason forever. This is the authoritative source.
         """
         sql = """SELECT w.question_id, i.bank_id, qv.stem, qv.type,
+                        qv.tags_json, qv.chapter_id,
                         COALESCE(m.mistake_count, 0) AS mistake_count,
                         w.created_at AS flagged_at
                  FROM weak_question_flags w
@@ -1000,13 +1003,18 @@ class PracticeRepository:
             params.append(bank_id)
         sql += " ORDER BY w.created_at DESC"
         with transaction(self.db_path) as conn:
-            return [dict(row) for row in conn.execute(sql, params).fetchall()]
+            rows = []
+            for row in conn.execute(sql, params).fetchall():
+                item = dict(row)
+                item["tags"] = json.loads(item.pop("tags_json", "[]") or "[]")
+                rows.append(item)
+            return rows
 
     def list_due_reviews(self, user_id: str, bank_id: str | None = None) -> list[dict]:
         sql = """SELECT f.user_id, f.question_id, i.bank_id, qv.stem, qv.type,
                          COALESCE(m.mistake_count, 0) AS mistake_count,
                          COALESCE(m.is_cleared, 0) AS is_cleared,
-                         m.mistake_cause, f.due_at,
+                         m.mistake_cause, f.due_at, qv.tags_json, qv.chapter_id,
                          CASE WHEN w.question_id IS NULL THEN 0 ELSE 1 END AS is_weak_flagged
                   FROM fsrs_cards f
                   JOIN questions q ON q.id = f.question_id AND q.is_deleted = 0
@@ -1025,7 +1033,12 @@ class PracticeRepository:
             params.append(bank_id)
         sql += " ORDER BY f.due_at ASC"
         with transaction(self.db_path) as conn:
-            return [dict(row) for row in conn.execute(sql, params).fetchall()]
+            rows = []
+            for row in conn.execute(sql, params).fetchall():
+                item = dict(row)
+                item["tags"] = json.loads(item.pop("tags_json", "[]") or "[]")
+                rows.append(item)
+            return rows
 
     def summary(self, user_id: str) -> dict:
         with transaction(self.db_path) as conn:
@@ -1191,6 +1204,101 @@ class PracticeRepository:
             sorted_weak = sorted(tag_mistakes.items(), key=lambda x: x[1], reverse=True)[:5]
             weak_points = [{"name": k, "mistakes": v} for k, v in sorted_weak]
 
+            # Chapter diagnosis for the learning archive. Mistakes are current
+            # un-cleared records; attempts are every scored answer. Both use the
+            # latest question version so a re-chaptered question is reported
+            # under the chapter it now belongs to.
+            chapter_bank_filter = " AND i.bank_id = ?" if bank_id else ""
+            chapter_params = [user_id, *([bank_id] if bank_id else [])]
+            chapter_mistake_rows = conn.execute(
+                """SELECT qv.chapter_id, COUNT(*) AS wrong
+                   FROM mistake_records m
+                   JOIN questions q ON q.id = m.question_id AND q.is_deleted = 0
+                   JOIN bank_question_items i ON i.question_id = m.question_id
+                   JOIN question_bank_members mb ON mb.bank_id = i.bank_id AND mb.user_id = m.user_id
+                   JOIN question_versions qv ON qv.question_id = m.question_id
+                   LEFT JOIN kill_records k ON k.user_id = m.user_id AND k.question_id = m.question_id
+                   WHERE m.user_id = ? AND m.is_cleared = 0 AND k.question_id IS NULL
+                     AND qv.chapter_id IS NOT NULL
+                     AND qv.version_number = (
+                       SELECT MAX(version_number) FROM question_versions WHERE question_id = m.question_id
+                     )""" + chapter_bank_filter + """
+                   GROUP BY qv.chapter_id""",
+                chapter_params,
+            ).fetchall()
+            chapter_attempt_rows = conn.execute(
+                """SELECT qv.chapter_id, COUNT(*) AS attempts
+                   FROM answer_attempts a
+                   JOIN questions q ON q.id = a.question_id AND q.is_deleted = 0
+                   JOIN bank_question_items i ON i.question_id = a.question_id
+                   JOIN question_bank_members mb ON mb.bank_id = i.bank_id AND mb.user_id = a.user_id
+                   JOIN question_versions qv ON qv.question_id = a.question_id
+                     AND qv.version_number = (
+                       SELECT MAX(version_number) FROM question_versions WHERE question_id = a.question_id
+                     )
+                   JOIN practice_sessions s ON s.id = a.session_id
+                   WHERE a.user_id = ? AND qv.chapter_id IS NOT NULL
+                     AND NOT (
+                       s.mode = 'EXAM'
+                       AND COALESCE(json_extract(s.config_json, '$.record_mistakes'), 1) = 0
+                     )""" + chapter_bank_filter + """
+                   GROUP BY qv.chapter_id""",
+                chapter_params,
+            ).fetchall()
+            chapter_names = {
+                row["id"]: dict(row)
+                for row in conn.execute("SELECT id, bank_id, name, parent_id FROM chapters").fetchall()
+            }
+
+            def chapter_path(chapter_id: str) -> str:
+                parts = []
+                current = chapter_names.get(chapter_id)
+                seen = set()
+                while current and current["id"] not in seen:
+                    seen.add(current["id"])
+                    parts.append(current["name"])
+                    current = chapter_names.get(current["parent_id"])
+                return " / ".join(reversed(parts))
+
+            chapter_attempts = {row["chapter_id"]: int(row["attempts"] or 0) for row in chapter_attempt_rows}
+            chapter_stats = []
+            for row in chapter_mistake_rows:
+                chapter_id = row["chapter_id"]
+                meta = chapter_names.get(chapter_id)
+                if not meta:
+                    continue
+                chapter_stats.append({
+                    "chapter_id": chapter_id,
+                    "bank_id": meta["bank_id"],
+                    "name": meta["name"],
+                    "path": chapter_path(chapter_id),
+                    "wrong": int(row["wrong"] or 0),
+                    "attempts": chapter_attempts.get(chapter_id, 0),
+                })
+            chapter_stats.sort(key=lambda item: (-item["wrong"], -item["attempts"], item["path"]))
+            for stat in chapter_stats[:6]:
+                # The archive can start a targeted drill without another lookup.
+                # Only the learner's playable questions are returned.
+                stat["question_ids"] = [
+                    row[0]
+                    for row in conn.execute(
+                        """SELECT q.id
+                           FROM questions q
+                           JOIN question_versions qv ON qv.question_id = q.id
+                           JOIN bank_question_items i ON i.question_id = q.id
+                           JOIN question_bank_members mb ON mb.bank_id = i.bank_id AND mb.user_id = ?
+                           LEFT JOIN kill_records k ON k.user_id = ? AND k.question_id = q.id
+                           WHERE q.is_deleted = 0 AND i.bank_id = ? AND qv.chapter_id = ?
+                             AND k.question_id IS NULL
+                             AND qv.version_number = (
+                               SELECT MAX(version_number) FROM question_versions WHERE question_id = q.id
+                             )
+                           ORDER BY q.created_at ASC, q.rowid ASC
+                           LIMIT 100""",
+                        (user_id, user_id, stat["bank_id"], stat["chapter_id"]),
+                    ).fetchall()
+                ]
+
             reviews_done = conn.execute(
                 """SELECT COUNT(*) FROM answer_attempts a
                    JOIN questions q ON q.id = a.question_id AND q.is_deleted = 0
@@ -1221,6 +1329,7 @@ class PracticeRepository:
             "due_reviews": int(due),
             "recent_attempted_questions": attempted,
             "weak_points": weak_points,
+            "chapters": chapter_stats,
             "review_completion_rate": review_completion_rate,
             "reviews_completed": int(reviews_done),
         }
@@ -1401,7 +1510,7 @@ class PracticeRepository:
         with transaction(self.db_path) as conn:
             rows = conn.execute(
                 """SELECT k.user_id, k.question_id, k.killed_at, qv.stem, qv.type,
-                          i.bank_id
+                          qv.tags_json, qv.chapter_id, i.bank_id
                    FROM kill_records k
                    JOIN questions q ON q.id = k.question_id AND q.is_deleted = 0
                    JOIN bank_question_items i ON i.question_id = k.question_id
@@ -1409,7 +1518,12 @@ class PracticeRepository:
                    JOIN question_versions qv ON qv.question_id = k.question_id
                    WHERE k.user_id = ? AND qv.version_number = (SELECT MAX(version_number) FROM question_versions WHERE question_id = k.question_id)
                    ORDER BY k.killed_at DESC""", (user_id, user_id)).fetchall()
-            return [dict(row) for row in rows]
+            results = []
+            for row in rows:
+                item = dict(row)
+                item["tags"] = json.loads(item.pop("tags_json", "[]") or "[]")
+                results.append(item)
+            return results
 
     def append_events(self, user_id: str, events: list[dict]) -> int:
         accepted = 0

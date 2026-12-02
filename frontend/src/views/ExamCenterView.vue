@@ -395,6 +395,7 @@ import { useConfirm } from '../composables/useConfirm.js'
 import { listBanks } from '../api/banks'
 import { listProfiles, createProfile, getBlueprint, saveBlueprint, startExam, listExamHistory } from '../api/exams'
 import { listActiveSessions, abandonSession } from '../api/practice'
+import { blueprintSetupTotal } from '../domain/exam.js'
 
 const props = defineProps({ token: { type: String, required: true } })
 const emit = defineEmits(['mock-exam', 'resume-session'])
@@ -581,18 +582,34 @@ function openSetup(profile = null, bank = null) {
 
 function onSetupBankChange() {
   const bank = setupBank.value
+  const bp = setup.value.profileId ? blueprintOf(profiles.value.find(p => p.id === setup.value.profileId)) : null
+  setupError.value = ''
+  if (bp) {
+    syncBlueprintTotal(bp)
+    return
+  }
   if (bank) {
     const requested = Number(setup.value.total) || bank.question_count
     setup.value.total = Math.min(requested, bank.question_count, setupMax.value)
   }
-  setupError.value = ''
 }
 
 function onSetupProfileChange() {
   const profile = profiles.value.find(p => p.id === setup.value.profileId)
   const bp = blueprintOf(profile)
-  if (bp) setup.value.total = Math.min(blueprintTotalValue(bp), setupBank.value?.question_count || blueprintTotalValue(bp))
   setupError.value = ''
+  if (bp) syncBlueprintTotal(bp)
+}
+
+// The blueprint owns its total. Reducing it to the bank's size here would
+// silently change the paper's section mix and marks; if the bank cannot fill
+// it, say so and let the server's per-section check name the real shortfall.
+function syncBlueprintTotal(bp) {
+  const { total, shortfall } = blueprintSetupTotal(bp, setupBank.value?.question_count)
+  setup.value.total = total
+  if (shortfall) {
+    setupError.value = t('ep.exam.blueprint_short_bank', shortfall)
+  }
 }
 
 async function beginExam() {

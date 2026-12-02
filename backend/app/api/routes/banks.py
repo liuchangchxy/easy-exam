@@ -151,6 +151,14 @@ def delete_bank(bank_id: str, request: Request, user=Depends(current_user)):
         raise _http_from(exc) from exc
 
 
+@router.delete("/{bank_id}/permanent")
+def purge_empty_bank(bank_id: str, request: Request, user=Depends(current_user)):
+    try:
+        return request.app.state.services.banks.purge_empty(bank_id, user["id"])
+    except (PermissionError, LookupError, ValueError) as exc:
+        raise _http_from(exc) from exc
+
+
 @router.post("/{bank_id}/restore")
 def restore_bank(bank_id: str, request: Request, user=Depends(current_user)):
     try:

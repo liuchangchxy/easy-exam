@@ -372,7 +372,7 @@
               <div class="explain-body">{{ question.explanation }}</div>
             </div>
 
-            <div v-if="session?.mode === 'FSRS' || session?.mode === 'MISTAKE'" class="fsrs-block">
+            <div v-if="session?.mode === 'FSRS' || session?.mode === 'WEAK' || session?.mode === 'MISTAKE'" class="fsrs-block">
               <div class="rule-label">{{ t('ep.practice.rate') }}</div>
               <div class="fsrs-buttons">
                 <button type="button" class="btn btn-sm" :class="{ 'is-on': selectedFsrsRating === 1 }" @click="submitRating(1)">{{ t('ep.practice.again') }} <span v-if="ratingIntervalLabel(1)" class="mono">({{ ratingIntervalLabel(1) }})</span></button>
@@ -786,6 +786,7 @@ const focusModeLabel = computed(() => {
   const mode = session.value.mode
   if (mode === 'ELIMINATION') return t('ep.practice.mode_elimination')
   if (mode === 'FSRS') return t('ep.practice.mode_fsrs')
+  if (mode === 'WEAK') return t('ep.practice.mode_weak')
   if (mode === 'MISTAKE') return t('ep.practice.mode_mistake')
   return t('ep.practice.mode_practice')
 })
@@ -828,7 +829,7 @@ function ratingIntervalLabel(rating) {
 const canAdjustEasy = computed(() => {
   const current = result.value
   if (!current || !current.is_objective || current.correctness !== 'CORRECT') return false
-  if (session.value?.mode === 'FSRS' || session.value?.mode === 'MISTAKE') return false
+  if (session.value?.mode === 'FSRS' || session.value?.mode === 'WEAK' || session.value?.mode === 'MISTAKE') return false
   if (selectedFsrsRating.value) return false
   return Boolean(current.has_card)
 })
@@ -838,7 +839,7 @@ const canAdjustEasy = computed(() => {
 const canAddToReview = computed(() => {
   const current = result.value
   if (!current || !current.is_objective || current.correctness !== 'CORRECT') return false
-  if (session.value?.mode === 'FSRS' || session.value?.mode === 'MISTAKE') return false
+  if (session.value?.mode === 'FSRS' || session.value?.mode === 'WEAK' || session.value?.mode === 'MISTAKE') return false
   if (selectedFsrsRating.value) return false
   return current.has_card === false
 })
@@ -1499,7 +1500,7 @@ async function submit() {
     saveCurrentQuestionState()
     writeLocalDraft()
     triggerSyncEvent('PRACTICE_ATTEMPT', 'SESSION', props.sessionId, { question_id: qid })
-    if (result.value?.correctness === 'INCORRECT' && (session.value?.mode === 'FSRS' || session.value?.mode === 'MISTAKE')) {
+    if (result.value?.correctness === 'INCORRECT' && (session.value?.mode === 'FSRS' || session.value?.mode === 'WEAK' || session.value?.mode === 'MISTAKE')) {
       selectedFsrsRating.value = 1
       fsrsRatingStatus.value = t('ui.k0615')
       if (sessionAnswers.value[qid]) {
@@ -1779,7 +1780,7 @@ function handleKeyDown(e) {
   }
 
   // 2. FSRS rating 1-4 when result exists and in FSRS/MISTAKE mode
-  if (result.value && (session.value?.mode === 'FSRS' || session.value?.mode === 'MISTAKE')) {
+  if (result.value && (session.value?.mode === 'FSRS' || session.value?.mode === 'WEAK' || session.value?.mode === 'MISTAKE')) {
     if (['1', '2', '3', '4'].includes(e.key)) {
       const rating = parseInt(e.key, 10)
       const isAllowed = (rating === 1) ||

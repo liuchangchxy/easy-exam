@@ -76,6 +76,7 @@ const navItems = [
   { key: 'today', label: 'ep.nav.today', icon: 'home' },
   { key: 'banks', label: 'ep.nav.banks', icon: 'library' },
   { key: 'review', label: 'ep.nav.review', icon: 'review' },
+  { key: 'diagnosis', label: 'ep.nav.diagnosis', icon: 'chart' },
   { key: 'exam', label: 'ep.nav.exams', icon: 'exam' },
   { key: 'notes', label: 'ep.nav.library', icon: 'note' },
 ]

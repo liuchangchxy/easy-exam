@@ -49,6 +49,14 @@ class PracticeService:
             dues = self.practices.list_due_reviews(user_id, bank_id)
             due_qids = {d["question_id"] for d in dues}
             return [q for q in self.questions.list_for_bank(bank_id, user_id) if q["id"] in due_qids]
+        if mode == "WEAK":
+            # An explicit weak-point drill is an active choice, not a due-date
+            # schedule: every flagged question is eligible, whether or not its
+            # FSRS card has come due. FSRS itself stays the scheduler for FSRS
+            # sessions; this mode only decides the target set.
+            weak = self.practices.list_weak_questions(user_id, bank_id)
+            weak_qids = {w["question_id"] for w in weak}
+            return [q for q in self.questions.list_for_bank(bank_id, user_id) if q["id"] in weak_qids]
         return self.questions.list_for_bank(bank_id, user_id)
 
     def start_session(
@@ -116,7 +124,7 @@ class PracticeService:
             empty_bank = bool(bank_rows) and all(
                 int(row.get("question_count") or 0) == 0 for row in bank_rows.values()
             )
-            if empty_bank or mode in ("MISTAKE", "FSRS", "ELIMINATION") or question_ids is not None:
+            if empty_bank or mode in ("MISTAKE", "FSRS", "WEAK", "ELIMINATION") or question_ids is not None:
                 raise ValueError("当前题库没有符合条件的题目")
         question_refs = []
         for item in selected:

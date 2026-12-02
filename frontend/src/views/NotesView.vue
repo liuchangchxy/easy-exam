@@ -110,18 +110,65 @@
             <button type="button" class="btn btn-sm btn-quiet file-download" @click="downloadFile(selected)">{{ t('ep.library.download_file') }}</button>
           </span>
         </div>
-        <div v-if="selected.question_id" class="notice info notes-reader-link" data-testid="notes-linked-question">
+        <div class="notice info notes-reader-link" data-testid="notes-linked-question">
           <LinearIcon name="link" :size="15" />
-          <div class="notice-body">
-            <span class="notice-title">{{ t('ep.library.linked_question') }}</span>
-            <span v-if="linkedQuestion">{{ linkedQuestion.stem }}</span>
-            <span v-else-if="linkedQuestionError">{{ linkedQuestionError }}</span>
-            <span v-else>{{ t('ep.library.linked_question_loading') }}</span>
-            <router-link
-              v-if="linkedQuestion && linkedQuestion.bank_id"
-              :to="{ name: 'question', params: { bankId: linkedQuestion.bank_id, questionId: linkedQuestion.id } }"
-              class="notes-reader-link-open"
-            >{{ t('ep.library.open_linked_question') }}</router-link>
+          <div class="notice-body notes-link-body">
+            <div class="notes-link-head">
+              <span class="notice-title">{{ t('ep.library.linked_question') }}</span>
+              <button v-if="!linkEditorOpen" type="button" class="btn btn-sm btn-quiet" data-testid="notes-link-change" @click="openLinkEditor">
+                {{ selected.question_id ? t('ep.library.change_link') : t('ep.library.add_link') }}
+              </button>
+            </div>
+
+            <template v-if="!linkEditorOpen">
+              <div v-if="selected.question_id" class="notes-link-current">
+                <span v-if="linkedQuestion">{{ linkedQuestion.stem }}</span>
+                <span v-else-if="linkedQuestionError">{{ linkedQuestionError }}</span>
+                <span v-else>{{ t('ep.library.linked_question_loading') }}</span>
+                <router-link
+                  v-if="linkedQuestion && linkedQuestion.bank_id"
+                  :to="{ name: 'question', params: { bankId: linkedQuestion.bank_id, questionId: linkedQuestion.id } }"
+                  class="notes-reader-link-open"
+                >{{ t('ep.library.open_linked_question') }}</router-link>
+                <button type="button" class="btn btn-sm btn-quiet" data-testid="notes-link-unlink" @click="unlinkQuestion">
+                  {{ t('ep.library.unlink_question') }}
+                </button>
+              </div>
+              <p v-else class="hint">{{ t('ep.library.no_linked_question') }}</p>
+            </template>
+
+            <div v-else class="notes-link-editor">
+              <input
+                v-model="linkQuery"
+                class="input"
+                type="search"
+                data-testid="notes-link-search"
+                :placeholder="t('ep.library.search_questions')"
+                :aria-label="t('ep.library.search_questions')"
+              />
+              <p v-if="linkSearching" class="hint">{{ t('ep.library.linked_question_loading') }}</p>
+              <div v-else-if="linkResults.length" class="list notes-link-results">
+                <button
+                  v-for="result in linkResults"
+                  :key="result.id"
+                  type="button"
+                  class="list-row notes-link-result"
+                  :data-question-id="result.id"
+                  @click="linkQuestion(result)"
+                >
+                  <span class="list-main">
+                    <span class="list-title">{{ result.stem }}</span>
+                    <span class="list-meta">
+                      <span>{{ result.bank_name }}</span>
+                      <span v-for="tag in (result.tags || []).slice(0, 2)" :key="tag" class="tag plain">{{ tag }}</span>
+                    </span>
+                  </span>
+                  <LinearIcon name="chevron-right" :size="14" />
+                </button>
+              </div>
+              <p v-else-if="linkQuery.trim()" class="hint">{{ t('ep.library.no_question_results') }}</p>
+              <button type="button" class="btn btn-sm btn-quiet" @click="closeLinkEditor">{{ t('ep.common.cancel') }}</button>
+            </div>
           </div>
         </div>
 
@@ -199,7 +246,7 @@ import { useLocale } from '../composables/useLocale.js'
 import { useKeyboardInset } from '../composables/useKeyboardInset.js'
 import { readQueryEnum, readQueryString, replaceQueryState } from '../utils/routeQuery.js'
 import { listAssets, createAsset, uploadAssetFile, updateAsset, deleteAsset, fetchAssetBlob } from '../api/assets'
-import { getQuestion } from '../api/questions'
+import { getQuestion, searchQuestions } from '../api/questions'
 
 const props = defineProps({
   token: { type: String, required: true },
@@ -239,6 +286,14 @@ const readerCloseRef = ref(null)
 // when the question was deleted or is no longer accessible.
 const linkedQuestion = ref(null)
 const linkedQuestionError = ref('')
+const linkEditorOpen = ref(false)
+const linkQuery = ref('')
+const linkResults = ref([])
+const linkSearching = ref(false)
+const linking = ref(false)
+let linkedSeq = 0
+let linkSearchSeq = 0
+let linkTimer = null
 const readerTrigger = ref(null)
 
 const tabs = computed(() => [
@@ -296,20 +351,102 @@ watch(filteredAssets, list => {
 watch(selectedId, () => {
   editingNote.value = false
   editContent.value = ''
+  closeLinkEditor()
 })
 
 watch(() => selected.value?.question_id, async questionId => {
+  // A slow response for a previously opened note must never overwrite the
+  // question shown for the note the reader has since switched to.
+  const seq = ++linkedSeq
   linkedQuestion.value = null
   linkedQuestionError.value = ''
   if (!questionId) return
   try {
     const question = await getQuestion(props.token, questionId)
+    if (seq !== linkedSeq || selected.value?.question_id !== questionId) return
     linkedQuestion.value = question || null
     if (!linkedQuestion.value) linkedQuestionError.value = t('ep.library.linked_question_missing')
   } catch (err) {
+    if (seq !== linkedSeq || selected.value?.question_id !== questionId) return
     linkedQuestionError.value = err?.detail || err?.message || t('ep.library.linked_question_missing')
   }
 }, { immediate: true })
+
+function openLinkEditor() {
+  linkEditorOpen.value = true
+  linkQuery.value = ''
+  linkResults.value = []
+}
+
+function closeLinkEditor() {
+  if (linkTimer) {
+    clearTimeout(linkTimer)
+    linkTimer = null
+  }
+  linkSearchSeq += 1
+  linkEditorOpen.value = false
+  linkQuery.value = ''
+  linkResults.value = []
+  linkSearching.value = false
+}
+
+watch(linkQuery, value => {
+  if (linkTimer) clearTimeout(linkTimer)
+  linkSearchSeq += 1
+  const trimmed = value.trim()
+  if (!trimmed) {
+    linkResults.value = []
+    linkSearching.value = false
+    return
+  }
+  linkSearching.value = true
+  const seq = linkSearchSeq
+  linkTimer = setTimeout(async () => {
+    try {
+      const results = await searchQuestions(props.token, trimmed, 20)
+      if (seq !== linkSearchSeq) return
+      linkResults.value = Array.isArray(results) ? results : []
+    } catch (_) {
+      if (seq === linkSearchSeq) linkResults.value = []
+    } finally {
+      if (seq === linkSearchSeq) linkSearching.value = false
+    }
+  }, 250)
+})
+
+async function patchAssetLink(questionId) {
+  const item = selected.value
+  if (!item || linking.value) return false
+  linking.value = true
+  try {
+    const updated = await updateAsset(props.token, item.id, { question_id: questionId })
+    assetsList.value = assetsList.value.map(asset => asset.id === updated.id ? { ...asset, ...updated } : asset)
+    return true
+  } catch (err) {
+    showNotice(err.detail || err.message)
+    return false
+  } finally {
+    linking.value = false
+  }
+}
+
+async function linkQuestion(result) {
+  if (!result?.id) return
+  const ok = await patchAssetLink(result.id)
+  if (!ok) return
+  linkedQuestion.value = result
+  linkedQuestionError.value = ''
+  closeLinkEditor()
+  showNotice(t('ep.library.link_saved'), false)
+}
+
+async function unlinkQuestion() {
+  const ok = await patchAssetLink(null)
+  if (!ok) return
+  linkedQuestion.value = null
+  linkedQuestionError.value = ''
+  showNotice(t('ep.library.unlink_done'), false)
+}
 
 function hasUnsavedEdit() {
   if (!editingNote.value || !selected.value) return false
@@ -675,4 +812,13 @@ onUnmounted(() => {
   .library-tabs .tab { white-space: nowrap; }
   .reader-title { font-size: 20px; }
 }
+.notes-link-body { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.notes-link-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.notes-link-current { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.notes-link-editor { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
+.notes-link-results { max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: var(--r-sm); }
+.notes-link-result { width: 100%; text-align: left; background: transparent; border: 0; border-bottom: 1px solid var(--line); cursor: pointer; }
+.notes-link-result:last-child { border-bottom: 0; }
+.notes-link-result:hover { background: var(--surface-2); }
+.notes-link-result .list-title { font-weight: 400; line-height: 1.5; }
 </style>

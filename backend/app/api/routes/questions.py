@@ -101,6 +101,11 @@ def resolve_conflict(question_id: str, payload: ResolveConflictPayload, request:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
+@router.get("/search")
+def search_questions(q: str = "", limit: int = 20, request: Request = None, user=Depends(current_user)):
+    return request.app.state.services.questions.search_for_user(user["id"], q, limit)
+
+
 @router.get("/{question_id}")
 def get_question(question_id: str, request: Request, user=Depends(current_user)):
     q = request.app.state.services.questions.get_for_user(question_id, user["id"])

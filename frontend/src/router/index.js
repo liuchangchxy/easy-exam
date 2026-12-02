@@ -6,6 +6,7 @@ import AppLayout from '../layouts/AppLayout.vue'
 import HomeView from '../views/HomeView.vue'
 import BanksView from '../views/BanksView.vue'
 import ReviewView from '../views/ReviewView.vue'
+import DiagnosisView from '../views/DiagnosisView.vue'
 import ExamCenterView from '../views/ExamCenterView.vue'
 import ImportView from '../views/ImportView.vue'
 import NotesView from '../views/NotesView.vue'
@@ -28,7 +29,8 @@ const routes = [
       { path: 'banks/:bankId/manage', redirect: to => ({ name: 'bank-detail', params: to.params, query: to.query }) },
       { path: 'banks/:bankId/q/:questionId', name: 'question', component: () => import('../views/QuestionPageView.vue'), meta: { title: '题目', fallback: 'bank-detail' } },
       { path: 'review', name: 'review', component: ReviewView, meta: { title: '复习' } },
-      { path: 'learning', redirect: { name: 'review' } },
+      { path: 'diagnosis', name: 'diagnosis', component: DiagnosisView, meta: { title: '学习档案' } },
+      { path: 'learning', redirect: { name: 'diagnosis' } },
       { path: 'mistakes', redirect: { name: 'review', query: { tab: 'mistakes' } } },
       { path: 'exams', name: 'exams', component: ExamCenterView, meta: { title: '模考' } },
       { path: 'import', name: 'import', component: ImportView, meta: { title: '导入' } },

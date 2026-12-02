@@ -560,6 +560,9 @@ const showSubmitConfirm = ref(false)
 let tickHandle
 let draftHandle
 let draftPromise = null
+// Set when a finalisation was requested while another submission still held
+// the lock. The owning submission releases the lock and then runs it.
+let expiredFinalizeRequested = false
 const question = computed(() => questions.value[currentIndex.value])
 const remainingSeconds = computed(() => Math.max(0, Number(session.value?.time_limit || 0) * 60 - elapsedSeconds.value))
 const timeExpired = computed(() => Boolean(session.value?.time_limit) && remainingSeconds.value <= 0)
@@ -707,6 +710,25 @@ function discardPreservedAnswers() {
   try { localStorage.removeItem(key) } catch (_) {}
 }
 
+// A paper can finish on another device (or lose the response) while this
+// device still holds edits the server never accepted. Reopening the report
+// must keep those answers visible instead of deleting them with the draft.
+function preserveUnsyncedLocalAnswers(serverAnswers) {
+  const localDraft = readLocalExamDraft()
+  const previous = readPreservedAnswers()
+  if (!localDraft) {
+    preservedAnswers.value = previous
+    return
+  }
+  const merged = mergeExamLocalDraft(serverAnswers, localDraft)
+  const base = examRecoveryBase(serverAnswers, localDraft)
+  const kept = unsubmittedExamAnswers(merged, base)
+  const byId = new Map(previous.map(item => [item.question_id, item]))
+  for (const item of kept) byId.set(item.question_id, item)
+  preservedAnswers.value = [...byId.values()]
+  if (kept.length) savePreservedAnswers(preservedAnswers.value)
+}
+
 function clearLocalExamDraft() {
   const { scoped, legacy } = draftStorageKeys()
   for (const key of [scoped, legacy]) {
@@ -742,11 +764,27 @@ function enterExpiredState() {
   // server already holds. Offline: keep the protected device copy and let the
   // retry/online handlers finish once the connection returns.
   //
-  // Deferred by one task: this is usually reached from inside a draft sync
-  // that was itself started by the normal / time-up submission, which still
-  // holds the `isSubmitting` lock. Finalising synchronously here would be
-  // refused by that guard and the deadline would silently do nothing.
-  if (navigator?.onLine !== false) setTimeout(() => { void submitWithServerAnswers() }, 0)
+  // The request may arrive while another submission still holds `isSubmitting`
+  // (this is usually reached from inside that submission's own draft sync).
+  // Queue it in that case instead of dropping it: the owner releases the lock
+  // and runs the finalisation in its `finally`.
+  requestExpiredFinalization()
+}
+
+/**
+ * Finalise an expired paper once, when online and no other submission owns the
+ * lock. Reconnecting calls this too, so a deadline that passed offline is not
+ * left waiting for a manual click.
+ */
+function requestExpiredFinalization() {
+  if (report.value || !syncExpired.value) return
+  if (navigator?.onLine === false) return
+  if (isSubmitting.value) {
+    expiredFinalizeRequested = true
+    return
+  }
+  expiredFinalizeRequested = false
+  void submitWithServerAnswers()
 }
 
 /**
@@ -812,9 +850,13 @@ async function recoverPendingSubmit() {
 
 function handleOnline() {
   if (report.value || reportLoadFailed.value || !session.value) return
-  // After the deadline the server will keep rejecting drafts; retrying on every
-  // reconnect is the endless loop this guard prevents.
-  if (syncExpired.value) return
+  // The deadline already passed while this device was offline: finalising is
+  // the only useful action now. Draft sync would keep being rejected, so do not
+  // fall back into that loop.
+  if (syncExpired.value) {
+    requestExpiredFinalization()
+    return
+  }
   if (pendingSubmit.value) {
     void recoverPendingSubmit()
     return
@@ -992,6 +1034,13 @@ async function submitExam(automatic) {
     }
   } finally {
     isSubmitting.value = false
+    // A time-up finalisation requested by this submission's own draft sync was
+    // queued instead of racing the lock. Run it now that the lock is free; the
+    // helper never re-queues itself, so a failing network call cannot loop.
+    if (expiredFinalizeRequested && syncExpired.value) {
+      expiredFinalizeRequested = false
+      if (navigator?.onLine !== false) void submitWithServerAnswers()
+    }
   }
 }
 
@@ -1116,6 +1165,7 @@ onMounted(async () => {
     if (isSessionCompleted(session.value)) {
       // A finished paper is a report, not a runner. Starting the ticker or the
       // draft pipeline here would treat it as an active exam again.
+      preserveUnsyncedLocalAnswers(session.value.answers || {})
       if (session.value?.report) {
         report.value = session.value.report
         clearLocalExamDraft()

@@ -147,13 +147,14 @@
           <span class="small dim mono">{{ t('ep.manage.shown', { shown: filteredQuestions.length, total: questions.length }) }}</span>
         </div>
 
-        <div v-if="canEdit && selectedIds.size" class="batch-bar">
+        <div v-if="selectedIds.size" class="batch-bar">
           <div class="batch-bar-head">
             <span class="batch-title">{{ t('ep.manage.batch_title') }}</span>
             <span class="small dim">{{ t('ep.manage.selected_count', { count: selectedIds.size }) }}</span>
             <button type="button" class="btn btn-sm btn-quiet" @click="clearSelection">{{ t('ep.manage.clear_selection') }}</button>
           </div>
           <div class="batch-controls">
+            <template v-if="canEdit">
             <template v-if="!showArchived">
               <div class="batch-group">
                 <select v-model="batchChapterId" class="select" data-testid="batch-chapter" :aria-label="t('ep.manage.batch_chapter_label')" :disabled="batchBusy || batchBlocked">
@@ -200,6 +201,28 @@
             <button v-else type="button" class="btn btn-sm" data-testid="batch-restore" :disabled="batchBusy || batchBlocked" @click="restoreSelected">
               {{ t('ep.manage.batch_restore') }}
             </button>
+            </template>
+            <div class="batch-group personal-group">
+              <span class="small dim">{{ t('ep.manage.personal_scope') }}</span>
+              <button
+                type="button"
+                class="btn btn-sm"
+                data-testid="personal-exclude"
+                :disabled="personalBusy || !personalKillTargets.length"
+                @click="excludeSelected"
+              >
+                {{ t('ep.manage.personal_exclude', { count: personalKillTargets.length }) }}
+              </button>
+              <button
+                type="button"
+                class="btn btn-sm btn-quiet"
+                data-testid="personal-restore"
+                :disabled="personalBusy || !personalRestoreTargets.length"
+                @click="restorePersonalSelected"
+              >
+                {{ t('ep.manage.personal_restore', { count: personalRestoreTargets.length }) }}
+              </button>
+            </div>
           </div>
           <p v-if="batchBlocked" class="hint bad-text">{{ t('ep.manage.batch_locked_hint') }}</p>
           <p v-if="batchError" class="error">{{ batchError }}</p>
@@ -209,7 +232,7 @@
           <table class="mtable bank-manage-table">
             <thead>
               <tr>
-                <th v-if="canEdit" class="select-cell" aria-hidden="true"></th>
+                <th class="select-cell" aria-hidden="true"></th>
                 <th class="bank-manage-col-id">{{ t('ep.manage.col_no') }}</th>
                 <th class="bank-manage-col-stem">{{ t('ep.manage.col_stem') }}</th>
                 <th class="bank-manage-col-type">{{ t('ep.manage.col_type') }}</th>
@@ -221,7 +244,7 @@
             </thead>
             <tbody>
               <tr v-for="q in pagedQuestions" :key="q.id" class="mtable-row" :class="{ 'is-archived': q.archived }">
-                <td v-if="canEdit" class="select-cell" @click.stop>
+                <td class="select-cell" @click.stop>
                   <label class="select-hit">
                     <input
                       type="checkbox"
@@ -243,6 +266,7 @@
                     <span v-for="tag in q.tags" :key="tag" class="tag">{{ tag }}</span>
                   </span>
                   <span v-if="q.archived" class="tag">{{ t('ep.manage.archived_badge') }}</span>
+                  <span v-if="killedIds.has(q.id)" class="tag" data-testid="personal-excluded-badge">{{ t('ep.manage.personal_excluded_badge') }}</span>
                   <span v-if="q.locked_by_active_exam" class="tag warn">{{ t('ep.manage.active_exam_badge') }}</span>
                 </td>
                 <td class="bank-manage-col-type">{{ formatTypeName(q.type) }}</td>
@@ -660,7 +684,9 @@
           <p class="section-note">{{ t('ep.manage.danger_note') }}</p>
           <div class="empty-actions" style="justify-content: flex-start">
             <button type="button" class="btn danger-btn" data-testid="bank-archive" :disabled="hasActiveExam" @click="archiveCurrentBank">{{ t('ep.manage.archive_bank') }}</button>
+            <button type="button" class="btn danger-btn" data-testid="bank-purge" :disabled="hasActiveExam || purging || bankHasQuestions" @click="purgeCurrentBank">{{ purging ? t('common.loading') : t('ep.manage.purge_bank') }}</button>
           </div>
+          <p class="hint">{{ bankHasQuestions ? t('ep.manage.purge_hint_questions') : t('ep.manage.purge_hint') }}</p>
         </div>
 
         <div class="panel" style="margin-top: 24px">
@@ -885,6 +911,7 @@ import {
   batchBankQuestions,
   updateBank,
   deleteBank,
+  purgeBank,
   listBankAudit,
   listBankImports,
   listTags,
@@ -894,6 +921,7 @@ import {
   downloadBankExport,
 } from '../api/banks'
 import { searchUsers } from '../api/users'
+import { listKills, killQuestion, unkillQuestion } from '../api/kills'
 import { listImportDrafts, deleteImportDraft } from '../api/imports'
 import { useLocale } from '../composables/useLocale'
 import { useDirtyGuard } from '../composables/useDirtyGuard'
@@ -1034,6 +1062,11 @@ const batchTags = ref('')
 const batchTargetBankId = ref('')
 const batchBusy = ref(false)
 const batchError = ref('')
+const personalBusy = ref(false)
+const purging = ref(false)
+// Personal exclusion is per learner and independent of bank edit permission.
+// The shared content API does not carry it, so it is loaded once per view.
+const killedIds = ref(new Set())
 
 const showCreate = ref(false)
 const creating = ref(false)
@@ -1219,12 +1252,18 @@ const visibleQuestionIds = computed(() => filteredQuestions.value.map(q => q.id)
 const allVisibleSelected = computed(() => isAllVisibleSelected(selectedIds.value, visibleQuestionIds.value))
 
 const selectedQuestions = computed(() => questions.value.filter(q => selectedIds.value.has(q.id)))
+const personalKillTargets = computed(() => selectedQuestions.value.filter(q => !killedIds.value.has(q.id) && !q.archived))
+const personalRestoreTargets = computed(() => selectedQuestions.value.filter(q => killedIds.value.has(q.id)))
 
 const selectedLockedCount = computed(() => selectedQuestions.value.filter(q => isQuestionLocked(q)).length)
 
 const batchBlocked = computed(() => selectedLockedCount.value > 0)
 
 const isOwner = computed(() => isBankOwner(bank.value?.role))
+const bankHasQuestions = computed(() => {
+  const total = Number(bank.value?.question_count || 0) + Number(bank.value?.archived_question_count || 0)
+  return total > 0 || questions.value.length > 0
+})
 // The member-only notice is a role statement, so it must not reuse `canEdit`:
 // an exam lock also disables editing, and that is a different explanation.
 const isMember = computed(() => isBankMemberRole(bank.value?.role))
@@ -1585,6 +1624,53 @@ async function restoreSelected() {
   const targets = selectedByArchived(true)
   if (!canEdit.value || batchBlocked.value || !targets.length) return
   await sendBatch({ question_ids: targets.map(q => q.id), operation: 'restore' })
+}
+
+async function reloadKilled() {
+  try {
+    const rows = await listKills(props.token)
+    killedIds.value = new Set((Array.isArray(rows) ? rows : []).map(row => row.question_id))
+  } catch (_) {
+    killedIds.value = new Set()
+  }
+}
+
+// Personal batch exclusion never asks for bank edit permission: a read-only
+// member may still decide which questions they personally stop practising.
+async function excludeSelected() {
+  const targets = personalKillTargets.value
+  if (personalBusy.value || !targets.length) return
+  personalBusy.value = true
+  batchError.value = ''
+  try {
+    const results = await Promise.allSettled(targets.map(q => killQuestion(props.token, q.id)))
+    const done = targets.filter((_, index) => results[index].status === 'fulfilled').length
+    await reloadKilled()
+    clearSelection()
+    flashSuccess(t('ep.manage.personal_exclude_done', { count: done }))
+  } catch (err) {
+    batchError.value = err.detail || err.message || t('ep.manage.batch_failed')
+  } finally {
+    personalBusy.value = false
+  }
+}
+
+async function restorePersonalSelected() {
+  const targets = personalRestoreTargets.value
+  if (personalBusy.value || !targets.length) return
+  personalBusy.value = true
+  batchError.value = ''
+  try {
+    const results = await Promise.allSettled(targets.map(q => unkillQuestion(props.token, q.id)))
+    const done = targets.filter((_, index) => results[index].status === 'fulfilled').length
+    await reloadKilled()
+    clearSelection()
+    flashSuccess(t('ep.manage.personal_restore_done', { count: done }))
+  } catch (err) {
+    batchError.value = err.detail || err.message || t('ep.manage.batch_failed')
+  } finally {
+    personalBusy.value = false
+  }
 }
 
 async function sendBatch(payload) {
@@ -2350,6 +2436,26 @@ async function archiveCurrentBank() {
   }
 }
 
+async function purgeCurrentBank() {
+  if (!isOwner.value || hasActiveExam.value || purging.value) return
+  const accepted = await confirmAction(
+    { title: t('ep.manage.purge_confirm', { name: bank.value?.name || '' }), danger: true },
+    () => true,
+  )
+  if (accepted !== true) return
+  error.value = ''
+  purging.value = true
+  try {
+    await purgeBank(props.token, bankId.value)
+    notifyBanksChanged()
+    router.push('/banks')
+  } catch (err) {
+    error.value = err.detail || err.message
+  } finally {
+    purging.value = false
+  }
+}
+
 function pruneSelectionToVisible() {
   const visible = new Set(visibleQuestionIds.value)
   const next = createSelection()
@@ -2525,7 +2631,7 @@ async function loadData() {
     hasActiveExam.value = Boolean(bankRes?.locked_by_active_exam || bankRes?.has_active_exam || questions.value.some(q => q.locked_by_active_exam))
     // Secondary resources fail independently: one broken endpoint must not
     // blank the whole page or masquerade as an empty list.
-    await Promise.all([reloadChapters(), reloadMembers(), reloadTags(), reloadImports(), reloadBanks()])
+    await Promise.all([reloadChapters(), reloadMembers(), reloadTags(), reloadImports(), reloadBanks(), reloadKilled()])
     if (requestId !== loadSeq) return
     pruneStaleFacetFilters()
     if (isOwner.value) {

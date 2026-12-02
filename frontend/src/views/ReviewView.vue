@@ -1,20 +1,31 @@
 <template>
-  <div class="review-page">
+  <div class="review-page" data-testid="review-queue">
     <div class="page-head">
       <div class="page-head-main">
         <div class="page-eyebrow">{{ t('ep.nav.study') }}</div>
         <h1 class="page-title">{{ t('ep.review.title') }}</h1>
-        <p class="page-sub">{{ t('ep.review.sub') }}</p>
+        <p class="page-sub">{{ t(currentTab.desc) }}</p>
       </div>
       <div class="page-actions">
-        <button type="button" class="btn btn-primary" :disabled="!dueReviews.length || starting" @click="startDueAll">
-          <LinearIcon name="play" :size="14" />{{ t('ep.review.start_due') }}
+        <router-link class="btn" to="/diagnosis">{{ t('ep.nav.diagnosis') }}</router-link>
+        <button v-if="filteredRows.length" type="button" class="btn btn-primary" :disabled="starting" @click="startAll">
+          <LinearIcon name="play" :size="14" />{{ startAllLabel }}
         </button>
       </div>
     </div>
 
-    <div class="tabs">
-      <button v-for="tab in tabs" :key="tab.key" type="button" class="tab" :class="{ 'is-active': activeTab === tab.key }" :data-testid="'review-tab-' + tab.key" @click="selectTab(tab.key)">
+    <div class="tabs" role="tablist" :aria-label="t('ep.review.title')">
+      <button
+        v-for="tab in tabs"
+        :key="tab.key"
+        type="button"
+        class="tab"
+        role="tab"
+        :aria-selected="activeTab === tab.key"
+        :class="{ 'is-active': activeTab === tab.key }"
+        :data-testid="'review-tab-' + tab.key"
+        @click="selectTab(tab.key)"
+      >
         {{ t(tab.label) }}<span class="count">{{ tab.count }}</span>
       </button>
     </div>
@@ -34,380 +45,116 @@
     </div>
 
     <template v-else>
-      <!-- Due -->
-      <div v-if="activeTab === 'due'" class="review-layout review-workspace">
-        <div class="review-main review-hub-main">
-          <div class="stat-row review-stats">
-            <div class="stat">
-              <div class="stat-num">{{ dueReviews.length }}</div>
-              <div class="stat-cap">{{ t('ep.review.tab_due') }}</div>
-            </div>
-            <div class="stat">
-              <div class="stat-num">{{ mistakes.length }}</div>
-              <div class="stat-cap">{{ t('ep.review.tab_mistakes') }}</div>
-            </div>
-            <div class="stat">
-              <div class="stat-num">{{ killed.length }}</div>
-              <div class="stat-cap">{{ t('ep.review.tab_killed') }}</div>
-            </div>
-            <div class="stat">
-              <div class="stat-num">{{ dueBankGroups.length }}</div>
-              <div class="stat-cap">{{ t('ep.nav.banks') }}</div>
-            </div>
-          </div>
-
-          <section v-if="dueBankGroups.length" class="panel">
-            <div class="panel-head">
-              <span class="panel-title">{{ t('ep.review.due_by_bank') }}</span>
-              <span class="section-note">{{ t('ep.review.due_count', { count: dueReviews.length }) }}</span>
-            </div>
-            <div class="list">
-              <div v-for="group in dueBankGroups" :key="group.bank_id" class="list-row">
-                <span class="list-main">
-                  <span class="list-title">{{ group.bank_name }}</span>
-                  <span class="list-meta">{{ t('ep.review.due_count', { count: group.items.length }) }}</span>
-                </span>
-                <span class="list-side">
-                  <button type="button" class="btn btn-sm" :disabled="starting" @click="startDueGroup(group)">
-                    {{ t('ep.review.start_bank') }}
-                  </button>
-                </span>
-              </div>
-            </div>
-          </section>
-
-          <section v-if="dueReviews.length" class="panel">
-            <div class="panel-head">
-              <span class="panel-title">{{ t('ep.practice.index') }}</span>
-            </div>
-            <div class="list">
-              <div v-for="item in dueReviews" :key="item.question_id" class="list-row due-row">
-                <span class="qtype mono">{{ typeLabel(item.type) }}</span>
-                <span class="list-main">
-                  <span class="qrow-stem">{{ item.stem }}</span>
-                  <span class="list-meta">
-                    <span>{{ bankName(item.bank_id) }}</span>
-                    <span v-if="item.is_weak || item.is_weak_flagged" class="tag brand">{{ t('ep.review.weak') }}</span>
-                    <span v-if="item.stability != null">{{ t('ep.review.stability') }} · {{ Number(item.stability).toFixed(1) }}</span>
-                  </span>
-                </span>
-                <span class="list-side">
-                  <button type="button" class="btn btn-sm btn-quiet" :disabled="starting" @click="startFsrsOne(item)">
-                    {{ t('ep.review.review_one') }}
-                  </button>
-                </span>
-              </div>
-            </div>
-          </section>
-
-          <div v-else class="empty">
-            <div class="empty-mark"><LinearIcon name="check" :size="26" /></div>
-            <div class="empty-title">{{ t('ep.review.due_empty') }}</div>
-            <div class="empty-desc">{{ t('ep.review.due_empty_hint') }}</div>
-          </div>
-        </div>
-
-        <aside class="review-rail review-hub-rail">
-          <div class="rail-block">
-            <div class="rail-title">{{ t('ep.review.tab_mistakes') }}</div>
-            <p class="rail-note">{{ t('ep.review.mistakes_empty_hint') }}</p>
-            <button type="button" class="btn btn-sm btn-block" :disabled="!mistakes.length" @click="startMistakeAll">
-              {{ t('ep.review.start_mistakes') }}
-            </button>
-          </div>
-          <div class="rail-block">
-            <div class="rail-title">{{ t('ep.review.tab_killed') }}</div>
-            <p class="rail-note">{{ t('ep.review.killed_count', { count: killed.length }) }}</p>
-            <button type="button" class="btn btn-sm btn-block" :disabled="!killed.length" @click="startKilledAll">
-              {{ t('ep.practice.start') }}
-            </button>
-          </div>
-          <div class="rail-block">
-            <div class="rail-title">{{ t('ep.review.tab_diagnosis') }}</div>
-            <p class="rail-note">{{ t('ep.review.diagnosis_empty_hint') }}</p>
-            <button type="button" class="btn btn-sm btn-block" @click="selectTab('diagnosis')">
-              {{ t('ep.review.diagnosis_accuracy') }}
-            </button>
-          </div>
-        </aside>
+      <div class="toolbar review-toolbar review-toolbar-bar">
+        <label class="search-box review-queue-search">
+          <LinearIcon name="search" :size="14" />
+          <input
+            v-model="query"
+            class="input"
+            type="search"
+            data-testid="review-queue-search"
+            :placeholder="t('ep.review.search_placeholder')"
+            :aria-label="t('ep.review.search_placeholder')"
+          />
+        </label>
+        <label class="review-scope">
+          <span class="small dim">{{ t('ep.review.filter_bank') }}</span>
+          <select v-model="bankFilter" class="select" data-testid="review-queue-scope">
+            <option value="all">{{ t('ep.review.filter_bank') }}</option>
+            <option v-for="bank in banks" :key="bank.id" :value="bank.id">{{ bank.name }}</option>
+          </select>
+        </label>
+        <label v-if="activeTab === 'excluded' && filteredRows.length" class="review-check review-check-all">
+          <input type="checkbox" :checked="allSelected" @change="toggleSelectAll" />
+          <span>{{ t('ep.review.select_all') }}</span>
+        </label>
+        <div class="spacer"></div>
+        <button
+          v-if="activeTab === 'excluded'"
+          type="button"
+          class="btn btn-sm"
+          :disabled="!selectedIds.size || restoring"
+          @click="restoreSelected"
+        >
+          {{ t('ep.review.restore_selected', { count: selectedIds.size }) }}
+        </button>
+        <span class="small dim">{{ t('ep.review.queue_count', { count: filteredRows.length }) }}</span>
       </div>
 
-      <!-- Mistakes -->
-      <section v-else-if="activeTab === 'mistakes'" class="review-single">
-        <div class="toolbar review-toolbar">
-          <select v-model="mistakeBank" class="select">
-            <option value="">{{ t('ep.review.filter_bank') }}</option>
-            <option v-for="b in banks" :key="b.id" :value="b.id">{{ b.name }}</option>
-          </select>
-          <select v-model="mistakeCause" class="select">
-            <option value="">{{ t('ep.review.filter_cause') }}</option>
-            <option v-for="c in causes" :key="c.key" :value="c.key">{{ c.label }}</option>
-          </select>
-          <div class="spacer"></div>
-          <span class="small dim">{{ t('ep.review.mistakes_count', { count: filteredMistakes.length }) }}</span>
-          <button type="button" class="btn btn-primary btn-sm" :disabled="!filteredMistakes.length || starting" @click="startMistakeAll">
-            {{ t('ep.review.start_mistakes') }}
-          </button>
-        </div>
-
-        <div v-if="filteredMistakes.length" class="panel">
-          <div class="list">
-            <div v-for="item in filteredMistakes" :key="item.question_id" class="list-row mistake-row">
-              <span class="qtype mono">{{ typeLabel(item.type) }}</span>
-              <span class="list-main">
-                <span class="qrow-stem">{{ item.stem }}</span>
-                <span class="list-meta">
-                  <span>{{ bankName(item.bank_id) }}</span>
-                  <span>{{ item.mistake_count }}×</span>
-                  <span v-if="item.is_due" class="tag brand">{{ t('ep.review.tab_due') }}</span>
-                </span>
-              </span>
-              <span class="list-side mistake-actions">
-                <select class="select cause-select" :value="item.mistake_cause || ''" @change="setCause(item, $event.target.value)">
-                  <option value="">{{ t('ep.review.cause_unknown') }}</option>
-                  <option v-for="c in causes" :key="c.key" :value="c.key">{{ c.label }}</option>
-                </select>
-                <button type="button" class="btn btn-sm" :disabled="starting" @click="startMistakeOne(item)">
-                  {{ t('ep.review.review_one') }}
-                </button>
-                <button type="button" class="btn btn-sm btn-quiet" @click="kill(item.question_id)">
-                  {{ t('ep.practice.kill') }}
-                </button>
-              </span>
+      <div v-if="groups.length" class="review-groups review-queue">
+        <section v-for="group in groups" :key="group.bank_id" class="panel review-group">
+          <div class="panel-head review-group-head">
+            <div class="review-group-title">
+              <span class="panel-title">{{ group.bank_name }}</span>
+              <span class="tag plain">{{ t('ep.banks.questions', { count: group.items.length }) }}</span>
             </div>
-          </div>
-        </div>
-        <div v-else class="empty">
-          <div class="empty-mark"><LinearIcon name="check" :size="26" /></div>
-          <div class="empty-title">{{ t('ep.review.mistakes_empty') }}</div>
-          <div class="empty-desc">{{ t('ep.review.mistakes_empty_hint') }}</div>
-        </div>
-      </section>
-
-      <!-- Killed -->
-      <section v-else-if="activeTab === 'killed'" class="review-single">
-        <div class="toolbar review-toolbar">
-          <select v-model="mistakeBank" class="select">
-            <option value="">{{ t('ep.review.filter_bank') }}</option>
-            <option v-for="b in banks" :key="b.id" :value="b.id">{{ b.name }}</option>
-          </select>
-          <div class="spacer"></div>
-          <span class="small dim">{{ t('ep.review.killed_count', { count: filteredKilled.length }) }}</span>
-          <button type="button" class="btn btn-sm" :disabled="!filteredKilled.length || starting" @click="startKilledAll">
-            {{ t('ep.practice.start') }}
-          </button>
-        </div>
-
-        <div v-if="filteredKilled.length" class="panel">
-          <div class="list">
-            <div v-for="item in filteredKilled" :key="item.question_id" class="list-row">
-              <span class="qtype mono">{{ typeLabel(item.type) }}</span>
-              <span class="list-main">
-                <span class="qrow-stem">{{ item.stem }}</span>
-                <span class="list-meta"><span>{{ bankName(item.bank_id) }}</span></span>
-              </span>
-              <span class="list-side">
-                <button type="button" class="btn btn-sm" @click="restore(item.question_id)">
-                  {{ t('ep.review.restore') }}
-                </button>
-              </span>
-            </div>
-          </div>
-        </div>
-        <div v-else class="empty">
-          <div class="empty-mark"><LinearIcon name="award" :size="26" /></div>
-          <div class="empty-title">{{ t('ep.review.killed_empty') }}</div>
-          <div class="empty-desc">{{ t('ep.review.killed_empty_hint') }}</div>
-        </div>
-      </section>
-
-      <!-- All (one queue) -->
-      <section v-else-if="activeTab === 'all'" class="review-single review-queue" data-testid="review-queue">
-        <div class="toolbar review-toolbar review-queue-toolbar">
-          <div class="chip-row review-reason-filter" role="group" :aria-label="t('ep.review.reason_filter')" data-testid="review-reason-filter">
             <button
-              v-for="filter in reasonFilters"
-              :key="filter.key"
+              v-if="activeTab !== 'excluded'"
               type="button"
-              class="chip review-reason-chip"
-              :class="{ 'is-on': reasonFilter === filter.key }"
-              :data-reason="filter.key"
-              :data-testid="'review-reason-' + filter.key"
-              @click="selectReason(filter.key)"
+              class="btn btn-sm"
+              :disabled="starting"
+              @click="startGroup(group)"
             >
-              {{ t(filter.label) }}<span class="count">{{ reasonCount(filter.key) }}</span>
+              {{ t('ep.review.start_bank') }}
             </button>
           </div>
-          <div class="spacer"></div>
-          <label class="search-box review-queue-search">
-            <LinearIcon name="search" :size="14" />
-            <input
-              v-model="queueQuery"
-              class="input"
-              type="search"
-              data-testid="review-queue-search"
-              :placeholder="t('ep.review.search_placeholder')"
-              :aria-label="t('ep.review.search_placeholder')"
-            />
-          </label>
-          <label class="review-scope">
-            <span class="small dim">{{ t('ep.review.filter_bank') }}</span>
-            <select v-model="queueScope" class="select" data-testid="review-queue-scope">
-              <option value="all">{{ t('ep.review.filter_bank') }}</option>
-              <option v-for="b in banks" :key="b.id" :value="b.id">{{ b.name }}</option>
-            </select>
-          </label>
-          <span class="small dim">{{ t('ep.review.queue_count', { count: visibleQueue.length }) }}</span>
-        </div>
-
-        <div v-if="visibleQueue.length" class="panel">
           <div class="list">
-            <div v-for="row in visibleQueue" :key="row.key" class="list-row review-queue-row" :data-key="row.key">
-              <span class="qtype mono">{{ typeLabel(row.type) }}</span>
+            <div v-for="item in group.items" :key="item.question_id" class="list-row review-row review-queue-row" :data-key="`${item.bank_id}::${item.question_id}`">
+              <label v-if="activeTab === 'excluded'" class="review-check">
+                <input type="checkbox" :checked="selectedIds.has(item.question_id)" @change="toggleSelected(item.question_id)" />
+              </label>
+              <span class="qtype mono">{{ typeLabel(item.type) }}</span>
               <span class="list-main">
-                <span class="qrow-stem">{{ row.stem }}</span>
+                <span class="qrow-stem">{{ item.stem }}</span>
                 <span class="list-meta">
-                  <span>{{ bankName(row.bank_id) }}</span>
-                  <span v-for="reason in row.reasons" :key="reason" class="tag review-reason-tag" :class="{ brand: reason === 'due' }" :data-reason="reason">
-                    {{ t(reviewReasonLabelKey(reason)) }}
-                  </span>
-                  <span v-if="row.mistake_count">{{ row.mistake_count }}×</span>
+                  <span v-for="tag in (item.tags || []).slice(0, 2)" :key="tag" class="tag plain">{{ tag }}</span>
+                  <span v-if="item.mistake_count" class="tag warn">{{ item.mistake_count }}×</span>
+                  <span v-if="item.is_due || item.due_at" class="tag brand">{{ t('ep.review.tab_due') }}</span>
+                  <span v-if="item.is_weak_flagged" class="tag">{{ t('ep.review.weak') }}</span>
+                  <span v-if="item.flagged_at" class="dim">{{ formatDate(item.flagged_at) }}</span>
                 </span>
               </span>
-              <span class="list-side">
-                <button type="button" class="btn btn-sm btn-quiet review-queue-start" :disabled="starting" @click="startQueueRow(row)">
-                  {{ t('ep.review.review_one') }}
-                </button>
-              </span>
-            </div>
-          </div>
-        </div>
-        <div v-else class="empty review-queue-empty">
-          <div class="empty-mark"><LinearIcon name="check" :size="26" /></div>
-          <div class="empty-title">{{ t(emptyKeys.title) }}</div>
-          <div class="empty-desc">{{ t(emptyKeys.hint) }}</div>
-        </div>
-      </section>
-
-      <!-- Diagnosis -->
-      <section v-else class="review-single diagnosis">
-        <template v-if="trends">
-          <div class="stat-row review-stats">
-            <div class="stat">
-              <div class="stat-num">{{ trends.recent?.correct_rate ?? 0 }}<span class="unit">%</span></div>
-              <div class="stat-cap">{{ t('ep.review.diagnosis_accuracy') }}</div>
-            </div>
-            <div class="stat">
-              <div class="stat-num">{{ trends.recent?.attempts ?? 0 }}</div>
-              <div class="stat-cap">{{ t('ep.review.diagnosis_volume') }}</div>
-            </div>
-            <div class="stat">
-              <div class="stat-num">{{ trends.coverage_percent ?? 0 }}<span class="unit">%</span></div>
-              <div class="stat-cap">{{ t('ep.library.title') }} · {{ t('ep.review.diagnosis_trend') }}</div>
-            </div>
-            <div class="stat">
-              <div class="stat-num">{{ trends.due_reviews ?? 0 }}</div>
-              <div class="stat-cap">{{ t('ep.review.tab_due') }}</div>
-            </div>
-          </div>
-
-          <div class="diagnosis-grid">
-            <section class="panel">
-              <div class="panel-head">
-                <span class="panel-title">{{ t('ep.review.diagnosis_weak') }}</span>
-              </div>
-              <div v-if="trends.weak_points?.length" class="list">
-                <div v-for="(point, idx) in trends.weak_points" :key="idx" class="list-row">
-                  <span class="rank mono">{{ String(idx + 1).padStart(2, '0') }}</span>
-                  <span class="list-main">
-                    <span class="list-title">{{ point.name }}</span>
-                    <span class="list-meta">{{ point.mistakes }} {{ t('ep.review.tab_mistakes') }}</span>
-                  </span>
-                </div>
-              </div>
-              <div v-else class="empty" style="padding: 24px 0">
-                <div class="empty-desc">{{ t('ep.review.diagnosis_empty') }}</div>
-              </div>
-            </section>
-
-            <section class="panel diagnosis-daily">
-              <div class="panel-head">
-                <span class="panel-title">{{ t('ep.review.diagnosis_daily') }}</span>
-                <span class="section-note">{{ trends.window_days }} {{ t('ep.common.days') }}</span>
-              </div>
-              <div v-if="trends.daily?.length" class="daily-bars">
-                <div v-for="day in trends.daily" :key="day.date" class="daily-bar-row">
-                  <span class="daily-date mono">{{ day.date.slice(5) }}</span>
-                  <span class="daily-track"><i :style="{ width: dailyBarWidth(day.attempts) }"></i></span>
-                  <span class="daily-meta mono">{{ day.attempts }} · {{ day.correct_rate }}%</span>
-                </div>
-              </div>
-              <div v-else class="empty" style="padding: 24px 0">
-                <div class="empty-desc">{{ t('ep.review.diagnosis_daily_empty') }}</div>
-              </div>
-            </section>
-
-            <section class="panel">
-              <div class="panel-head">
-                <span class="panel-title">{{ t('ep.review.diagnosis_plan') }}</span>
-                <span class="section-note">{{ plan?.question_count || 0 }} {{ t('ep.practice.index') }}</span>
-              </div>
-              <div v-if="plan?.days?.length" class="list">
-                <div v-for="day in plan.days.slice(0, 7)" :key="day.day_number" class="list-row plan-row">
-                  <span class="day-no mono">{{ String(day.day_number).padStart(2, '0') }}</span>
-                  <span class="list-main">
-                    <span class="list-title">{{ day.title }}</span>
-                    <span class="list-meta">
-                      <span>{{ t('ep.today.plan_items', { count: day.question_count || 0 }) }}</span>
-                      <span>{{ day.estimated_minutes || 0 }} {{ t('ep.common.min') }}</span>
-                    </span>
-                  </span>
-                  <span class="list-side">
-                    <button type="button" class="btn btn-sm btn-quiet" :disabled="!day.question_ids?.length || starting" @click="startPlanDay(day)">
-                      {{ t('ep.practice.start') }}
-                    </button>
-                  </span>
-                </div>
-              </div>
-              <div v-else class="empty" style="padding: 24px 0">
-                <div class="empty-desc">{{ t('ep.review.diagnosis_empty') }}</div>
-              </div>
-            </section>
-          </div>
-
-          <section class="panel">
-            <div class="panel-head">
-              <span class="panel-title">{{ t('ep.review.diagnosis_recommend') }}</span>
-              <span class="section-note">{{ recommendations.length }} {{ t('ep.practice.index') }}</span>
-            </div>
-            <div v-if="recommendationGroups.length" class="list">
-              <div v-for="group in recommendationGroups" :key="group.bank_id" class="list-row">
-                <span class="list-main">
-                  <span class="list-title">{{ group.bank_name }}</span>
-                  <span class="list-meta">
-                    <span>{{ t('ep.banks.questions', { count: group.items.length }) }}</span>
-                    <span class="od-truncate">{{ reasonSummary(group) }}</span>
-                  </span>
-                </span>
-                <span class="list-side">
-                  <button type="button" class="btn btn-sm" :disabled="starting" @click="startRecommendation(group)">
-                    {{ t('ep.practice.start') }}
+              <span class="list-side review-row-actions">
+                <template v-if="activeTab === 'excluded'">
+                  <button type="button" class="btn btn-sm" @click="restore(item.question_id)">{{ t('ep.review.restore') }}</button>
+                </template>
+                <template v-else>
+                  <select
+                    v-if="activeTab === 'mistakes'"
+                    class="select cause-select"
+                    :value="item.mistake_cause || ''"
+                    :aria-label="t('ep.review.filter_cause')"
+                    @change="setCause(item, $event.target.value)"
+                  >
+                    <option value="">{{ t('ep.review.cause_unknown') }}</option>
+                    <option v-for="cause in causes" :key="cause.key" :value="cause.key">{{ cause.label }}</option>
+                  </select>
+                  <button type="button" class="btn btn-sm review-queue-start" :disabled="starting" @click="startOne(item)">
+                    {{ t('ep.review.review_one') }}
                   </button>
-                </span>
-              </div>
+                  <button
+                    v-if="activeTab === 'weak'"
+                    type="button"
+                    class="btn btn-sm btn-quiet"
+                    @click="unmarkWeakItem(item)"
+                  >
+                    {{ t('ep.review.unmark_weak') }}
+                  </button>
+                </template>
+                <router-link class="icon-btn sm" :to="questionLink(item)" :aria-label="t('ep.review.open_question')">
+                  <LinearIcon name="arrow-right" :size="15" />
+                </router-link>
+              </span>
             </div>
-            <div v-else class="empty" style="padding: 24px 0">
-              <div class="empty-desc">{{ t('ep.review.diagnosis_empty_hint') }}</div>
-            </div>
-          </section>
-        </template>
+          </div>
+        </section>
+      </div>
 
-        <div v-else class="empty">
-          <div class="empty-mark"><LinearIcon name="chart" :size="26" /></div>
-          <div class="empty-title">{{ t('ep.review.diagnosis_empty') }}</div>
-          <div class="empty-desc">{{ t('ep.review.diagnosis_empty_hint') }}</div>
-        </div>
-      </section>
+      <div v-else class="empty">
+        <div class="empty-mark"><LinearIcon :name="emptyIcon" :size="26" /></div>
+        <div class="empty-title">{{ t(currentTab.empty) }}</div>
+        <div class="empty-desc">{{ t(currentTab.emptyHint) }}</div>
+      </div>
     </template>
 
     <StartStudyPanel
@@ -428,11 +175,10 @@ import LinearIcon from '../components/LinearIcon.vue'
 import { useLocale } from '../composables/useLocale.js'
 import { listBanks } from '../api/banks'
 import { listDueMistakes, listMistakes, listWeakMistakes, updateMistakeCause as updateMistakeCauseApi } from '../api/mistakes'
-import { listKills, killQuestion, unkillQuestion } from '../api/kills'
+import { listKills, unkillQuestion } from '../api/kills'
+import { unmarkWeak } from '../api/learning'
 import { useStartStudy } from '../composables/useStartStudy.js'
-import { getLearningTrends, getStudyPlan, getRecommendations } from '../api/learning'
 import StartStudyPanel from '../components/StartStudyPanel.vue'
-import { mergeReviewQueue, filterReviewRows, reviewReasonLabelKey } from '../domain/reviewQueue.js'
 import { readQueryEnum, readQueryString, replaceQueryState } from '../utils/routeQuery.js'
 
 const props = defineProps({ token: { type: String, required: true } })
@@ -441,101 +187,74 @@ const route = useRoute()
 const router = useRouter()
 const { t } = useLocale()
 
-// The first four tabs are a hard contract: the Playwright suites click them by
-// index. The unified queue therefore lands as a fifth tab and as the default.
-const REVIEW_TAB_KEYS = ['due', 'mistakes', 'killed', 'diagnosis', 'all']
-const REVIEW_SOURCE_TABS = { all: 'all', due: 'due', mistakes: 'mistakes', killed: 'killed', weak: 'all' }
-const DEFAULT_TAB = 'all'
-const reasonFilters = [
-  { key: 'all', label: 'ep.review.reason_all' },
-  { key: 'due', label: 'ep.review.tab_due' },
-  { key: 'mistakes', label: 'ep.review.tab_mistakes' },
-  { key: 'weak', label: 'ep.review.weak' },
-  { key: 'killed', label: 'ep.review.tab_killed' },
+const TABS = [
+  { key: 'due', label: 'ep.review.tab_due', desc: 'ep.review.due_desc', empty: 'ep.review.due_empty', emptyHint: 'ep.review.due_empty_hint', mode: 'FSRS', icon: 'check' },
+  { key: 'mistakes', label: 'ep.review.tab_mistakes', desc: 'ep.review.mistakes_desc', empty: 'ep.review.mistakes_empty', emptyHint: 'ep.review.mistakes_empty_hint', mode: 'MISTAKE', icon: 'alert' },
+  { key: 'weak', label: 'ep.review.weak', desc: 'ep.review.weak_desc', empty: 'ep.review.weak_empty', emptyHint: 'ep.review.weak_empty_hint', mode: 'WEAK', icon: 'target' },
+  { key: 'excluded', label: 'ep.review.tab_excluded', desc: 'ep.review.excluded_desc', empty: 'ep.review.excluded_empty', emptyHint: 'ep.review.excluded_empty_hint', mode: 'ELIMINATION', icon: 'archive' },
 ]
-const QUEUE_EMPTY = {
-  all: { title: 'ep.review.queue_empty', hint: 'ep.review.queue_empty_hint' },
-  due: { title: 'ep.review.due_empty', hint: 'ep.review.due_empty_hint' },
-  mistakes: { title: 'ep.review.mistakes_empty', hint: 'ep.review.mistakes_empty_hint' },
-  weak: { title: 'ep.review.weak_empty', hint: 'ep.review.weak_empty_hint' },
-  killed: { title: 'ep.review.killed_empty', hint: 'ep.review.killed_empty_hint' },
-}
-const activeTab = ref(resolveTab(route.query))
-const reasonFilter = ref(resolveReasonFilter(route.query))
+const TAB_ALIASES = { killed: 'excluded', all: 'due', diagnosis: 'due' }
+const TAB_KEYS = ['due', 'mistakes', 'weak', 'excluded', 'killed', 'all', 'diagnosis']
+const QUERY_DEFAULTS = { tab: 'due', bank: '', q: '' }
+
 const banks = ref([])
 const dueReviews = ref([])
 const mistakes = ref([])
-const killed = ref([])
 const weakList = ref([])
-const trends = ref(null)
-const dailyMaxAttempts = computed(() => Math.max(1, ...((trends.value?.daily || []).map(day => Number(day.attempts) || 0))))
-function dailyBarWidth(attempts) {
-  return `${Math.max(4, Math.round((Number(attempts) || 0) / dailyMaxAttempts.value * 100))}%`
-}
-const plan = ref(null)
-const recommendations = ref([])
+const killed = ref([])
 const loading = ref(true)
 const loadError = ref(false)
 const notice = ref('')
-const mistakeBank = ref(readQueryString(route.query?.bank))
-const mistakeCause = ref(readQueryString(route.query?.cause))
-// The unified queue's own URL state: ?q= is a stem filter and ?scope= narrows
-// it to one bank (`all` means every bank). Both survive a reload and a pasted
-// link, and neither pushes a history entry per keystroke.
-const queueQuery = ref(readQueryString(route.query?.q))
-const queueScope = ref(readQueryString(route.query?.scope) || 'all')
+const restoring = ref(false)
+const activeTab = ref(resolveTab(route.query))
+const bankFilter = ref(readQueryString(route.query?.bank) || readQueryString(route.query?.scope) || 'all')
+const query = ref(readQueryString(route.query?.q))
+const selectedIds = ref(new Set())
 
-// Weak flags come from two places: the due payload tags the ones that have a
-// due card, and /mistakes/weak lists every flag (due or not). The queue needs
-// both, or a question flagged weak today but reviewed tomorrow is invisible.
-const weakReviews = computed(() => {
-  const seen = new Set()
-  const rows = []
-  const push = item => {
-    const key = `${item.bank_id || ''}::${item.question_id}`
-    if (seen.has(key)) return
-    seen.add(key)
-    rows.push({ ...item, weak: true })
-  }
-  for (const item of dueReviews.value) {
-    if (item.is_weak || item.is_weak_flagged) push(item)
-  }
-  for (const item of weakList.value) push(item)
-  return rows
+const currentTab = computed(() => TABS.find(tab => tab.key === activeTab.value) || TABS[0])
+
+const sourceRows = computed(() => {
+  const source = activeTab.value === 'due' ? dueReviews.value
+    : activeTab.value === 'mistakes' ? mistakes.value
+      : activeTab.value === 'weak' ? weakList.value
+        : killed.value
+  return source.map(item => ({
+    ...item,
+    tags: Array.isArray(item.tags) ? item.tags : [],
+  }))
 })
 
-const reviewQueue = computed(() => mergeReviewQueue({
-  due: dueReviews.value,
-  mistakes: mistakes.value,
-  weak: weakReviews.value,
-  killed: killed.value,
-}))
-
-const filteredQueue = computed(() => filterReviewRows(reviewQueue.value, reasonFilter.value))
-const emptyKeys = computed(() => QUEUE_EMPTY[reasonFilter.value] || QUEUE_EMPTY.all)
-
-// ?scope= names a bank; an unknown or stale id falls back to every bank rather
-// than showing a permanently empty list.
-const resolvedScope = computed(() => {
-  if (queueScope.value === 'all') return 'all'
-  return banks.value.some(b => b.id === queueScope.value) ? queueScope.value : 'all'
-})
-
-const visibleQueue = computed(() => {
-  let list = filteredQueue.value
-  if (resolvedScope.value !== 'all') list = list.filter(row => row.bank_id === resolvedScope.value)
-  const needle = queueQuery.value.trim().toLowerCase()
-  if (needle) list = list.filter(row => String(row.stem || '').toLowerCase().includes(needle))
+const filteredRows = computed(() => {
+  let list = sourceRows.value
+  if (bankFilter.value !== 'all') list = list.filter(item => item.bank_id === bankFilter.value)
+  const needle = query.value.trim().toLowerCase()
+  if (needle) {
+    list = list.filter(item => {
+      if (String(item.stem || '').toLowerCase().includes(needle)) return true
+      if (String(item.question_id || '').toLowerCase().includes(needle)) return true
+      return item.tags.some(tag => String(tag).toLowerCase().includes(needle))
+    })
+  }
   return list
 })
 
-const tabs = computed(() => [
-  { key: 'due', label: 'ep.review.tab_due', count: dueReviews.value.length },
-  { key: 'mistakes', label: 'ep.review.tab_mistakes', count: mistakes.value.length },
-  { key: 'killed', label: 'ep.review.tab_killed', count: killed.value.length },
-  { key: 'diagnosis', label: 'ep.review.tab_diagnosis', count: trends.value ? 2 : 0 },
-  { key: 'all', label: 'ep.review.tab_all', count: reviewQueue.value.length },
-])
+const groups = computed(() => {
+  const map = new Map()
+  for (const item of filteredRows.value) {
+    const key = item.bank_id || 'unknown'
+    if (!map.has(key)) map.set(key, { bank_id: key, bank_name: bankName(key), items: [] })
+    map.get(key).items.push(item)
+  }
+  return [...map.values()]
+})
+
+const tabs = computed(() => TABS.map(tab => ({
+  ...tab,
+  count: tab.key === 'due' ? dueReviews.value.length
+    : tab.key === 'mistakes' ? mistakes.value.length
+      : tab.key === 'weak' ? weakList.value.length
+        : killed.value.length,
+})))
 
 const causes = computed(() => [
   { key: '审题遗漏', label: t('ep.review.cause_oversight') },
@@ -546,49 +265,24 @@ const causes = computed(() => [
   { key: '其他手误', label: t('ep.review.cause_typo') },
 ])
 
-const filteredMistakes = computed(() => {
-  let list = mistakes.value
-  if (mistakeBank.value) list = list.filter(m => m.bank_id === mistakeBank.value)
-  if (mistakeCause.value) list = list.filter(m => m.mistake_cause === mistakeCause.value)
-  return list
-})
+const emptyIcon = computed(() => currentTab.value.icon)
+const allSelected = computed(() => filteredRows.value.length > 0 && selectedIds.value.size === filteredRows.value.length)
+const startAllLabel = computed(() => activeTab.value === 'excluded'
+  ? t('ep.review.start_excluded', { count: filteredRows.value.length })
+  : t('ep.review.start_all', { count: filteredRows.value.length }))
 
-const filteredKilled = computed(() => {
-  if (!mistakeBank.value) return killed.value
-  return killed.value.filter(k => k.bank_id === mistakeBank.value)
-})
-
-const dueBankGroups = computed(() => groupByBank(dueReviews.value))
-
-const recommendationGroups = computed(() => groupByBank(recommendations.value, 'question_id'))
-
-// ?tab= names a tab directly; ?source= is the alias used by the queue links
-// (source=weak opens the unified queue with the weak filter already on).
-// Unknown values fall through to the unified queue.
-function resolveTab(query) {
-  const tab = readQueryEnum(query?.tab, REVIEW_TAB_KEYS, '')
-  if (tab) return tab
-  const source = readQueryEnum(query?.source, Object.keys(REVIEW_SOURCE_TABS), '')
-  if (source) return REVIEW_SOURCE_TABS[source]
-  return DEFAULT_TAB
-}
-
-function resolveReasonFilter(query) {
-  return readQueryString(query?.source) === 'weak' ? 'weak' : 'all'
-}
-
-function groupByBank(items, idKey = 'question_id') {
-  const map = {}
-  for (const item of items) {
-    const key = item.bank_id || 'unknown'
-    if (!map[key]) map[key] = { bank_id: key, bank_name: bankName(key), items: [] }
-    map[key].items.push(item)
-  }
-  return Object.values(map)
+function resolveTab(queryObject) {
+  // Older links carry ?source=; keep them landing on the matching P3 view.
+  const source = readQueryString(queryObject?.source)
+  if (source === 'weak') return 'weak'
+  if (source === 'killed') return 'excluded'
+  if (source === 'mistakes' || source === 'due' || source === 'excluded') return source
+  const raw = readQueryEnum(queryObject?.tab, TAB_KEYS, '')
+  return TAB_ALIASES[raw] || raw || 'due'
 }
 
 function bankName(id) {
-  return banks.value.find(b => b.id === id)?.name || t('ep.common.none')
+  return banks.value.find(bank => bank.id === id)?.name || t('ep.common.none')
 }
 
 function typeLabel(type) {
@@ -597,93 +291,41 @@ function typeLabel(type) {
   return t('ep.question_types.' + (map[key] || 'single'))
 }
 
-function reasonSummary(group) {
-  const reasons = [...new Set(group.items.map(i => i.reason).filter(Boolean))]
-  return reasons.slice(0, 2).join(' · ')
+function formatDate(value) {
+  return String(value || '').slice(0, 10)
 }
 
-const REVIEW_QUERY_DEFAULTS = { tab: DEFAULT_TAB }
+function questionLink(item) {
+  return `/banks/${item.bank_id}/q/${item.question_id}`
+}
 
-// Toolbar state lives in the URL so a refresh, a browser Back or a pasted link
-// lands on the same list. Defaults stay out of the address.
-function syncReviewQuery(patch) {
-  replaceQueryState(router, route.query, patch, REVIEW_QUERY_DEFAULTS)
+function syncQuery(patch) {
+  replaceQueryState(router, route.query, patch, QUERY_DEFAULTS)
 }
 
 function selectTab(key) {
   activeTab.value = key
-  if (key !== DEFAULT_TAB) reasonFilter.value = 'all'
-  // Drop a stale ?source= alias so a reload follows the tab just clicked.
-  syncReviewQuery({ tab: key, source: '' })
-}
-
-function selectReason(key) {
-  reasonFilter.value = key
-}
-
-function reasonCount(key) {
-  if (key === 'all') return reviewQueue.value.length
-  return reviewQueue.value.filter(row => row.reasons.includes(key)).length
-}
-
-watch(() => [route.query?.tab, route.query?.source], () => {
-  const next = resolveTab(route.query)
-  if (next !== activeTab.value) activeTab.value = next
-  if (readQueryString(route.query?.source) === 'weak' && reasonFilter.value !== 'weak') {
-    reasonFilter.value = 'weak'
+  selectedIds.value = new Set()
+  if (query.value) {
+    query.value = ''
+    syncQuery({ tab: key, q: '' })
+    return
   }
-})
-
-watch(() => route.query?.bank, value => {
-  const next = readQueryString(value)
-  if (next !== mistakeBank.value) mistakeBank.value = next
-})
-
-watch(() => route.query?.cause, value => {
-  const next = readQueryString(value)
-  if (next !== mistakeCause.value) mistakeCause.value = next
-})
-
-watch(mistakeBank, value => syncReviewQuery({ bank: value }))
-
-watch(mistakeCause, value => syncReviewQuery({ cause: value }))
-
-// The queue filters write with replace, never push: typing must not create one
-// history entry per keystroke, and Back must leave the page rather than undo a
-// letter. The search box is debounced; the bank select writes immediately.
-let queueQueryTimer = null
-
-function flushQueueQuery() {
-  if (queueQueryTimer) {
-    clearTimeout(queueQueryTimer)
-    queueQueryTimer = null
-  }
-  syncReviewQuery({ q: queueQuery.value.trim() })
+  syncQuery({ tab: key })
 }
 
-watch(queueQuery, () => {
-  if (queueQueryTimer) clearTimeout(queueQueryTimer)
-  queueQueryTimer = setTimeout(flushQueueQuery, 250)
-})
+function toggleSelected(questionId) {
+  const next = new Set(selectedIds.value)
+  if (next.has(questionId)) next.delete(questionId)
+  else next.add(questionId)
+  selectedIds.value = next
+}
 
-watch(queueScope, value => {
-  const next = value === 'all' ? '' : value
-  syncReviewQuery({ scope: next })
-})
-
-// A pasted link or Back/Forward restores both filters into the inputs.
-watch(() => [route.query?.q, route.query?.scope], () => {
-  const nextQuery = readQueryString(route.query?.q)
-  // Compare against the trimmed value so a trailing space the user is typing
-  // is not rewritten back out of the input by the echo of our own replace.
-  if (nextQuery !== queueQuery.value.trim()) queueQuery.value = nextQuery
-  const nextScope = readQueryString(route.query?.scope) || 'all'
-  if (nextScope !== queueScope.value) queueScope.value = nextScope
-})
-
-onBeforeUnmount(() => {
-  if (queueQueryTimer) clearTimeout(queueQueryTimer)
-})
+function toggleSelectAll() {
+  selectedIds.value = allSelected.value
+    ? new Set()
+    : new Set(filteredRows.value.map(item => item.question_id))
+}
 
 async function load() {
   loading.value = true
@@ -695,39 +337,27 @@ async function load() {
     listMistakes(props.token),
     listKills(props.token),
     listWeakMistakes(props.token),
-    getLearningTrends(props.token, { window_days: 14 }),
-    getStudyPlan(props.token, { days: 7, minutes_per_day: 30 }),
-    getRecommendations(props.token, {}),
   ])
-  const [bankRes, dueRes, mistakeRes, killRes, weakRes, trendRes, planRes, recRes] = results
-  // Only the lists the page is about may blank it. A supplementary source
-  // (weak flags, plan, trends) failing must not hide mistakes that loaded fine.
-  loadError.value = [bankRes, dueRes, mistakeRes, killRes].some(result => result.status === 'rejected')
+  const [bankRes, dueRes, mistakeRes, killRes, weakRes] = results
+  loadError.value = [bankRes, dueRes, mistakeRes, killRes, weakRes].some(result => result.status === 'rejected')
   banks.value = bankRes.status === 'fulfilled' ? (bankRes.value || []) : []
   dueReviews.value = dueRes.status === 'fulfilled' ? (dueRes.value || []) : []
   mistakes.value = mistakeRes.status === 'fulfilled' ? (mistakeRes.value || []) : []
   killed.value = killRes.status === 'fulfilled' ? (killRes.value || []) : []
   weakList.value = weakRes.status === 'fulfilled' ? (weakRes.value || []) : []
-  trends.value = trendRes.status === 'fulfilled' ? (trendRes.value || null) : null
-  plan.value = planRes.status === 'fulfilled' ? (planRes.value || null) : null
-  recommendations.value = recRes.status === 'fulfilled' ? (recRes.value || []) : []
-  // A link can name a bank this account can no longer see. Fall back to every
-  // bank and repair the address instead of leaving a dead filter in the URL.
-  if (queueScope.value !== 'all' && !banks.value.some(b => b.id === queueScope.value)) {
-    queueScope.value = 'all'
-    syncReviewQuery({ scope: '' })
+  if (bankFilter.value !== 'all' && !banks.value.some(bank => bank.id === bankFilter.value)) {
+    bankFilter.value = 'all'
+    syncQuery({ bank: '' })
+  }
+  // Older links used ?scope=; migrate them to ?bank= so a refresh keeps working.
+  if (readQueryString(route.query?.scope)) {
+    syncQuery({ bank: bankFilter.value === 'all' ? '' : bankFilter.value, scope: '' })
   }
   loading.value = false
 }
 
-// Every start button on this page goes through the shared entry: a second
-// session of the same mode is never stacked silently behind an old one.
-const {
-  start: startStudy,
-  continueSession,
-  endAndStart,
-  pending: startPending,
-} = useStartStudy(() => props.token)
+// One start entry for every button; session stacking is decided in one place.
+const { start: startStudy, continueSession, endAndStart, pending: startPending } = useStartStudy(() => props.token)
 const showStartPanel = ref(false)
 const blockedSessions = ref([])
 let blockedPayload = null
@@ -741,11 +371,7 @@ function navigateToSession(session) {
 async function start(mode, bankId, questionIds, bankIds = null) {
   if (!bankId || !questionIds?.length || starting.value) return
   notice.value = ''
-  const payload = {
-    bank_id: bankId,
-    mode,
-    question_ids: questionIds,
-  }
+  const payload = { bank_id: bankId, mode, question_ids: questionIds }
   if (Array.isArray(bankIds) && bankIds.length > 1) payload.bank_ids = bankIds
   const result = await startStudy(payload, { navigate: navigateToSession })
   if (result?.blocked?.length) {
@@ -755,6 +381,21 @@ async function start(mode, bankId, questionIds, bankIds = null) {
   } else if (result?.error) {
     notice.value = result.error?.detail || result.error?.message || ''
   }
+}
+
+function startAll() {
+  const list = filteredRows.value
+  if (!list.length) return
+  const bankIds = [...new Set(list.map(item => item.bank_id).filter(Boolean))]
+  start(currentTab.value.mode, bankIds[0], list.map(item => item.question_id), bankIds)
+}
+
+function startGroup(group) {
+  start(currentTab.value.mode, group.bank_id, group.items.map(item => item.question_id))
+}
+
+function startOne(item) {
+  start(currentTab.value.mode, item.bank_id, [item.question_id])
 }
 
 function closeStartPanel() {
@@ -780,69 +421,42 @@ async function endBlockedAndStart() {
   if (result?.error) notice.value = result.error?.detail || result.error?.message || ''
 }
 
-function uniqueBankIds(items) {
-  return [...new Set((items || []).map(item => item.bank_id).filter(Boolean))]
-}
-
-function startAll(mode, items) {
-  const list = Array.isArray(items) ? items : []
-  const bankIds = uniqueBankIds(list)
-  if (!bankIds.length) return
-  start(mode, bankIds[0], list.map(item => item.question_id), bankIds)
-}
-
-function startDueAll() {
-  startAll('FSRS', dueReviews.value)
-}
-
-function startDueGroup(group) {
-  start('FSRS', group.bank_id, group.items.map(i => i.question_id))
-}
-
-function startFsrsOne(item) {
-  start('FSRS', item.bank_id, [item.question_id])
-}
-
-// The merged row can carry several reasons; the strongest scheduling reason
-// decides which session mode the row starts in.
-function queueStartMode(row) {
-  if (row.reasons.includes('due') || row.reasons.includes('weak')) return 'FSRS'
-  if (row.reasons.includes('mistakes')) return 'MISTAKE'
-  if (row.reasons.includes('killed')) return 'ELIMINATION'
-  return 'FSRS'
-}
-
-function startQueueRow(row) {
-  start(queueStartMode(row), row.bank_id, [row.question_id])
-}
-
-function startMistakeAll() {
-  startAll('MISTAKE', filteredMistakes.value)
-}
-
-function startMistakeOne(item) {
-  start('MISTAKE', item.bank_id, [item.question_id])
-}
-
-function startKilledAll() {
-  startAll('ELIMINATION', filteredKilled.value)
-}
-
-function startPlanDay(day) {
-  const tasks = Array.isArray(day.bank_tasks)
-    ? day.bank_tasks.filter(task => task?.bank_id && Array.isArray(task.question_ids) && task.question_ids.length)
-    : []
-  if (tasks.length) {
-    const bankIds = [...new Set(tasks.map(task => task.bank_id))]
-    const questionIds = [...new Set(tasks.flatMap(task => task.question_ids))]
-    start('PRACTICE', bankIds[0], questionIds, bankIds)
-    return
+async function restore(questionId) {
+  try {
+    await unkillQuestion(props.token, questionId)
+    killed.value = killed.value.filter(item => item.question_id !== questionId)
+    const next = new Set(selectedIds.value)
+    next.delete(questionId)
+    selectedIds.value = next
+    notice.value = t('ep.review.restore_done')
+  } catch (err) {
+    notice.value = err.detail || err.message
   }
-  if (day.question_ids?.length) start('PRACTICE', day.bank_id, day.question_ids)
 }
 
-function startRecommendation(group) {
-  start('PRACTICE', group.bank_id, group.items.map(i => i.question_id))
+async function restoreSelected() {
+  const ids = [...selectedIds.value]
+  if (!ids.length || restoring.value) return
+  restoring.value = true
+  const results = await Promise.allSettled(ids.map(id => unkillQuestion(props.token, id)))
+  const restored = ids.filter((_, index) => results[index].status === 'fulfilled')
+  killed.value = killed.value.filter(item => !restored.includes(item.question_id))
+  selectedIds.value = new Set()
+  restoring.value = false
+  const failed = ids.length - restored.length
+  notice.value = failed
+    ? t('ep.review.restore_partial', { restored: restored.length, failed })
+    : t('ep.review.restore_done')
+}
+
+async function unmarkWeakItem(item) {
+  try {
+    await unmarkWeak(props.token, item.question_id)
+    weakList.value = weakList.value.filter(row => row.question_id !== item.question_id)
+    notice.value = t('ep.review.unmark_weak_done')
+  } catch (err) {
+    notice.value = err.detail || err.message
+  }
 }
 
 async function setCause(item, cause) {
@@ -856,25 +470,31 @@ async function setCause(item, cause) {
   }
 }
 
-async function kill(questionId) {
-  try {
-    await killQuestion(props.token, questionId)
-    mistakes.value = mistakes.value.filter(m => m.question_id !== questionId)
-    dueReviews.value = dueReviews.value.filter(d => d.question_id !== questionId)
-    killed.value = await listKills(props.token).catch(() => killed.value)
-  } catch (err) {
-    notice.value = err.detail || err.message
-  }
-}
+let queryTimer = null
+watch(query, () => {
+  if (queryTimer) clearTimeout(queryTimer)
+  queryTimer = setTimeout(() => syncQuery({ q: query.value.trim() }), 250)
+})
 
-async function restore(questionId) {
-  try {
-    await unkillQuestion(props.token, questionId)
-    killed.value = killed.value.filter(k => k.question_id !== questionId)
-  } catch (err) {
-    notice.value = err.detail || err.message
+watch(bankFilter, value => {
+  syncQuery({ bank: value === 'all' ? '' : value })
+})
+
+watch(() => [route.query?.tab, route.query?.source, route.query?.bank, route.query?.scope, route.query?.q], () => {
+  const nextTab = resolveTab(route.query)
+  if (nextTab !== activeTab.value) {
+    activeTab.value = nextTab
+    selectedIds.value = new Set()
   }
-}
+  const nextBank = readQueryString(route.query?.bank) || readQueryString(route.query?.scope) || 'all'
+  if (nextBank !== bankFilter.value) bankFilter.value = nextBank
+  const nextQuery = readQueryString(route.query?.q)
+  if (nextQuery !== query.value.trim()) query.value = nextQuery
+})
+
+onBeforeUnmount(() => {
+  if (queryTimer) clearTimeout(queryTimer)
+})
 
 onMounted(load)
 </script>
@@ -954,5 +574,27 @@ onMounted(load)
   .mistake-actions { width: 100%; justify-content: flex-start; padding-left: 52px; }
   .cause-select { width: 104px; }
   .review-page .page-actions .btn { width: 100%; }
+}
+
+.review-toolbar-bar { flex-wrap: wrap; gap: 12px; margin-top: 16px; }
+.review-groups { display: flex; flex-direction: column; gap: 18px; margin-top: 18px; }
+.review-group { padding: 0; overflow: hidden; }
+.review-group-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 18px; border-bottom: 1px solid var(--line); }
+.review-group-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.review-group-title .panel-title { font-family: var(--font-serif); font-size: 16px; }
+.review-row { align-items: flex-start; gap: 10px; }
+.review-row-actions { gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.review-check { display: inline-flex; align-items: center; gap: 7px; flex: none; font-size: 12px; color: var(--ink-3); }
+.review-check input { width: 16px; height: 16px; accent-color: var(--brand); }
+.review-check-all { padding: 4px 0; }
+.review-row .cause-select { width: 108px; }
+@media (max-width: 640px) {
+  /* Keep the stem on its own line: a full-width action bar must wrap below
+     it instead of squeezing the reading column to zero. */
+  .review-row { flex-wrap: wrap; }
+  .review-row .list-main { flex: 1 1 calc(100% - 64px); }
+  .review-row-actions { width: 100%; justify-content: flex-start; padding-left: 0; }
+  .review-toolbar-bar { align-items: stretch; }
+  .review-queue-search { flex: 1 1 100%; }
 }
 </style>

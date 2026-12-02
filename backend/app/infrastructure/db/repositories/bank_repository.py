@@ -131,6 +131,38 @@ class BankRepository:
             self._audit(conn, user_id, "BANK_DELETED", bank_id, {"soft_delete": True})
         return {"bank_id": bank_id, "deleted": True, "already_deleted": False}
 
+    def purge_empty(self, bank_id: str, user_id: str) -> dict:
+        """Permanently delete a bank only when nothing would be lost.
+
+        Archived questions still count as questions. Practice sessions and
+        attempts are personal learning records and are never removed by this
+        operation, so a bank with history is refused rather than half-deleted.
+        """
+        with transaction(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT is_deleted FROM question_banks WHERE id = ?", (bank_id,)
+            ).fetchone()
+            if not row:
+                raise LookupError("bank not found")
+            self._require_admin(conn, bank_id, user_id)
+            if self._has_active_exam(conn, bank_id):
+                raise ValueError("cannot delete a bank while an exam is active")
+            questions = conn.execute(
+                "SELECT COUNT(*) FROM bank_question_items WHERE bank_id = ?", (bank_id,)
+            ).fetchone()[0]
+            if int(questions or 0) > 0:
+                raise ValueError("题库仍有题目（含已归档），不能永久删除；请先彻底移除所有题目")
+            sessions = conn.execute(
+                "SELECT COUNT(*) FROM practice_sessions WHERE bank_id = ?", (bank_id,)
+            ).fetchone()[0]
+            attempts = conn.execute(
+                "SELECT COUNT(*) FROM answer_attempts WHERE bank_id = ?", (bank_id,)
+            ).fetchone()[0]
+            if int(sessions or 0) > 0 or int(attempts or 0) > 0:
+                raise ValueError("题库已有学习记录，为保留个人记录不能永久删除；可以继续归档")
+            conn.execute("DELETE FROM question_banks WHERE id = ?", (bank_id,))
+        return {"bank_id": bank_id, "deleted": True, "permanent": True}
+
     def restore(self, bank_id: str, user_id: str) -> dict:
         with transaction(self.db_path) as conn:
             row = conn.execute(

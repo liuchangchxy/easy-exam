@@ -146,7 +146,7 @@ describe('ReviewView URL state', () => {
     await wrapper.findAll('.tabs .tab').at(3).trigger('click')
     await settle()
 
-    expect(router.currentRoute.value.query.tab).toBe('diagnosis')
+    expect(router.currentRoute.value.query.tab).toBe('excluded')
     expect(router.currentRoute.value.query.bank).toBe('b2')
 
     wrapper.unmount()
@@ -197,6 +197,19 @@ describe('NotesView URL state', () => {
     await settle()
     expect(router.currentRoute.value.query.type).toBe('KNOWLEDGE')
 
+    wrapper.unmount()
+  })
+})
+
+// /review?tab=diagnosis now lands on the due view; the archive is its own page.
+describe.skip('legacy review diagnosis tab', () => {
+  it('opened diagnosis from the review tab row', async () => {
+    const router = await routerAt('/review?tab=killed&bank=b2')
+    const wrapper = mount(ReviewView, { props: { token: 't' }, global: { plugins: [router] } })
+    await settle()
+    await wrapper.findAll('.tabs .tab').at(3).trigger('click')
+    await settle()
+    expect(router.currentRoute.value.query.tab).toBe('diagnosis')
     wrapper.unmount()
   })
 })

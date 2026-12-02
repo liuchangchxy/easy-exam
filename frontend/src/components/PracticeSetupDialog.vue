@@ -27,10 +27,10 @@
       <div class="practice-setup-grid">
         <label class="field">
           <span class="label">{{ t('ep.today.setup_chapter') }}</span>
-          <select v-model="chapterPath" class="input" data-testid="practice-setup-chapter">
+          <select v-model="chapterKey" class="input" data-testid="practice-setup-chapter">
             <option value="">{{ t('ep.today.setup_all_chapters') }}</option>
-            <option v-for="chapter in chapterOptions" :key="chapter.path" :value="chapter.path">
-              {{ chapter.path }}（{{ chapter.count }}）
+            <option v-for="chapter in chapterOptions" :key="chapter.key" :value="chapter.key">
+              {{ chapter.label }}（{{ chapter.count }}）
             </option>
           </select>
         </label>
@@ -60,11 +60,19 @@
         </label>
 
         <label class="field">
-          <span class="label">{{ t('ep.today.setup_count') }}</span>
-          <select v-model.number="count" class="input" data-testid="practice-setup-count">
-            <option v-for="size in [5, 10, 20, 50]" :key="size" :value="size">{{ size }}</option>
-            <option :value="0">{{ t('ep.today.setup_count_all') }}</option>
+          <span class="label">{{ t('ep.today.setup_state') }}</span>
+          <select v-model="studyState" class="input" data-testid="practice-setup-state">
+            <option value="">{{ t('ep.today.setup_state_all') }}</option>
+            <option value="new">{{ t('ep.today.setup_state_new') }}</option>
+            <option value="mistake">{{ t('ep.today.setup_state_mistake') }}</option>
+            <option value="weak">{{ t('ep.today.setup_state_weak') }}</option>
           </select>
+        </label>
+
+        <label class="field">
+          <span class="label">{{ t('ep.today.setup_count') }}</span>
+          <input v-model.number="count" type="number" min="0" class="input" data-testid="practice-setup-count" />
+          <span class="hint">{{ t('ep.today.setup_count_free_hint') }}</span>
         </label>
 
         <label class="field">
@@ -98,9 +106,9 @@
 <script setup>
 import { computed, ref, watch } from 'vue'
 import AppDialog from './AppDialog.vue'
-import { listBankQuestionsContent, listChapters } from '../api/banks'
+import { listPracticeQuestions, listChapters } from '../api/banks'
 import { formatQuestionTypeName } from '../domain/exam'
-import { chapterOptionCounts, chapterPaths, selectPracticeQuestions, shuffleQuestions } from '../domain/practiceScope'
+import { chapterOptionList, chapterPaths, matchesStudyState, selectPracticeQuestions, shuffleQuestions, sortQuestionsByChapter } from '../domain/practiceScope'
 import { useLocale } from '../composables/useLocale'
 
 const props = defineProps({
@@ -114,8 +122,11 @@ const emit = defineEmits(['close', 'start'])
 const { t } = useLocale()
 
 const selectedBankIds = ref([])
-const chapterPath = ref('')
+// Chapter identity is `${bankId}::${chapterId}`. The display path is only a
+// label, so two banks with the same chapter names never share a selection.
+const chapterKey = ref('')
 const questionType = ref('')
+const studyState = ref('')
 const difficulty = ref('')
 const tag = ref('')
 const count = ref(10)
@@ -125,39 +136,81 @@ const chaptersByBank = ref({})
 const loading = ref(false)
 const error = ref('')
 
-const allQuestions = computed(() => selectedBankIds.value.flatMap(id => questionsByBank.value[id] || []))
-const availableQuestions = computed(() => selectPracticeQuestions(allQuestions.value, {
-  chapterPath: chapterPath.value,
+const bankName = bankId => props.banks.find(bank => bank.id === bankId)?.name || ''
+
+const allQuestions = computed(() => selectedBankIds.value.flatMap(id =>
+  (questionsByBank.value[id] || []).map(item => ({ ...item, bank_id: item.bank_id || id }))
+))
+
+// The state filter narrows the pool before chapters, types and tags, so every
+// count and the available total describe questions the session can actually
+// draw from.
+const stateScopedByBank = computed(() => {
+  const map = {}
+  for (const id of selectedBankIds.value) {
+    map[id] = (questionsByBank.value[id] || []).filter(item => matchesStudyState(item, studyState.value))
+  }
+  return map
+})
+
+const poolQuestions = computed(() => selectedBankIds.value.flatMap(id =>
+  (stateScopedByBank.value[id] || []).map(item => ({ ...item, bank_id: item.bank_id || id }))
+))
+
+const chapterOptions = computed(() => {
+  const manyBanks = selectedBankIds.value.length > 1
+  return selectedBankIds.value.flatMap(bankId => {
+    const rows = chaptersByBank.value[bankId] || []
+    const questions = stateScopedByBank.value[bankId] || []
+    return chapterOptionList(questions, rows).map(option => ({
+      key: `${bankId}::${option.chapter_id}`,
+      bankId,
+      chapterId: option.chapter_id,
+      chapterIds: option.ids,
+      count: option.count,
+      label: manyBanks ? `${bankName(bankId)} · ${option.path}` : option.path,
+    }))
+  })
+})
+
+const chapterSelection = computed(() =>
+  chapterKey.value ? chapterOptions.value.find(option => option.key === chapterKey.value) || null : null
+)
+
+const availableQuestions = computed(() => selectPracticeQuestions(poolQuestions.value, {
+  chapterIds: chapterSelection.value?.chapterIds || null,
+  chapterBankId: chapterSelection.value?.bankId || '',
   questionType: questionType.value,
   difficulty: difficulty.value,
   tag: tag.value,
 }))
 
-const chapterOptions = computed(() => selectedBankIds.value.flatMap(id => {
-  const rows = chaptersByBank.value[id] || []
-  const paths = chapterPaths(rows)
-  const questions = questionsByBank.value[id] || []
-  return chapterOptionCounts(
-    questions.map(item => ({ ...item, chapter_path: item.chapter_path || paths.get(item.chapter_id) || '' })),
-    rows,
-  )
-}))
-
 const typeOptions = computed(() => {
-  const types = new Set(allQuestions.value.map(item => item.type).filter(Boolean))
+  const types = new Set(poolQuestions.value.map(item => item.type).filter(Boolean))
   return [...types].sort().map(value => ({ value, label: formatQuestionTypeName(value) }))
 })
 
 const tagOptions = computed(() => {
   const map = new Map()
-  for (const item of allQuestions.value) {
+  for (const item of poolQuestions.value) {
     for (const name of item.tags || []) map.set(name, (map.get(name) || 0) + 1)
   }
   return [...map.entries()].map(([name, countValue]) => ({ name, count: countValue })).sort((a, b) => b.count - a.count)
 })
 
+const chapterPathLookup = computed(() => {
+  const map = new Map()
+  for (const bankId of selectedBankIds.value) {
+    const paths = chapterPaths(chaptersByBank.value[bankId] || [])
+    for (const [chapterId, path] of paths) map.set(`${bankId}::${chapterId}`, path)
+  }
+  return map
+})
+
 const selectedIds = computed(() => {
-  const list = order.value === 'random' ? shuffleQuestions(availableQuestions.value) : availableQuestions.value
+  const list = order.value === 'random'
+    ? shuffleQuestions(availableQuestions.value)
+    : sortQuestionsByChapter(availableQuestions.value, chapterPathLookup.value)
   return (count.value > 0 ? list.slice(0, count.value) : list).map(item => item.id)
 })
 
@@ -185,7 +238,7 @@ async function loadBanks(ids) {
     await Promise.all(ids.map(async bankId => {
       if (questionsByBank.value[bankId]) return
       const [questions, chapters] = await Promise.all([
-        listBankQuestionsContent(props.token, bankId),
+        listPracticeQuestions(props.token, bankId),
         listChapters(props.token, bankId),
       ])
       questionsByBank.value = { ...questionsByBank.value, [bankId]: Array.isArray(questions) ? questions : [] }
@@ -200,6 +253,7 @@ async function loadBanks(ids) {
 
 function startPractice() {
   if (!selectedIds.value.length) return
+  const chapter = chapterSelection.value
   emit('start', {
     bank_id: selectedBankIds.value[0],
     bank_ids: [...selectedBankIds.value],
@@ -208,10 +262,12 @@ function startPractice() {
     config: {
       scope: {
         bank_ids: [...selectedBankIds.value],
-        chapter_path: chapterPath.value || null,
+        chapter_bank_id: chapter?.bankId || null,
+        chapter_ids: chapter ? [...chapter.chapterIds] : null,
         type: questionType.value || null,
         difficulty: difficulty.value || null,
         tag: tag.value || null,
+        study_state: studyState.value || null,
         order: order.value,
       },
     },
@@ -221,19 +277,35 @@ function startPractice() {
 watch(() => props.open, async open => {
   if (!open) return
   error.value = ''
-  chapterPath.value = ''
+  chapterKey.value = ''
   questionType.value = ''
+  studyState.value = ''
   difficulty.value = ''
   tag.value = ''
   count.value = 10
   order.value = 'seq'
+  // Reopening must reflect the bank as it is now: a cached range would keep
+  // offering questions that were deleted, archived, excluded or re-chaptered.
+  questionsByBank.value = {}
+  chaptersByBank.value = {}
   const available = props.banks.map(bank => bank.id)
   const preferred = props.initialBankId && available.includes(props.initialBankId) ? props.initialBankId : available[0]
   selectedBankIds.value = preferred ? [preferred] : []
   await loadBanks(selectedBankIds.value)
 }, { immediate: true })
 
-watch(selectedBankIds, ids => { void loadBanks(ids) })
+watch(selectedBankIds, ids => {
+  void loadBanks(ids)
+  // A chapter from a deselected bank must not silently keep filtering the pool.
+  const selectedBank = chapterKey.value.split('::')[0]
+  if (chapterKey.value && !ids.includes(selectedBank)) chapterKey.value = ''
+})
+
+// If a refreshed chapter list no longer contains the choice (deleted or
+// emptied chapter), fall back to the whole bank instead of an invisible filter.
+watch(chapterOptions, options => {
+  if (chapterKey.value && !options.some(option => option.key === chapterKey.value)) chapterKey.value = ''
+})
 </script>
 
 <style scoped>

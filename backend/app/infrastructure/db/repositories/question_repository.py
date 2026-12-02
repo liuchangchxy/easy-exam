@@ -714,6 +714,45 @@ class QuestionRepository:
                 result.append(question)
         return result
 
+    def search_for_user(self, user_id: str, query: str, limit: int = 20) -> List[dict]:
+        """Search questions this user can access, for linking a note.
+
+        Matches the stem, the question id/code or any tag. Only current
+        versions and banks the user is still a member of are returned.
+        """
+        needle = f"%{str(query or '').strip()}%"
+        limit = max(1, min(int(limit or 20), 50))
+        with transaction(self.db_path) as conn:
+            rows = conn.execute(
+                """SELECT q.id, i.bank_id, b.name AS bank_name, qv.stem, qv.type,
+                          qv.tags_json, qv.chapter_id
+                   FROM questions q
+                   JOIN question_versions qv ON qv.question_id = q.id
+                   JOIN bank_question_items i ON i.question_id = q.id
+                   JOIN question_banks b ON b.id = i.bank_id
+                   JOIN question_bank_members m ON m.bank_id = i.bank_id AND m.user_id = ?
+                   WHERE q.is_deleted = 0
+                     AND qv.version_number = (
+                       SELECT MAX(version_number) FROM question_versions WHERE question_id = q.id
+                     )
+                     AND (qv.stem LIKE ? OR q.id LIKE ? OR qv.tags_json LIKE ?)
+                   ORDER BY q.created_at DESC, q.rowid DESC
+                   LIMIT ?""",
+                (user_id, needle, needle, needle, limit),
+            ).fetchall()
+            results = []
+            seen = set()
+            for row in rows:
+                item = dict(row)
+                # A question reachable through more than one bank must still be
+                # one link target in the note editor.
+                if item["id"] in seen:
+                    continue
+                seen.add(item["id"])
+                item["tags"] = json.loads(item.pop("tags_json", "[]") or "[]")
+                results.append(item)
+            return results
+
     def list_for_bank(self, bank_id: str, user_id: str) -> List[dict]:
         with transaction(self.db_path) as conn:
             rows = conn.execute(
@@ -730,13 +769,57 @@ class QuestionRepository:
                    ) AND k.question_id IS NULL ORDER BY q.created_at ASC, q.rowid ASC""",
                 (user_id, user_id, bank_id),
             ).fetchall()
+            # Personal study state for the practice setup filters. These are
+            # flags, not one exclusive bucket: a question can be a mistake and
+            # be flagged weak at the same time.
+            attempted = {
+                row[0] for row in conn.execute(
+                    "SELECT DISTINCT question_id FROM answer_attempts WHERE user_id = ?",
+                    (user_id,),
+                ).fetchall()
+            }
+            mistakes = {
+                row[0] for row in conn.execute(
+                    "SELECT question_id FROM mistake_records WHERE user_id = ? AND is_cleared = 0",
+                    (user_id,),
+                ).fetchall()
+            }
+            weak = {
+                row[0] for row in conn.execute(
+                    "SELECT question_id FROM weak_question_flags WHERE user_id = ?",
+                    (user_id,),
+                ).fetchall()
+            }
+            due = {
+                row[0] for row in conn.execute(
+                    """SELECT question_id FROM fsrs_cards
+                       WHERE user_id = ?
+                         AND datetime(replace(due_at, 'T', ' ')) <= CURRENT_TIMESTAMP""",
+                    (user_id,),
+                ).fetchall()
+            }
             result = []
             active_qids = self._get_active_exam_question_ids(conn, user_id)
             for row in rows:
                 item = dict(row)
                 item["options"] = json.loads(item.pop("options_json"))
                 item["tags"] = json.loads(item.pop("tags_json"))
-                if item["id"] in active_qids:
+                qid = item["id"]
+                item["is_new"] = qid not in attempted
+                item["is_mistake"] = qid in mistakes
+                item["is_weak"] = qid in weak
+                item["is_due"] = qid in due
+                if item["is_weak"]:
+                    item["study_state"] = "WEAK"
+                elif item["is_mistake"]:
+                    item["study_state"] = "MISTAKE"
+                elif item["is_new"]:
+                    item["study_state"] = "NEW"
+                elif item["is_due"]:
+                    item["study_state"] = "DUE"
+                else:
+                    item["study_state"] = "REVIEWED"
+                if qid in active_qids:
                     item["answer"] = ""
                     item["explanation"] = ""
                 result.append(item)

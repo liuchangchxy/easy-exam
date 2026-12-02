@@ -526,6 +526,41 @@ describe('ExamView runner', () => {
     wrapper.unmount()
   })
 
+  it('keeps unsynced device answers when reopening an already completed paper', async () => {
+    localStorage.setItem('easyexam_exam_draft_u1_s1', JSON.stringify({
+      version: 1,
+      answers: { q1: 'B' },
+      base: { q1: 'A' },
+      flags: [],
+      currentIndex: 0,
+      timeSpent: 12,
+      pendingSubmit: true,
+      updatedAt: Date.now(),
+    }))
+    api.getSession.mockResolvedValueOnce({
+      id: 's1',
+      mode: 'EXAM',
+      bank_id: 'b1',
+      current_index: 0,
+      answers: { q1: { user_answer: 'A' } },
+      flags: [],
+      time_limit: 120,
+      is_completed: true,
+      report: reportFixture,
+    })
+
+    const wrapper = mountExam()
+    await flushPromises()
+
+    expect(wrapper.find('.exam-report').exists()).toBe(true)
+    expect(JSON.parse(localStorage.getItem('easyexam_exam_draft_u1_s1_preserved')))
+      .toEqual([{ question_id: 'q1', answer: 'B' }])
+    expect(wrapper.find('[data-testid="exam-report-preserved"]').exists()).toBe(true)
+    expect(wrapper.find('[data-testid="exam-report-preserved"]').text()).toContain('B')
+
+    wrapper.unmount()
+  })
+
   it('offers a retry when a completed exam has no report', async () => {
     api.getSession.mockResolvedValueOnce({
       id: 's1',
@@ -594,6 +629,33 @@ describe('ExamView runner', () => {
     expect(wrapper.find('.exam-report').exists()).toBe(true)
     expect(localStorage.getItem('easyexam_exam_draft_u1_s1')).toBeNull()
     wrapper.unmount()
+  })
+
+  it('finalises a deadline that passed offline when the connection returns', async () => {
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false)
+    api.getSession.mockResolvedValue({
+      id: 's1', mode: 'EXAM', bank_id: 'b1', current_index: 0,
+      answers: { q1: { user_answer: 'A' } }, flags: [], time_limit: 1,
+      time_spent: 120, is_expired: true, is_completed: false,
+    })
+    api.completeSession.mockResolvedValue(reportFixture)
+    const wrapper = mountExam()
+    await flushPromises()
+
+    // Offline at the deadline: the device copy is kept, nothing is submitted.
+    expect(api.completeSession).not.toHaveBeenCalled()
+    expect(wrapper.find('[data-testid="exam-expired-banner"]').exists()).toBe(true)
+
+    online.mockReturnValue(true)
+    window.dispatchEvent(new Event('online'))
+    await flushPromises()
+
+    // Reconnecting must finish the paper, not keep retrying expired drafts.
+    expect(api.syncDraft).not.toHaveBeenCalled()
+    expect(api.completeSession).toHaveBeenCalledTimes(1)
+    expect(wrapper.find('.exam-report').exists()).toBe(true)
+    wrapper.unmount()
+    online.mockRestore()
   })
 
   it('shows the paper total separately from the objective full marks', async () => {
