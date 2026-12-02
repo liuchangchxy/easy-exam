@@ -3,6 +3,7 @@
 Covers draft answer persistence and cross-device conflict reporting, multi-bank
 Today/Review sessions, report time, and kill-queue isolation.
 """
+import json
 import tempfile
 import unittest
 
@@ -52,6 +53,19 @@ class TestPracticeLearningClosure(unittest.TestCase):
             "options": [{"key": "A", "content": "A"}, {"key": "B", "content": "B"}],
             "answer": answer,
         })
+
+    def test_weak_drill_targets_flagged_questions_even_when_not_due(self):
+        weak = self._question("Weak question")
+        other = self._question("Other question")
+        self.practices.mark_weak(self.user_id, weak["id"])
+
+        # No FSRS card exists for either question, so a due-only FSRS session
+        # would be empty. The explicit weak drill must still start with the flag.
+        session = self.practice_service.start_session(self.user_id, self.bank_id, mode="WEAK")
+        snapshot = json.loads(session["questions_json"])
+        self.assertEqual(session["total_questions"], 1)
+        self.assertEqual([ref["question_id"] for ref in snapshot], [weak["id"]])
+        self.assertNotIn(other["id"], [ref["question_id"] for ref in snapshot])
 
     def test_same_device_draft_edit_is_not_reported_as_conflict(self):
         q = self._question()

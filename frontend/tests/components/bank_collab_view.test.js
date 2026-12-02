@@ -51,6 +51,7 @@ vi.mock('../../src/api/banks', () => ({
   batchBankQuestions: vi.fn(),
   updateBank: vi.fn(),
   deleteBank: vi.fn(),
+  purgeBank: vi.fn(),
   listBankAudit: vi.fn(),
   listBankImports: vi.fn(),
   listTags: vi.fn(),
@@ -71,6 +72,12 @@ vi.mock('../../src/api/questions', () => ({
   getQuestionConflict: vi.fn(),
   listQuestionVersions: vi.fn(),
   deleteQuestionVersion: vi.fn(),
+}))
+
+vi.mock('../../src/api/kills', () => ({
+  listKills: vi.fn().mockResolvedValue([]),
+  killQuestion: vi.fn(),
+  unkillQuestion: vi.fn(),
 }))
 
 vi.mock('../../src/api/ai', () => ({

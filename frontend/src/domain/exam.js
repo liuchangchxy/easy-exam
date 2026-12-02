@@ -319,3 +319,20 @@ export function isSwipeGestureValid(startX, startY, endX, endY, minDistance = 50
   return deltaX < 0 ? 'next' : 'prev'
 }
 
+
+/**
+ * A blueprint owns the paper's total. The exam setup must show that total even
+ * when the chosen bank cannot fill it, so the shortfall is explicit instead of
+ * a silently shortened paper with a different section mix.
+ */
+export function blueprintSetupTotal(blueprint, bankQuestionCount = 0) {
+  const total = (blueprint?.sections || []).reduce(
+    (sum, section) => sum + (Number(section?.count) || 0),
+    0,
+  )
+  const available = Number(bankQuestionCount) || 0
+  return {
+    total,
+    shortfall: available > 0 && total > available ? { required: total, available } : null,
+  }
+}

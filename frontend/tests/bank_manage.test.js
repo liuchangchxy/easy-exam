@@ -401,6 +401,33 @@ test('chapter tree flattens depth-first and reorder moves siblings only', async 
   assert.deepEqual(buildChapterReorderPayload(chapters, 'missing', 'up'), { error: 'chapter_not_found' })
 })
 
+test('chapter labels keep paths and split duplicate names', async () => {
+  const { chapterPathMap, chapterLabelMap } = await import('../src/domain/bankManage.js')
+  const chapters = [
+    { id: 'c1', name: '上册', parent_id: null },
+    { id: 'c2', name: '同名子章', parent_id: 'c1' },
+    { id: 'c3', name: '下册', parent_id: null },
+    { id: 'c4', name: '同名子章', parent_id: 'c3' },
+  ]
+  const paths = chapterPathMap(chapters)
+  assert.equal(paths.get('c2'), '上册 / 同名子章')
+  assert.equal(paths.get('c4'), '下册 / 同名子章')
+  const labels = chapterLabelMap(chapters)
+  assert.equal(labels.get('c2'), '上册 / 同名子章')
+  assert.equal(labels.get('c4'), '下册 / 同名子章')
+
+  // A duplicated root (same name, no parent) has no path difference to show,
+  // so its label carries an id suffix instead of rendering twice identically.
+  const duplicated = [...chapters, { id: 'c5', name: '上册', parent_id: null }]
+  const dupLabels = chapterLabelMap(duplicated)
+  assert.equal(dupLabels.get('c1'), '上册 · c1')
+  assert.equal(dupLabels.get('c5'), '上册 · c5')
+
+  // A broken parent link must not loop or throw away the name.
+  const orphan = chapterPathMap([{ id: 'x1', name: '孤儿章', parent_id: 'gone' }])
+  assert.equal(orphan.get('x1'), '孤儿章')
+})
+
 test('pagination clamps pages and slices deterministically', async () => {
   const { paginateList } = await import('../src/domain/bankManage.js')
   const rows = Array.from({ length: 45 }, (_, i) => i + 1)

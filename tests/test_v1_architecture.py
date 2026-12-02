@@ -1474,8 +1474,8 @@ class TestV1Architecture(unittest.TestCase):
         for q in sess_qs:
             self.assertEqual(q.get("chapter_id"), "chap_01")
 
-        # Graceful fallback: section asks for 5 questions from chap_01, but only 2 exist;
-        # Should gracefully return 3 questions total (2 from chap_01 + 1 fallback from bank) without crashing.
+        # An under-filled blueprint is explicit: the server must not silently
+        # change the type mix or per-question marks by refilling from the bank.
         profile_fallback = self.client.post("/api/v1/exams/profiles", headers=headers, json={"name": "超额抽选题卷"}).json()
         self.client.post(f"/api/v1/exams/profiles/{profile_fallback['id']}/blueprint", headers=headers, json={
             "blueprint": {
@@ -1484,12 +1484,12 @@ class TestV1Architecture(unittest.TestCase):
                 ]
             }
         })
-        sess_fallback = self.client.post("/api/v1/exams/sessions", headers=headers, json={
+        response = self.client.post("/api/v1/exams/sessions", headers=headers, json={
             "bank_id": bank["id"],
             "profile_id": profile_fallback["id"],
-        }).json()
-        detail_fb = self.client.get(f"/api/v1/practice/sessions/{sess_fallback['id']}", headers=headers).json()
-        self.assertEqual(len(detail_fb["questions"]), 3)
+        })
+        self.assertEqual(response.status_code, 422, response.text)
+        self.assertIn("蓝图题目配比不足", response.json()["detail"])
 
     def test_copy_to_bank_preserves_chapter_and_knowledge_tags(self):
         # EE-007, EE-020: Question copy across banks preserves chapter name and tags

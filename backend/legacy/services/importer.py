@@ -67,6 +67,11 @@ TAGS_PREFIX_RE = re.compile(
     re.IGNORECASE
 )
 
+CHAPTER_PREFIX_RE = re.compile(
+    r'^(?:【\s*(?:章节|Chapter|单元|Unit)\s*】|(?:章节|Chapter|单元|Unit)\s*[:：])\s*(.*)$',
+    re.IGNORECASE
+)
+
 
 def _normalize_judge_value(val: str) -> Optional[str]:
     """Normalize judge answer to 'T' or 'F' if recognized."""
@@ -200,6 +205,8 @@ class TextExamParser:
             current_q["type"] = q_type
             current_q["answer"] = norm_ans
             current_q["explanation"] = current_q["explanation"].strip()
+            if not current_q.get("chapter_name"):
+                current_q.pop("chapter_name", None)
 
             questions.append(current_q)
             current_q = None
@@ -255,6 +262,7 @@ class TextExamParser:
                     "explanation": "",
                     "difficulty": 3,
                     "tags": [],
+                    "chapter_name": "",
                 }
                 state = STATE_STEM
                 continue
@@ -288,7 +296,15 @@ class TextExamParser:
                     pass
                 continue
 
-            # 5. Check for Tags Indicator
+            # 5. Check for Chapter Indicator
+            chapter_match = CHAPTER_PREFIX_RE.match(stripped)
+            if chapter_match:
+                chapter_name = chapter_match.group(1).strip()
+                if chapter_name:
+                    current_q["chapter_name"] = chapter_name
+                continue
+
+            # 6. Check for Tags Indicator
             tags_match = TAGS_PREFIX_RE.match(stripped)
             if tags_match:
                 raw_tags = tags_match.group(1).strip()
@@ -297,8 +313,8 @@ class TextExamParser:
                     current_q["tags"].extend(tags)
                 continue
 
-            # 6. Check for Options
-            # 6a. Single line with multiple options (e.g. 'A. 1 B. 2 C. 3 D. 4')
+            # 7. Check for Options
+            # 7a. Single line with multiple options (e.g. 'A. 1 B. 2 C. 3 D. 4')
             inline_opts = _split_inline_options(stripped)
             if inline_opts and len(inline_opts) > 1:
                 for opt_k, opt_v in inline_opts:
@@ -306,7 +322,7 @@ class TextExamParser:
                 state = STATE_OPTION
                 continue
 
-            # 6b. Single option at line start
+            # 7b. Single option at line start
             opt_match = OPT_START_RE.match(stripped)
             if opt_match and state != STATE_EXPLANATION:
                 opt_key = (opt_match.group(1) or opt_match.group(2) or opt_match.group(3)).upper()
@@ -315,7 +331,7 @@ class TextExamParser:
                 state = STATE_OPTION
                 continue
 
-            # 7. State Continuation (Multiline accumulation)
+            # 8. State Continuation (Multiline accumulation)
             if state == STATE_STEM:
                 if current_q["stem"]:
                     current_q["stem"] += "\n" + line
@@ -459,7 +475,7 @@ class CsvExamParser:
             # Infer type and normalize answer
             q_type, norm_answer = infer_type_and_answer(raw_type, raw_answer, options, stem)
 
-            questions.append({
+            question = {
                 "stem": stem,
                 "type": q_type,
                 "options": options,
@@ -467,7 +483,13 @@ class CsvExamParser:
                 "explanation": explanation,
                 "difficulty": difficulty,
                 "tags": tags,
-            })
+            }
+            chapter_col = cls._find_column(header_map, {"chapter", "章节", "unit", "模块"})
+            if chapter_col and row.get(chapter_col):
+                chapter_name = str(row.get(chapter_col)).strip()
+                if chapter_name:
+                    question["chapter_name"] = chapter_name
+            questions.append(question)
 
         return questions
 
@@ -550,7 +572,11 @@ class JsonExamParser:
 
             q_type, norm_answer = infer_type_and_answer(raw_type, raw_answer, options, stem)
 
-            questions.append({
+            chapter_name = str(
+                item.get("chapter_name") or item.get("chapter") or item.get("章节") or ""
+            ).strip()
+
+            question = {
                 "stem": stem,
                 "type": q_type,
                 "options": options,
@@ -558,7 +584,10 @@ class JsonExamParser:
                 "explanation": explanation,
                 "difficulty": difficulty,
                 "tags": tags,
-            })
+            }
+            if chapter_name:
+                question["chapter_name"] = chapter_name
+            questions.append(question)
 
         return questions
 

@@ -431,6 +431,48 @@ export function flattenChapterTree(chapters) {
   return result
 }
 
+/**
+ * Display label per chapter id. Normally the full path, but when two chapters
+ * resolve to the same path (duplicated roots from an import, or a parent chain
+ * broken by a deleted parent) a short id suffix keeps every option distinct
+ * instead of showing two identical rows.
+ */
+export function chapterLabelMap(chapters) {
+  const paths = chapterPathMap(chapters)
+  const counts = new Map()
+  for (const path of paths.values()) counts.set(path, (counts.get(path) || 0) + 1)
+  const labels = new Map()
+  for (const [id, path] of paths) {
+    labels.set(id, counts.get(path) > 1 ? `${path} · ${String(id).slice(0, 4)}` : path)
+  }
+  return labels
+}
+
+/**
+ * Full path for every chapter, e.g. ``上册 / 同名子章``.
+ *
+ * Two parents can each hold a chapter with the same name, so any picker or
+ * table cell that names a chapter without its parents is ambiguous. Broken
+ * parent links stop at the last resolvable level instead of looping.
+ */
+export function chapterPathMap(chapters) {
+  const list = Array.isArray(chapters) ? chapters : []
+  const byId = new Map(list.map(chapter => [chapter.id, chapter]))
+  const paths = new Map()
+  for (const chapter of list) {
+    const parts = []
+    let current = chapter
+    const seen = new Set()
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id)
+      parts.push(String(current.name || ''))
+      current = byId.get(current.parent_id)
+    }
+    paths.set(chapter.id, parts.reverse().join(' / '))
+  }
+  return paths
+}
+
 export function buildChapterReorderPayload(chapters, chapterId, direction) {
   const ordered = flattenChapterTree(chapters)
   const index = ordered.findIndex(c => c.id === chapterId)

@@ -52,6 +52,9 @@ class AssetService:
             if not content:
                 raise ValueError("资料内容不能为空")
             changes["content"] = content
+        if "question_id" in payload:
+            # Explicit null means "unlink"; the route validates any new link.
+            changes["question_id"] = payload["question_id"] or None
 
         updated = self.assets_repo.update(user_id, asset_id, changes)
         if not updated:

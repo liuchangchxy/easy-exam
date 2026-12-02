@@ -483,6 +483,13 @@ MIGRATIONS = {
         SELECT RAISE(ABORT, 'question already belongs to a bank');
     END;
     """,
+    24: """
+    -- Daily recommendation preferences are per user and survive devices.
+    -- They only shape the "today" recommendation; free practice and the full
+    -- due review list are never limited by them.
+    ALTER TABLE users ADD COLUMN daily_minutes INTEGER NOT NULL DEFAULT 30;
+    ALTER TABLE users ADD COLUMN daily_new_limit INTEGER NOT NULL DEFAULT 20;
+    """,
 }
 
 

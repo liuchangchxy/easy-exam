@@ -5,7 +5,7 @@ EXAM_TIME_EXPIRED = "EXAM_TIME_EXPIRED"
 
 
 class ExamTimeExpiredError(ValueError):
-    """An answer/draft arrived after the exam deadline (plus grace window).
+    """An answer/draft arrived after the exam deadline.
 
     The server must never extend the deadline or score answers that arrived
     late. The stable ``EXAM_TIME_EXPIRED`` marker lets the client treat this as
@@ -49,6 +49,14 @@ class PracticeService:
             dues = self.practices.list_due_reviews(user_id, bank_id)
             due_qids = {d["question_id"] for d in dues}
             return [q for q in self.questions.list_for_bank(bank_id, user_id) if q["id"] in due_qids]
+        if mode == "WEAK":
+            # An explicit weak-point drill is an active choice, not a due-date
+            # schedule: every flagged question is eligible, whether or not its
+            # FSRS card has come due. FSRS itself stays the scheduler for FSRS
+            # sessions; this mode only decides the target set.
+            weak = self.practices.list_weak_questions(user_id, bank_id)
+            weak_qids = {w["question_id"] for w in weak}
+            return [q for q in self.questions.list_for_bank(bank_id, user_id) if q["id"] in weak_qids]
         return self.questions.list_for_bank(bank_id, user_id)
 
     def start_session(
@@ -93,11 +101,13 @@ class PracticeService:
                 candidate_questions.append(item)
 
         # EE-001: Dynamic exam blueprint assembly and section-based question selection
+        blueprint_dict = None
         if blueprint_id and self.exams:
             saved_bp = self.exams.get_blueprint(user_id, blueprint_id)
             if saved_bp and saved_bp.get("blueprint"):
                 from backend.app.domain.exams.blueprint import select_questions_by_blueprint
-                candidate_questions = select_questions_by_blueprint(candidate_questions, saved_bp["blueprint"], total_questions)
+                blueprint_dict = saved_bp["blueprint"]
+                candidate_questions = select_questions_by_blueprint(candidate_questions, blueprint_dict, total_questions)
 
         if question_ids is not None:
             allowed_map = {q["id"]: q for q in candidate_questions}
@@ -114,17 +124,23 @@ class PracticeService:
             empty_bank = bool(bank_rows) and all(
                 int(row.get("question_count") or 0) == 0 for row in bank_rows.values()
             )
-            if empty_bank or mode in ("MISTAKE", "FSRS", "ELIMINATION") or question_ids is not None:
+            if empty_bank or mode in ("MISTAKE", "FSRS", "WEAK", "ELIMINATION") or question_ids is not None:
                 raise ValueError("当前题库没有符合条件的题目")
-        question_refs = [
-            {"question_id": item["id"], "version_id": item["version_id"], "bank_id": item["bank_id"]}
-            for item in selected
-        ]
+        question_refs = []
+        for item in selected:
+            ref = {"question_id": item["id"], "version_id": item["version_id"], "bank_id": item["bank_id"]}
+            if item.get("points") is not None:
+                ref["points"] = float(item["points"])
+            question_refs.append(ref)
 
         session_config = dict(config or {})
         session_config["bank_ids"] = requested_banks
         if record_mistakes is not None:
             session_config["record_mistakes"] = record_mistakes
+        elif mode == "EXAM" and blueprint_dict and "record_mistakes" in blueprint_dict:
+            # Persist the blueprint's learning-impact choice on the session so
+            # stats, new-question usage and review scheduling share one source.
+            session_config["record_mistakes"] = bool(blueprint_dict["record_mistakes"])
 
         return self.practices.create_session(
             user_id, bank_id, mode, len(selected), time_limit, exam_profile_id, blueprint_id, question_refs,
@@ -185,7 +201,9 @@ class PracticeService:
             elapsed_sec = (datetime.now(timezone.utc) - created_dt).total_seconds()
         except Exception:
             return False
-        return elapsed_sec > limit_sec + 60
+        # The answer window ends at the deadline. The server never extends it,
+        # so a delayed or offline draft cannot keep scoring after time is up.
+        return elapsed_sec >= limit_sec
 
     def _check_exam_timeout(self, session: dict):
         if self._exam_expired(session):
@@ -303,6 +321,18 @@ class PracticeService:
         session.pop("questions_json", None)
         session.pop("result_json", None)
         session["questions"] = self.questions.list_for_snapshot(snapshot, user_id, session_id=session.get("id"))
+        # A blueprint section's full mark is pinned on the session snapshot at
+        # start time. Re-expose it so the exam paper and the report agree even
+        # if the profile is edited later.
+        points_by_qid = {
+            ref["question_id"]: ref.get("points")
+            for ref in snapshot
+            if ref.get("points") is not None
+        }
+        if points_by_qid:
+            for question in session["questions"]:
+                if question.get("id") in points_by_qid:
+                    question["points"] = points_by_qid[question["id"]]
         session["question_ids"] = [q["id"] for q in session["questions"]]
         if session["mode"] == "EXAM" and not session["is_completed"]:
             for question in session["questions"]:
@@ -368,7 +398,9 @@ class PracticeService:
                 prior_mistakes > 0,
             )
 
-    def complete_session(self, user_id: str, session_id: str) -> dict:
+    def complete_session(self, user_id: str, session_id: str, finish_reason: str | None = None) -> dict:
+        if finish_reason is not None and finish_reason not in {"manual", "timeout"}:
+            raise ValueError("finish_reason must be 'manual' or 'timeout'")
         raw_session = self.practices.get_session(session_id, user_id)
         if not raw_session:
             raise LookupError("practice session not found")
@@ -415,11 +447,22 @@ class PracticeService:
         if session["mode"] == "EXAM" and session.get("blueprint_id") and self.exams:
             saved_blueprint = self.exams.get_blueprint(user_id, session["blueprint_id"])
             blueprint = saved_blueprint.get("blueprint") if saved_blueprint else None
+        snapshot = __import__("json").loads(session.get("questions_json") or "[]")
+        points_by_qid: dict[str, float] = {}
+        for ref in snapshot:
+            if ref.get("points") is not None:
+                try:
+                    points_by_qid[ref["question_id"]] = max(0.0, float(ref["points"]))
+                except (TypeError, ValueError):
+                    points_by_qid[ref["question_id"]] = 1.0
+        grading = {"score": 0.0, "raw_score": 0.0}
         if session["mode"] == "EXAM":
             from backend.app.domain.exams.grading import grade_report
-            total_score = grade_report(attempts, blueprint)
+            grading = grade_report(attempts, blueprint, points_by_qid)
+            total_score = grading["score"]
         else:
             total_score = round(sum(float(value.get("score_ratio") or 0) for value in attempts), 2)
+            grading = {"score": total_score, "raw_score": total_score}
         correct_count = sum(1 for value in attempts if value.get("correctness") == "CORRECT")
         partial_count = sum(1 for value in attempts if value.get("correctness") == "PARTIAL")
         incorrect_count = sum(1 for value in attempts if value.get("correctness") == "INCORRECT")
@@ -442,13 +485,14 @@ class PracticeService:
                 "user_answer": item["user_answer"],
                 "correct_answer": item["correct_answer"],
                 "score_ratio": item["score_ratio"],
+                "score": round(float(item["score_ratio"] or 0) * points_by_qid.get(item["question_id"], 1.0), 2),
+                "points": points_by_qid.get(item["question_id"], 1.0),
                 "correctness": item["correctness"],
                 "mastery_status": item["mastery_status"],
                 "explanation": item["explanation"],
             }
             for item in attempts
         }
-        snapshot = __import__("json").loads(session.get("questions_json") or "[]")
         questions_in_session = self.questions.list_for_snapshot(snapshot, user_id, session_id=session.get("id")) if hasattr(self.questions, "list_for_snapshot") else []
         if session["mode"] == "EXAM":
             # The report's review section must also cover blank questions, so
@@ -460,17 +504,37 @@ class PracticeService:
                     "user_answer": None,
                     "correct_answer": question.get("answer"),
                     "score_ratio": 0.0,
+                    "score": 0.0,
+                    "points": points_by_qid.get(question["id"], 1.0),
                     "correctness": "UNANSWERED",
                     "mastery_status": "UNSEEN",
                     "explanation": question.get("explanation"),
                 }
         if questions_in_session:
-            objective_total = sum(1 for q in questions_in_session if str(q.get("type", "SINGLE")).upper() not in {"ESSAY", "SHORT_ANSWER", "SUBJECTIVE"})
+            objective_questions = [q for q in questions_in_session if str(q.get("type", "SINGLE")).upper() not in {"ESSAY", "SHORT_ANSWER", "SUBJECTIVE"}]
+            objective_total = len(objective_questions)
+            objective_full_score = round(sum(points_by_qid.get(q["id"], 1.0) for q in objective_questions), 2)
+            paper_full_score = round(sum(points_by_qid.get(q["id"], 1.0) for q in questions_in_session), 2)
+            ungraded_subjective_count = len(questions_in_session) - objective_total
         else:
             subjective_attempts = sum(1 for a in attempts if str(a.get("type", "SINGLE")).upper() in {"ESSAY", "SHORT_ANSWER", "SUBJECTIVE"})
             objective_total = max(0, int(session.get("total_questions", 0)) - subjective_attempts)
+            objective_full_score = round(sum(points_by_qid.get(a["question_id"], 1.0) for a in attempts if str(a.get("type", "SINGLE")).upper() not in {"ESSAY", "SHORT_ANSWER", "SUBJECTIVE"}), 2)
+            paper_full_score = round(sum(points_by_qid.get(a["question_id"], 1.0) for a in attempts), 2)
+            ungraded_subjective_count = subjective_attempts
 
-        accuracy = round(correct_count / max(1, objective_total) * 100, 2) if objective_total > 0 else 0.0
+        answered_objective_count = sum(
+            1 for a in attempts
+            if str(a.get("type", "SINGLE")).upper() not in {"ESSAY", "SHORT_ANSWER", "SUBJECTIVE"}
+        )
+        answered_correct_count = sum(
+            1 for a in attempts
+            if a.get("correctness") == "CORRECT"
+            and str(a.get("type", "SINGLE")).upper() not in {"ESSAY", "SHORT_ANSWER", "SUBJECTIVE"}
+        )
+        accuracy = round(correct_count / objective_total * 100, 2) if objective_total > 0 else None
+        answered_accuracy = round(answered_correct_count / answered_objective_count * 100, 2) if answered_objective_count > 0 else None
+        score_rate = round(grading["score"] / objective_full_score * 100, 2) if objective_full_score > 0 else None
         report = {
             "session_id": session_id,
             "bank_id": session["bank_id"],
@@ -479,15 +543,26 @@ class PracticeService:
             "exam_profile_id": session.get("exam_profile_id"),
             "blueprint_id": session.get("blueprint_id"),
             "is_completed": True,
+            "finish_reason": finish_reason or "manual",
+            "started_at": session.get("created_at"),
+            "completed_at": session.get("completed_at"),
             "total_questions": session["total_questions"],
             "objective_total": objective_total,
+            "objective_full_score": objective_full_score,
+            "paper_full_score": paper_full_score,
+            "answered_objective_count": answered_objective_count,
+            "answered_correct_count": answered_correct_count,
+            "ungraded_subjective_count": ungraded_subjective_count,
             "answered_count": len(attempts),
             "correct_count": correct_count,
             "partial_count": partial_count,
             "incorrect_count": incorrect_count,
             "unanswered_count": unanswered_count,
             "score": total_score,
+            "raw_score": grading["raw_score"],
+            "score_rate": score_rate,
             "accuracy": accuracy,
+            "answered_accuracy": answered_accuracy,
             "time_spent": int(session.get("time_spent") or 0),
             "type_stats": type_stats,
             "tag_stats": tag_stats,

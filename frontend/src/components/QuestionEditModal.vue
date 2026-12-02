@@ -156,7 +156,7 @@
             <span class="label">{{ t('bank_manage.chapter_label') }}</span>
             <select id="edit-chap" v-model="chapterId" class="select" :disabled="readOnly || saving">
               <option value="">{{ t('bank_manage.no_chapter') }}</option>
-              <option v-for="c in chapters" :key="c.id" :value="c.id">{{ c.name }}</option>
+              <option v-for="c in chapterOptions" :key="c.id" :value="c.id">{{ c.path }}</option>
             </select>
           </label>
         </div>
@@ -276,6 +276,7 @@ import { useLocale } from '../composables/useLocale'
 import { useDirtyGuard } from '../composables/useDirtyGuard'
 import { useConfirm } from '../composables/useConfirm'
 import {
+  chapterLabelMap,
   validateQuestionEdit,
   sanitizeAnswerOnOptionRemove,
   adaptAnswerOnTypeChange,
@@ -314,6 +315,13 @@ const stem = ref('')
 const type = ref('SINGLE')
 const difficulty = ref(3)
 const chapterId = ref('')
+// The editor must show the full path: two parents may each hold a chapter with
+// the same name, and picking the bare name would silently attach the answer to
+// whichever one sorts first.
+const chapterOptions = computed(() => {
+  const labels = chapterLabelMap(props.chapters || [])
+  return (props.chapters || []).map(chapter => ({ id: chapter.id, path: labels.get(chapter.id) || chapter.name }))
+})
 const options = ref([])
 const answer = ref('')
 const explanation = ref('')

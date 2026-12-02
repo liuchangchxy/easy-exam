@@ -56,6 +56,25 @@ def recommendations(
     )
 
 
+@router.get("/today")
+def today_queue(
+    bank_id: str | None = None,
+    minutes: int | None = None,
+    new_limit: int | None = None,
+    question_type: str | None = None,
+    request: Request = None,
+    user=Depends(current_user),
+):
+    preferences = request.app.state.services.users.get_preferences(user["id"])
+    return request.app.state.services.learning.today_queue(
+        user["id"],
+        bank_id,
+        minutes if minutes is not None else preferences["daily_minutes"],
+        new_limit if new_limit is not None else preferences["daily_new_limit"],
+        question_type,
+    )
+
+
 @router.post("/weak/{question_id}", status_code=201)
 def mark_weak(question_id: str, request: Request, user=Depends(current_user)):
     result = request.app.state.services.practice.practices.mark_weak(user["id"], question_id)

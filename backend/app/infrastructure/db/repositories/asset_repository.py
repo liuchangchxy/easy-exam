@@ -40,8 +40,8 @@ class AssetRepository:
     def update(self, user_id: str, asset_id: str, payload: dict) -> dict | None:
         fields = []
         params = []
-        for key in ("asset_type", "content"):
-            if key in payload and payload[key] is not None:
+        for key in ("asset_type", "content", "question_id"):
+            if key in payload and (payload[key] is not None or key == "question_id"):
                 fields.append(f"{key} = ?")
                 params.append(payload[key])
         if not fields:

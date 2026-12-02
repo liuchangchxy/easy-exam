@@ -156,6 +156,10 @@
       :aria-label="t('ep.nav.more')"
       @focusout="handleMoreMenuFocusOut"
     >
+      <button type="button" role="menuitem" class="popover-action" @click="handleMoreNavigate('diagnosis')">
+        <LinearIcon name="chart" :size="15" />
+        <span>{{ t('ep.nav.diagnosis') }}</span>
+      </button>
       <button type="button" role="menuitem" class="popover-action" @click="handleMoreNavigate('settings')">
         <LinearIcon name="settings" :size="15" />
         <span>{{ t('ep.nav.settings') }}</span>
@@ -266,6 +270,7 @@ const currentPage = computed(() => {
   if (n === 'home') return 'today'
   if (n === 'banks' || n === 'bank-detail' || n === 'question' || n === 'import') return 'banks'
   if (n === 'review' || n === 'mistakes' || n === 'learning') return 'review'
+  if (n === 'diagnosis') return 'diagnosis'
   if (n === 'exams') return 'exam'
   if (n === 'notes') return 'notes'
   if (n === 'settings') return 'settings'
@@ -278,6 +283,7 @@ const sectionLabel = computed(() => {
     today: 'ep.nav.today',
     banks: 'ep.nav.banks',
     review: 'ep.nav.review',
+    diagnosis: 'ep.nav.diagnosis',
     exam: 'ep.nav.exams',
     notes: 'ep.nav.library',
     settings: 'ep.nav.settings',
@@ -568,6 +574,7 @@ function handleNavigate(targetPage) {
   if (targetPage === 'today') router.push('/')
   else if (targetPage === 'banks') router.push('/banks')
   else if (targetPage === 'review') router.push('/review')
+  else if (targetPage === 'diagnosis') router.push('/diagnosis')
   else if (targetPage === 'exam') router.push('/exams')
   else if (targetPage === 'notes') router.push('/notes')
   else if (targetPage === 'settings') router.push('/settings')
@@ -593,6 +600,7 @@ const commands = computed(() => [
   { id: 'today', title: t('ep.nav.today'), icon: 'home', action: () => router.push('/') },
   { id: 'banks', title: t('ep.nav.banks'), icon: 'library', action: () => router.push('/banks') },
   { id: 'review', title: t('ep.nav.review'), icon: 'review', action: () => router.push('/review') },
+  { id: 'diagnosis', title: t('ep.nav.diagnosis'), icon: 'chart', action: () => router.push('/diagnosis') },
   { id: 'exam', title: t('ep.nav.exams'), icon: 'exam', action: () => router.push('/exams') },
   { id: 'notes', title: t('ep.nav.library'), icon: 'note', action: () => router.push('/notes') },
   { id: 'settings', title: t('ep.nav.settings'), icon: 'settings', action: () => router.push('/settings') },

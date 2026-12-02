@@ -680,19 +680,21 @@ class ExamTimeoutRecoveryTests(_Base):
         again = self.practice_service.complete_session(self.user_id, session["id"])
         self.assertEqual(again["score"], report["score"], "超时后的交卷必须保持幂等")
 
-    def test_grace_window_at_the_boundary_remains_unchanged(self):
+    def test_answers_lock_at_the_deadline(self):
+        from backend.app.application.practice_service import ExamTimeExpiredError
+
         q, session = self._expired_exam(answer="A")
-        # 1 minute limit: 90s elapsed is past the limit but inside the existing
-        # 60s grace, so it must still be accepted (the deadline is not extended
-        # beyond the documented grace, nor shortened).
-        self._age_session(session["id"], 90)
+        # Before the one-minute limit the answer window is still open.
+        self._age_session(session["id"], 30)
         saved = self.practice_service.sync_draft(
             self.user_id, session["id"], {"answers": {q["id"]: "B"}},
         )
         self.assertEqual(saved["answers"][q["id"]], "B")
 
-        self._age_session(session["id"], 60 + 61)
-        with self.assertRaises(ValueError):
+        # At/after the deadline the server locks answers immediately; there is
+        # no extra grace minute in which to keep answering.
+        self._age_session(session["id"], 61)
+        with self.assertRaises(ExamTimeExpiredError):
             self.practice_service.sync_draft(
                 self.user_id, session["id"], {"answers": {q["id"]: "A"}},
             )

@@ -41,6 +41,10 @@ class FlagPayload(BaseModel):
     question_id: str
 
 
+class CompletePayload(BaseModel):
+    finish_reason: str | None = None
+
+
 @router.get("/sessions/active")
 def list_active_sessions(request: Request, mode: str | None = None, user=Depends(current_user)):
     return request.app.state.services.practice.list_active_sessions(user["id"], mode)
@@ -120,9 +124,16 @@ def toggle_flag(session_id: str, payload: FlagPayload, request: Request, user=De
 
 
 @router.post("/sessions/{session_id}/complete")
-def complete_session(session_id: str, request: Request, user=Depends(current_user)):
+def complete_session(
+    session_id: str,
+    payload: CompletePayload | None = None,
+    request: Request = None,
+    user=Depends(current_user),
+):
     try:
-        return request.app.state.services.practice.complete_session(user["id"], session_id)
+        return request.app.state.services.practice.complete_session(
+            user["id"], session_id, payload.finish_reason if payload else None
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

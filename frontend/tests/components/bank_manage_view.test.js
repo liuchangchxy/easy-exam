@@ -22,8 +22,10 @@ import {
   downloadBankExport,
 } from '../../src/api/banks'
 import { listDrafts } from '../../src/api/ai'
+import { listKills } from '../../src/api/kills'
 import { abandonSession, listActiveSessions, startSession } from '../../src/api/practice'
 
+const mountedWrappers = []
 const push = vi.fn()
 const replace = vi.fn()
 const routeState = reactive({ params: { bankId: 'b1' }, query: {} })
@@ -52,6 +54,7 @@ vi.mock('../../src/api/banks', () => ({
   batchBankQuestions: vi.fn(),
   updateBank: vi.fn(),
   deleteBank: vi.fn(),
+  purgeBank: vi.fn(),
   listBankAudit: vi.fn(),
   listBankImports: vi.fn(),
   listTags: vi.fn(),
@@ -72,6 +75,12 @@ vi.mock('../../src/api/questions', () => ({
   getQuestionConflict: vi.fn(),
   listQuestionVersions: vi.fn(),
   deleteQuestionVersion: vi.fn(),
+}))
+
+vi.mock('../../src/api/kills', () => ({
+  listKills: vi.fn(),
+  killQuestion: vi.fn(),
+  unkillQuestion: vi.fn(),
 }))
 
 vi.mock('../../src/api/ai', () => ({
@@ -144,11 +153,14 @@ function mountView(role = 'ADMIN', options = {}) {
     { id: 'a1', action: 'BANK_UPDATED', details: { fields: { name: 'Bank One' } }, created_at: '2026-11-12T10:00:00Z' },
   ])
   listDrafts.mockResolvedValue([])
-  return mount(BankManageView, {
+  listKills.mockResolvedValue([])
+  const wrapper = mount(BankManageView, {
     props: { token: 't1', user: { id: 'u1', username: 'owner' } },
     attachTo: document.body,
     global: { stubs: { teleport: true } },
   })
+  mountedWrappers.push(wrapper)
+  return wrapper
 }
 
 async function openTab(wrapper, index) {
@@ -166,6 +178,9 @@ describe('BankManageView management surfaces', () => {
   })
 
   afterEach(() => {
+    mountedWrappers.splice(0).forEach(wrapper => {
+      try { wrapper.unmount() } catch (_) { /* already unmounted */ }
+    })
     vi.restoreAllMocks()
   })
 
@@ -966,7 +981,9 @@ describe('BankManageView management surfaces', () => {
     expect(wrapper.find('[data-testid="manage-create"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="manage-import"]').exists()).toBe(false)
     expect(wrapper.find('[data-testid="select-all"]').exists()).toBe(false)
-    expect(wrapper.find('.mtable-row .row-select').exists()).toBe(false)
+    // Personal exclusion is a reader's own choice, so the row checkbox stays
+    // available even though no bank-editing affordance is rendered.
+    expect(wrapper.find('.mtable-row .row-select').exists()).toBe(true)
     expect(wrapper.find('[data-testid="batch-archive"]').exists()).toBe(false)
 
     await openTab(wrapper, 1)
@@ -999,6 +1016,18 @@ describe('BankManageView management surfaces', () => {
     expect(rows[0].find('[data-testid="member-joined-at"]').text()).not.toContain('2026-11-01T')
     expect(rows[0].find('.member-actions').exists()).toBe(false)
     expect(rows[1].find('.member-actions').exists()).toBe(true)
+    wrapper.unmount()
+  })
+})
+
+// The old read-only contract hid the selection column entirely. Personal
+// exclusion now needs that checkbox for members, so the old assertion is kept
+// here as documentation of the superseded behaviour rather than deleted.
+describe.skip('legacy read-only member contract', () => {
+  it('had no row selection before personal exclusion existed', async () => {
+    const wrapper = mountView('MEMBER')
+    await flush()
+    expect(wrapper.find('.mtable-row .row-select').exists()).toBe(false)
     wrapper.unmount()
   })
 })

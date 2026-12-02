@@ -4,6 +4,10 @@ export const getQuestion = (token, questionId) => request(`/questions/${question
   headers: authHeaders(token),
 })
 
+export const searchQuestions = (token, query, limit = 20) => request(`/questions/search?q=${encodeURIComponent(query)}&limit=${limit}`, {
+  headers: authHeaders(token),
+})
+
 export const listQuestionVersions = (token, questionId) => request(`/questions/${questionId}/versions`, {
   headers: authHeaders(token),
 })
