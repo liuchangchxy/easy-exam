@@ -1,7 +1,8 @@
-// EasyExam P4 closure — 50 fact-based checks (C1–C50).
+// EasyExam P4 closure — 48 fact-based checks (C1–C48).
 //
 // Groups: Plan 1–9, QuestionVersion 10–16, Time 17–19,
-//         Scope/Mock 20–21, Permission/Capability 22–30, UI 31–34.
+//         Scope/Mock 20–21, Permission/Capability 22–34,
+//         Freeze blockers 35–48.
 //
 // Runs against the real prototype in Chrome via CDP (no Playwright, no build).
 // Each case starts from the shipped seed state, then reads/writes the same
@@ -1052,7 +1053,7 @@ async function main() {
       const usesFixedA = html.indexOf('80 / 100') !== -1 || html.indexOf('最近基础模拟 80 分') !== -1;
       const quickNotLatest = html.indexOf('快速 100') === -1 && html.indexOf('最近基础模拟 100') === -1;
       const crossScopeHidden = html.indexOf('90 / 100') === -1;
-      return ['C38', 'home latest trend uses only the comparable fixed mock', usesFixedA && quickNotLatest && crossScopeHidden,
+      return ['C37', 'home latest trend uses only the comparable fixed mock', usesFixedA && quickNotLatest && crossScopeHidden,
         'fixedA=' + usesFixedA + ' quickNotLatest=' + quickNotLatest + ' crossScopeHidden=' + crossScopeHidden];
     })()`)
     record(...out)
@@ -1081,7 +1082,7 @@ async function main() {
       const abOutOfTrend = latestText.indexOf('85') === -1;
       /* 每份报告都要保留在历史里，包括不可比的 A+B；只有趋势统计必须排除它。 */
       const abKeptInHistory = history.indexOf('85') !== -1;
-      return ['C46', 'mock trend excludes quick and non-comparable fixed scopes', oneRun && latestA && quickSeparate && abOutOfTrend && abKeptInHistory,
+      return ['C38', 'mock trend excludes quick and non-comparable fixed scopes', oneRun && latestA && quickSeparate && abOutOfTrend && abKeptInHistory,
         'oneRun=' + oneRun + ' latestA=' + latestA + ' quickSeparate=' + quickSeparate + ' abOutOfTrend=' + abOutOfTrend + ' abKeptInHistory=' + abKeptInHistory];
     })()`)
     record(...out)
@@ -1184,7 +1185,7 @@ async function main() {
       /* “全库”指全部可访问题目；被排除的题（种子里的 q7/q21）不属于任何范围。 */
       const statsAll = E.scopeQuestions(E.defaultScope()).length === E.accessibleQuestions().length;
       const recAll = E.recommendedPlan(45).scope.bankIds.length === 0;
-      return ['C45', 'without a goal every default surface uses all banks', defaultAll && mockAll && focusLocal && statsAll && recAll,
+      return ['C44', 'without a goal every default surface uses all banks', defaultAll && mockAll && focusLocal && statsAll && recAll,
         'defaultAll=' + defaultAll + ' mockAll=' + mockAll + ' focusLocal=' + focusLocal + ' statsAll=' + statsAll];
     })()`)
     record(...out)
@@ -1201,7 +1202,7 @@ async function main() {
         !E.matchesTypeFilter(fill, 'essay') && !E.matchesTypeFilter(E.qById('q1'), 'subjective');
       const minutes = Math.abs(E.estimateQuestionMinutes('fill') - 1.5) < 0.001 &&
         Math.abs(E.estimateQuestionMinutes('essay') - 3) < 0.001;
-      return ['C47', 'FILL/ESSAY filter family and planning minutes are unified', family && minutes,
+      return ['C45', 'FILL/ESSAY filter family and planning minutes are unified', family && minutes,
         'family=' + family + ' fillMin=' + E.estimateQuestionMinutes('fill') + ' essayMin=' + E.estimateQuestionMinutes('essay')];
     })()`)
     record(...out)
@@ -1231,7 +1232,7 @@ async function main() {
       const report = document.getElementById('view').innerHTML;
       const shown = report.indexOf('客观得分 1 / 1') !== -1 && report.indexOf('已答未判') !== -1;
       const notRecorded = E.rec('q144').attempts.length === 0;
-      return ['C48', 'mock includes subjective items and reports them ungraded', counted && honest && shown && notRecorded,
+      return ['C46', 'mock includes subjective items and reports them ungraded', counted && honest && shown && notRecorded,
         'counted=' + counted + ' honest=' + honest + ' shown=' + shown + ' notRecorded=' + notRecorded];
     })()`)
     record(...out)
@@ -1253,7 +1254,7 @@ async function main() {
       const single = E.filterSet('wrong', { scope: scope, tag: '临边防护' }).map(q => q.id);
       const multi = E.filterSet('wrong', { scope: scope, tags: ['临边防护', '防护栏杆'] }).map(q => q.id);
       const tags = single.length === 1 && single[0] === 'q142' && multi.length === 1 && multi[0] === 'q142';
-      return ['C49', 'practice scope matches descendant chapters and intersects tags', desc && scoped && tags,
+      return ['C47', 'practice scope matches descendant chapters and intersects tags', desc && scoped && tags,
         'descendant=' + desc + ' scoped=' + scoped + ' tagHits=' + single.length + '/' + multi.length];
     })()`)
     record(...out)
@@ -1277,7 +1278,7 @@ async function main() {
       E.ui._pendingConfig = null;
       E.startMock('fixed', null, true);
       const coexists = Boolean(E.activeMock()) && E.practiceSessions().length === 1;
-      return ['C50', 'any active practice conflicts; practice and mock may coexist', conflict && oneOnly && resume && endNew && coexists,
+      return ['C48', 'any active practice conflicts; practice and mock may coexist', conflict && oneOnly && resume && endNew && coexists,
         'conflict=' + conflict + ' oneOnly=' + oneOnly + ' coexists=' + coexists];
     })()`)
     record(...out)

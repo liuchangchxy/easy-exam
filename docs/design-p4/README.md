@@ -197,13 +197,13 @@ tests/p4-contract-rules.json  七条机器可读的产品合同值（供静态�
 
 ## 真实浏览器验收
 
-验收使用本机 Chrome（headless）+ Chrome DevTools Protocol，静态服务运行在本机端口；断言通过真实页面状态读取和点击完成。
+验收使用 Chromium 内核浏览器（Chrome 或 Edge，headless）+ Chrome DevTools Protocol，静态服务运行在本机端口；断言通过真实页面状态读取和点击完成。
 
 | 测试 | 命令 | 结果 |
 | --- | --- | --- |
 | 11 条静态合同一致性（CORE / SPEC / DOMAIN / CAPABILITY / 运行时代码 / `p4-contract-rules.json`，无需浏览器） | `node docs/design-p4/tests/p4-contract.mjs` | 11 / 11 通过 |
 | 35 条跨状态断言（计划 / 范围 / 历史 / 导入 / 模考 / 新交互） | `node docs/design-p4/tests/p4-assertions.mjs` | 35 / 35 通过 |
-| 48 条收口回归（Plan 1–9 / QuestionVersion 10–16 / Time 17–19 / Scope·Mock 20–21 / Permission·Capability 22–34 / Freeze blockers 35–50） | `node docs/design-p4/tests/p4-closure.mjs` | 48 / 48 通过 |
+| 48 条收口回归（Plan 1–9 / QuestionVersion 10–16 / Time 17–19 / Scope·Mock 20–21 / Permission·Capability 22–34 / Freeze blockers 35–48） | `node docs/design-p4/tests/p4-closure.mjs` | 48 / 48 通过 |
 | 端到端流程 + 六条真实旅程 A–F（无目标全库、主观题三态、练习冲突、未来到期、MEMBER 导出、正式趋势只取 fixed A） | `node docs/design-p4/tests/p4-flows.mjs` | 34 / 34 通过 |
 | UI 冒烟（全部视图渲染、目标多选、组题多题库、主观题自评、材料题、导入章节、计划剩余题量、无目标首页、Mock 默认记录、Mock 主观题、MEMBER 导出、运行时异常） | `node docs/design-p4/tests/p4-ui-smoke.mjs` | 26 / 26 通过 |
 | 关键界面截图 | `node docs/design-p4/tests/p4-capture-precision.mjs` | 10 张（桌面 + 移动） |
