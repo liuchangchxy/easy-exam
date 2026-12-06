@@ -1,0 +1,12 @@
+{
+  "practice_recording": "always",
+  "mock_record_default": true,
+  "member_export": true,
+  "subjective_grading": "ungraded",
+  "no_goal_default_scope": "all-banks",
+  "quick_counts_for_trend": false,
+  "fill_essay_group": "subjective",
+  "historical_attempt_mutable": false,
+  "historical_report_regrade": false,
+  "current_learning_readjudication": true
+}

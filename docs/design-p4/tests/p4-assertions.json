@@ -1,0 +1,181 @@
+{
+  "base": "http://127.0.0.1:8766/docs/design-p4/index.html",
+  "at": "2026-12-06T15:55:50.042Z",
+  "results": [
+    {
+      "group": "Plan",
+      "name": "phase from date distance",
+      "pass": true
+    },
+    {
+      "group": "Plan",
+      "name": "phase derived from date only",
+      "pass": true
+    },
+    {
+      "group": "Plan",
+      "name": "task frozen scope + requestedCount",
+      "pass": true
+    },
+    {
+      "group": "Plan",
+      "name": "credit = scope intersection, no double, past binding",
+      "pass": true
+    },
+    {
+      "group": "Plan",
+      "name": "zero candidates -> no task",
+      "pass": true
+    },
+    {
+      "group": "Plan",
+      "name": "daily budget is a hard cap",
+      "pass": true
+    },
+    {
+      "group": "Plan",
+      "name": "mock task indivisible",
+      "pass": true
+    },
+    {
+      "group": "Plan",
+      "name": "future plan not silently rebuilt",
+      "pass": true
+    },
+    {
+      "group": "Plan",
+      "name": "reset keeps completed work",
+      "pass": true
+    },
+    {
+      "group": "Plan",
+      "name": "plan actual seconds scoped",
+      "pass": true
+    },
+    {
+      "group": "Scope",
+      "name": "no goal is first-class",
+      "pass": true
+    },
+    {
+      "group": "Scope",
+      "name": "focusScope resolves one bank",
+      "pass": true
+    },
+    {
+      "group": "Scope",
+      "name": "all-bank scope spans banks",
+      "pass": true
+    },
+    {
+      "group": "Scope",
+      "name": "review base set intersected",
+      "pass": true
+    },
+    {
+      "group": "Scope",
+      "name": "bank filter stays in bank",
+      "pass": true
+    },
+    {
+      "group": "History",
+      "name": "identity uses stem+options+answer",
+      "pass": true
+    },
+    {
+      "group": "History",
+      "name": "same stem != same question",
+      "pass": true
+    },
+    {
+      "group": "History",
+      "name": "new question ids are unique",
+      "pass": true
+    },
+    {
+      "group": "History",
+      "name": "explicit order field",
+      "pass": true
+    },
+    {
+      "group": "Import",
+      "name": "duplicate flagged, not dropped",
+      "pass": true
+    },
+    {
+      "group": "Import",
+      "name": "same stem different answer is not duplicate",
+      "pass": true
+    },
+    {
+      "group": "Import",
+      "name": "unrecognised chapter errors honestly",
+      "pass": true
+    },
+    {
+      "group": "Import",
+      "name": "parsed chapter resolves",
+      "pass": true
+    },
+    {
+      "group": "Import",
+      "name": "default chapter only fills blanks",
+      "pass": true
+    },
+    {
+      "group": "Import",
+      "name": "proofreading state persists",
+      "pass": true
+    },
+    {
+      "group": "Mock",
+      "name": "honest mock kind labels",
+      "pass": true
+    },
+    {
+      "group": "Mock",
+      "name": "quick not in fixed trend",
+      "pass": true
+    },
+    {
+      "group": "Mock",
+      "name": "plan credit independent of record",
+      "pass": true
+    },
+    {
+      "group": "Mock",
+      "name": "mock snapshots are frozen",
+      "pass": true
+    },
+    {
+      "group": "Mock",
+      "name": "snapshot fields complete",
+      "pass": true
+    },
+    {
+      "group": "Interactions",
+      "name": "subjective answerable",
+      "pass": true
+    },
+    {
+      "group": "Interactions",
+      "name": "material and images modelled",
+      "pass": true
+    },
+    {
+      "group": "Interactions",
+      "name": "cross-bank goal",
+      "pass": true
+    },
+    {
+      "group": "Interactions",
+      "name": "cross-bank scope keeps both banks",
+      "pass": true
+    },
+    {
+      "group": "Interactions",
+      "name": "blueprint/past not faked",
+      "pass": true
+    }
+  ]
+}
