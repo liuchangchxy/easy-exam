@@ -108,6 +108,11 @@
   <div class="drawer-scrim" id="scrim" hidden></div>
   <aside class="drawer" id="drawer" hidden aria-label="辅助面板"></aside>
   <dialog class="modal" id="modal"></dialog>
+  <dialog class="lightbox" id="lightbox" aria-label="题目配图放大查看">
+    <button type="button" class="lightbox-close" data-act="close-lightbox" aria-label="关闭配图">×</button>
+    <img id="lightboxImg" alt="">
+    <div class="lightbox-alt" id="lightboxAlt"></div>
+  </dialog>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
   <script src="data.js"></script>

@@ -106,11 +106,21 @@
       if (typeof m.countsForTrend !== "boolean") m.countsForTrend = m.kind === "fixed" || m.kind === "quick";
       if (m.planTaskId === undefined) m.planTaskId = null;
       if (m.planCredit === undefined) m.planCredit = null;
+      if (m.planId === undefined) m.planId = null;
+      if (!Array.isArray(m.bankIds)) m.bankIds = m.bankId ? [m.bankId] : [];
+      if (!m.scope) m.scope = { bankIds: m.bankIds.slice(), chapterIds: [], qids: null };
     });
     if (!state.practiceHistory) state.practiceHistory = [];
+    state.practiceHistory.forEach(function (h) {
+      if (h.planId === undefined) h.planId = null;
+      if (h.planTaskId === undefined) h.planTaskId = null;
+    });
+    if (!Array.isArray(state.planHistory)) state.planHistory = [];
     if (!state.seq) state.seq = {};
     if (!state.settings) state.settings = { theme: "editorial", mode: "system", density: "comfortable", timer: true, instantJudge: false };
     if (!state.settings.reading) state.settings.reading = { size: "m", leading: "normal", measure: "normal" };
+    if (["owner", "editor", "viewer"].indexOf(state.previewRole) === -1) state.previewRole = "owner";
+    if (!Array.isArray(state.regrades)) state.regrades = [];
     if (!state.records) state.records = {};
     if (!state.goal) state.goal = { enabled: false, name: "未设置考试目标", date: shift(30), pass: 70, target: 80, bankIds: [], bankId: null, scopeType: "banks" };
     if (typeof state.goal.enabled !== "boolean") state.goal.enabled = true;
@@ -122,10 +132,13 @@
     if (!state.goal.scopeType) state.goal.scopeType = "banks";
     if (state.goal && state.goal.enabled && !state.goal.bankIds.length) state.goal.enabled = false;
     if (state.plan && !state.plan.paused && !state.plan.days) state.plan.days = [];
-    if (state.plan && state.plan.days) {
+    if (state.plan) {
+      if (!state.plan.planId) state.plan.planId = nextId("plan");
+      if (!state.plan.revision) state.plan.revision = 1;
+      if (!state.plan.days) state.plan.days = [];
       state.plan.days.forEach(function (day) {
         (day.tasks || []).forEach(function (task) {
-          if (!task.requestedCount) task.requestedCount = Math.max(1, task.count || 1);
+          if (!task.requestedCount) task.requestedCount = Math.max(1, task.count || (task.qids && task.qids.length) || 1);
           if (!task.count) task.count = task.requestedCount;
           if (!Array.isArray(task.completedQids)) task.completedQids = [];
           if (!Array.isArray(task.sessions)) task.sessions = (task.progress && task.progress.sessions) || [];
@@ -134,6 +147,10 @@
           if (task.scopeType === undefined) task.scopeType = task.qids ? "qids" : "set";
           if (task.overBudget === undefined) task.overBudget = false;
           if (!task.date) task.date = day.date;
+          if (!task.taskId) task.taskId = task.id || nextId("t");
+          task.id = task.taskId;
+          task.planId = task.planId || state.plan.planId;
+          if (!task.semanticKey) task.semanticKey = taskSemanticKey(task);
           if (!task.progress) task.progress = { count: task.completedQids.length, seconds: 0, sessions: task.sessions.slice() };
         });
       });
@@ -143,9 +160,15 @@
     (state.questions || []).forEach(function (q, i) {
       if (typeof q.order !== "number") q.order = i + 1;
       if (q.order > maxOrder) maxOrder = q.order;
-      if (q.subjective === undefined) q.subjective = q.type === "subjective";
+      if (!Array.isArray(q.tags)) q.tags = [];
+      if (q.subtype === undefined) {
+        q.subtype = q.type === "fill" ? "fill" : q.type === "essay" ? "essay" : q.type === "subjective" ? "essay" : null;
+      }
+      if (q.subjective === undefined) q.subjective = isSubjectiveType(q.type) || q.type === "subjective";
       if (!Array.isArray(q.images)) q.images = [];
       if (q.material === undefined) q.material = "";
+      if (!Array.isArray(q.rubric)) q.rubric = [];
+      if (q.source === undefined) q.source = "";
     });
     if (typeof state.nextOrder !== "number" || state.nextOrder <= maxOrder) state.nextOrder = maxOrder + 1;
     Object.keys(state.records || {}).forEach(function (id) {
@@ -153,6 +176,9 @@
       (r.attempts || []).forEach(function (a) {
         if (a.graded === undefined) a.graded = typeof a.correct === "boolean";
         if (a.subjective === undefined) a.subjective = false;
+        if (a.qVersion === undefined) a.qVersion = null;
+        if (a.answerAt === undefined) a.answerAt = null;
+        if (a.evaluator === undefined) a.evaluator = null;
       });
     });
     if (state.lastBankId && !state.banks.some(function (b) { return b.id === state.lastBankId; })) state.lastBankId = null;
@@ -202,6 +228,7 @@
     bankQuery: "",
     bankType: "all",
     bankDifficulty: "all",
+    bankTag: "all",
     bankSelected: "q1",
     planDay: 0,
     runnerSessionId: null,
@@ -252,6 +279,85 @@
     const value = state.nextOrder || 1;
     state.nextOrder = value + 1;
     return value;
+  }
+
+  /* 题型语义：正式产品保留 FILL / ESSAY，界面统一按主观题处理。 */
+  function isSubjectiveType(type) {
+    return type === "subjective" || type === "essay" || type === "fill";
+  }
+  function subtypeOf(q) {
+    if (!q) return null;
+    if (q.subtype) return q.subtype;
+    if (q.type === "fill") return "fill";
+    if (q.type === "essay") return "essay";
+    return q.type === "subjective" ? "essay" : null;
+  }
+  function subtypeLabel(q) {
+    const s = subtypeOf(q);
+    return s === "fill" ? "填空题" : s === "essay" ? "简答 / 论述" : "";
+  }
+  function chapterDisplay(chapter, bank) {
+    if (!chapter) return "";
+    return (bank ? bank.short + " · " : "") + chapter.name;
+  }
+  /* 题目配图统一渲染为可放大的缩略图；alt 同时用于图片、按钮和无障碍名称。 */
+  function figureMarkup(images) {
+    if (!images || !images.length) return "";
+    return '<div class="q-figures">' + images.map(function (img, i) {
+      const alt = img.alt || ("题目配图 " + (i + 1));
+      return '<figure class="q-figure"><button type="button" class="q-figure-btn" data-act="open-lightbox" data-src="' + esc(img.src) + '" data-alt="' + esc(alt) + '" aria-label="放大查看配图：' + esc(alt) + '">' +
+        '<img src="' + esc(img.src) + '" alt="' + esc(alt) + '" loading="lazy"></button>' +
+        '<figcaption>' + esc(alt) + "</figcaption></figure>";
+    }).join("") + "</div>";
+  }
+  function scopeKeyOf(scope) {
+    const s = scopeOf(scope);
+    if (s.qids) return "q:" + s.qids.slice().sort().join(",");
+    return "b:" + s.bankIds.slice().sort().join("+") + "|c:" + s.chapterIds.slice().sort().join("+");
+  }
+  function taskSemanticKey(task) {
+    const scope = task.scope || { bankIds: [], chapterIds: [], qids: task.qids || null };
+    return [
+      task.date || "",
+      task.reason || "",
+      task.preset || "",
+      scopeKeyOf(scope)
+    ].join("|");
+  }
+  function versionSnapshot(q) {
+    return {
+      version: q.version,
+      date: TODAY,
+      note: "编辑前版本",
+      stem: q.stem,
+      type: q.type,
+      subtype: subtypeOf(q),
+      options: (q.options || []).map(function (o) { return { key: o.key, text: o.text }; }),
+      answer: (q.answer || []).slice(),
+      explanation: q.explanation || "",
+      material: q.material || "",
+      images: (q.images || []).map(function (img) { return { src: img.src, alt: img.alt }; }),
+      rubric: (q.rubric || []).slice(),
+      difficulty: q.difficulty || "",
+      bankId: q.bankId,
+      chapterId: q.chapterId,
+      tags: (q.tags || []).slice(),
+      source: q.source || ""
+    };
+  }
+
+  /* 权限：原型只在本机预览角色，不冒充服务端权限。 */
+  const ROLE_RANK = { owner: 3, editor: 2, viewer: 1 };
+  function currentRole() {
+    const role = state.previewRole || "owner";
+    return ROLE_RANK[role] ? role : "owner";
+  }
+  function can(action) {
+    const role = currentRole();
+    if (action === "practice" || action === "read") return true;
+    if (action === "manage-members" || action === "transfer-ownership" || action === "delete-bank") return role === "owner";
+    if (action === "export") return role === "owner" || role === "editor";
+    return role === "owner" || role === "editor";
   }
 
   function qById(id) { return state.questions.find(function (q) { return q.id === id; }); }
@@ -327,6 +433,22 @@
       x.bankIds.slice().sort().join("+") === y.bankIds.slice().sort().join("+") &&
       x.chapterIds.slice().sort().join("+") === y.chapterIds.slice().sort().join("+");
   }
+  /* 模考趋势只在“完全相同的题库范围”内比较：A↔A、A+B↔A+B 可比，A+B↔A 不可比。
+     空 bankIds 表示全部题库，也按一个确定集合参与比较，而不是通配。 */
+  function mockScopeBanksOf(record) {
+    if (record.scope && Array.isArray(record.scope.bankIds) && record.scope.bankIds.length) return record.scope.bankIds.slice();
+    if (Array.isArray(record.bankIds) && record.bankIds.length) return record.bankIds.slice();
+    return record.bankId ? [record.bankId] : [];
+  }
+  function scopeBanksKey(ids) {
+    const list = ids && ids.length ? ids.slice().sort() : state.banks.map(function (b) { return b.id; }).sort();
+    return list.join(",");
+  }
+  function mockComparable(record, scope) {
+    if (!record) return false;
+    const ids = (scope && scope.bankIds) || [];
+    return scopeBanksKey(mockScopeBanksOf(record)) === scopeBanksKey(ids);
+  }
   function sessionKey(cfg) {
     const scope = scopeOf(cfg.scope || { bankIds: cfg.bankIds, qids: cfg.qids });
     const ids = (cfg.items || []).map(function (item) { return item.qid; }).join(",");
@@ -339,6 +461,7 @@
       cfg.difficulty || "all",
       cfg.timed ? "timed:" + (cfg.minutes || 0) : "free",
       cfg.record === false ? "temp" : "record",
+      cfg.planId || "",
       cfg.planTaskId || "",
       ids
     ].join("|");
@@ -470,15 +593,24 @@
 
   function recordAttempt(qid, correct, meta) {
     meta = meta || {};
+    const q = qById(qid);
     const r = rec(qid);
     const graded = typeof correct === "boolean";
     const at = {
       id: nextId("a"),
       at: Date.now(),
       date: TODAY,
+      qid: qid,
+      qVersion: q ? q.version : null,
+      type: q ? q.type : null,
+      subtype: subtypeOf(q),
+      bankId: q ? q.bankId : null,
+      chapterId: q ? q.chapterId : null,
+      answerAt: q ? (q.answer || []).slice() : [],
       correct: graded ? Boolean(correct) : null,
       graded: graded,
-      subjective: Boolean(meta.subjective),
+      evaluator: graded ? "auto" : null,
+      subjective: Boolean(meta.subjective) || (q ? isSubjectiveType(q.type) : false),
       chosen: (meta.chosen || []).slice(),
       answerText: meta.answerText || "",
       elapsed: Math.max(0, Math.round(meta.elapsed || 0)),
@@ -494,7 +626,7 @@
     return at;
   }
 
-  /* 主观题自评 / 人工评判：只改这一条作答，不重复计一次作答。 */
+  /* 主观题自评：只改这一条作答，不重复计一次作答；原型不提供人工评判。 */
   function gradeAttempt(attemptId, correct, evaluator) {
     let found = null;
     Object.keys(state.records).some(function (qid) {
@@ -513,8 +645,71 @@
     return true;
   }
 
-  function rateCard(qid, rating, attemptId) {
+  /* 历史重判：只改“当前学习状态”，练习历史与模考快照不动。
+     与正式产品一致：答案没变的作答不改；FSRS 只有存在完整 cardBase 时才重放。 */
+  function sameSet(a, b) {
+    const x = (a || []).slice().sort().join("");
+    const y = (b || []).slice().sort().join("");
+    return x.length > 0 && x === y;
+  }
+  function regradeQuestion(qid, opts) {
+    opts = opts || {};
+    const q = qById(qid);
+    if (!q) return null;
     const r = rec(qid);
+    let evaluated = 0;
+    let changed = 0;
+    let skipped = 0;
+    r.attempts.forEach(function (a) {
+      if (!a.graded || a.subjective || isSubjectiveType(q.type)) { skipped += 1; return; }
+      if (!Array.isArray(a.chosen) || !a.chosen.length) { skipped += 1; return; }
+      evaluated += 1;
+      const next = sameSet(a.chosen, q.answer || []);
+      if (next !== a.correct) {
+        if (!Array.isArray(a.regrade)) a.regrade = [];
+        a.regrade.push({
+          at: Date.now(), date: TODAY,
+          fromVersion: a.qVersion, toVersion: q.version,
+          priorCorrect: a.correct
+        });
+        a.correct = next;
+        changed += 1;
+      }
+      a.regradedTo = q.version;
+      a.regradedAt = Date.now();
+    });
+    let wrong = false;
+    let streak = 0;
+    r.attempts.forEach(function (a) {
+      if (!a.graded || typeof a.correct !== "boolean") return;
+      if (!a.correct) { wrong = true; streak = 0; }
+      else { streak += 1; if (wrong && streak >= 2) wrong = false; }
+    });
+    r.wrong = wrong;
+    r.wrongStreak = streak;
+    const graded = r.attempts.filter(function (a) { return a.graded && typeof a.correct === "boolean"; });
+    const canReplay = graded.length > 0 && graded.every(function (a) { return Boolean(a.cardBase); });
+    let fsrsReplayed = false;
+    if (opts.applyReview && canReplay) {
+      let card = null;
+      graded.forEach(function (a) {
+        const base = a.cardBase;
+        const elapsed = base && base.lastReview ? Math.max(0, -dayDiff(base.lastReview)) : 0;
+        card = nextCard(base, a.correct ? "good" : "again", elapsed);
+      });
+      r.card = card;
+      fsrsReplayed = Boolean(card);
+    }
+    state.regrades.unshift({
+      id: nextId("rg"), qid: qid, at: Date.now(), date: TODAY,
+      version: q.version, evaluated: evaluated, changed: changed,
+      applyReview: Boolean(opts.applyReview), fsrsReplayed: fsrsReplayed
+    });
+    save();
+    return { evaluated: evaluated, changed: changed, skipped: skipped, wrong: Boolean(r.wrong), fsrsReplayed: fsrsReplayed };
+  }
+
+  function rateCard(qid, rating, attemptId) {    const r = rec(qid);
     if (!r.card) return false;
     const attempts = r.attempts || [];
     if (!attempts.length) return false;
@@ -705,12 +900,15 @@
     };
   }
 
-  function planActualSeconds() {
+  /* P1-3：只统计绑定到“当前 planId”的计划任务会话；旧计划归历史。 */
+  function planActualSeconds(planId) {
+    const pid = planId || (state.plan && state.plan.planId);
+    if (!pid) return 0;
     const practice = state.practiceHistory.reduce(function (sum, s) {
-      return sum + (s.planTaskId ? (s.durationSec || 0) : 0);
+      return sum + (s.planId === pid && s.planTaskId ? (s.durationSec || 0) : 0);
     }, 0);
     const mock = state.mockHistory.reduce(function (sum, m) {
-      return sum + (m.planTaskId ? (m.durationSec || 0) : 0);
+      return sum + (m.planId === pid && m.planTaskId ? (m.durationSec || 0) : 0);
     }, 0);
     return practice + mock;
   }
@@ -820,12 +1018,16 @@
   /* ------------------------------------------------------------ plan model */
   function makeTask(spec) {
     const requested = Math.max(1, spec.requestedCount || (spec.qids ? spec.qids.length : 1));
-    return {
-      id: spec.id,
+    const taskId = spec.taskId || spec.id || nextId("t");
+    const task = {
+      id: taskId,
+      taskId: taskId,
+      planId: spec.planId || (state.plan && state.plan.planId) || null,
       type: spec.type,
       title: spec.title,
       desc: spec.desc,
       preset: spec.preset,
+      reason: spec.reason || "",
       scope: spec.scope ? scopeOf(spec.scope) : null,
       scopeType: spec.scopeType || (spec.qids ? "qids" : "set"),
       qids: spec.qids ? spec.qids.slice(0, requested) : null,
@@ -834,14 +1036,16 @@
       minutes: Math.max(1, Math.round(spec.minutes || 1)),
       date: spec.date,
       phase: spec.phase || "",
-      reason: spec.reason || "",
       overBudget: Boolean(spec.overBudget),
       status: "todo",
       sessionId: null,
       completedQids: [],
       sessions: [],
+      manual: false,
       progress: { count: 0, seconds: 0, sessions: [] }
     };
+    task.semanticKey = taskSemanticKey(task);
+    return task;
   }
 
   /* P0-1：阶段只由“计划日期与考试日期的距离”决定，一条规则覆盖六个阶段。 */
@@ -885,25 +1089,39 @@
     const used = new Set();
     const qpm = estimateQuestionMinutes();
     const scope = ctx.scope;
+    const allocatedNew = ctx.allocatedNew || new Set();
+    const lastScheduled = ctx.lastScheduled || {};
 
-    function take(list, max) {
+    /* 新题在整个计划内只分配一次；到期/错题/薄弱按 3 天间隔做明确复习，
+       不因为每天重新读取同一份候选数组而偶然重复。 */
+    function spacingOk(q, reason) {
+      if (used.has(q.id)) return false;
+      if (reason === "coverage") return !allocatedNew.has(q.id);
+      const last = lastScheduled[q.id];
+      return last === undefined || Math.abs(index - last) >= 3;
+    }
+    function take(list, max, reason) {
       const out = [];
       for (let i = 0; i < list.length && out.length < max; i += 1) {
         const q = list[i];
-        if (used.has(q.id)) continue;
+        if (!spacingOk(q, reason)) continue;
         out.push(q);
       }
       return out;
     }
     function addTask(spec) {
       const task = makeTask(Object.assign({
-        id: "t-" + date + "-" + spec.kind,
         date: date,
         phase: phase,
+        planId: ctx.planId,
         scope: scope
       }, spec));
       tasks.push(task);
-      (task.qids || []).forEach(function (id) { used.add(id); });
+      (task.qids || []).forEach(function (id) {
+        used.add(id);
+        lastScheduled[id] = index;
+        if (task.reason === "coverage") allocatedNew.add(id);
+      });
       return task;
     }
 
@@ -973,7 +1191,7 @@
         over = count * per > remaining + 0.001;
       }
       if (count < 1) return;
-      let picked = take(pool, count);
+      let picked = take(pool, count, spec.reason);
       if (!picked.length) return;
       /* 可拆任务按剩余预算收缩：估算时长不得超过剩余分钟；
          只有“第一件核心任务连一题都放不下”时才明确标为超出预算。 */
@@ -1001,13 +1219,25 @@
     return tasks;
   }
 
+  function planDates(start, end) {
+    const dates = [];
+    for (let d = start; d <= end; d = shiftBy(d, 1)) dates.push(d);
+    return dates;
+  }
+
   function buildPlanDays() {
     const scope = goalScope() || focusScope();
     const sets = candidateSets(scope);
-    const end = planHorizonEnd() || shift(0);
-    const dates = [];
-    for (let d = TODAY; d <= end; d = shiftBy(d, 1)) dates.push(d);
-    const ctx = { scope: scope, lastIndex: dates.length };
+    const start = (state.plan && state.plan.start) || TODAY;
+    const end = planHorizonEnd() || TODAY;
+    const dates = planDates(start, end);
+    const ctx = {
+      scope: scope,
+      planId: state.plan && state.plan.planId,
+      lastIndex: Math.max(0, dates.length - 1),
+      allocatedNew: new Set(),
+      lastScheduled: {}
+    };
     return dates.map(function (date, index) {
       const phase = phaseForDate(date);
       return { date: date, phase: phase, tasks: buildDayTasks(date, phase, index, sets, ctx) };
@@ -1020,10 +1250,31 @@
     return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
   }
 
+  function planAppendContext(scope, start, end) {
+    const ctx = {
+      scope: scope,
+      planId: state.plan.planId,
+      lastIndex: Math.max(0, dateDiff(end, start)),
+      allocatedNew: new Set(),
+      lastScheduled: {}
+    };
+    allTasks().forEach(function (task) {
+      const index = Math.max(0, dateDiff(task.date, start));
+      (task.qids || []).forEach(function (id) {
+        if (task.reason === "coverage") ctx.allocatedNew.add(id);
+        const prev = ctx.lastScheduled[id];
+        ctx.lastScheduled[id] = prev === undefined ? index : Math.max(prev, index);
+      });
+    });
+    return ctx;
+  }
+
   function ensurePlan() {
     if (!state.plan) return;
     if (state.plan.paused) return;
     if (!goalActive()) return;
+    if (!state.plan.planId) state.plan.planId = nextId("plan");
+    if (!state.plan.revision) state.plan.revision = 1;
     if (!state.plan.days || !state.plan.days.length) {
       state.plan.start = TODAY;
       state.plan.days = buildPlanDays();
@@ -1039,11 +1290,11 @@
     // P1-1：日期推进只追加新的一天，不重写已有的未来任务。
     const scope = goalScope() || focusScope();
     const sets = candidateSets(scope);
-    const dates = [];
-    for (let d = shiftBy(last, 1); d <= end; d = shiftBy(d, 1)) dates.push(d);
-    const ctx = { scope: scope, lastIndex: dates.length };
-    dates.forEach(function (date, index) {
+    const start = state.plan.start || state.plan.days[0].date || TODAY;
+    const ctx = planAppendContext(scope, start, end);
+    planDates(shiftBy(last, 1), end).forEach(function (date) {
       const phase = phaseForDate(date);
+      const index = Math.max(0, dateDiff(date, start));
       state.plan.days.push({ date: date, phase: phase, tasks: buildDayTasks(date, phase, index, sets, ctx) });
     });
     prunePlan();
@@ -1075,7 +1326,15 @@
       save();
       return false;
     }
-    state.plan = { start: TODAY, budget: ui.planBudget || 60, paused: false, days: buildPlanDays() };
+    state.plan = {
+      planId: nextId("plan"),
+      revision: 1,
+      start: TODAY,
+      budget: ui.planBudget || 60,
+      paused: false,
+      days: []
+    };
+    state.plan.days = buildPlanDays();
     save();
     return true;
   }
@@ -1105,14 +1364,17 @@
     return Math.max(0, task.requestedCount - (task.completedQids || []).length);
   }
 
+  /* 启动时只使用“冻结题号 ∩ 当前可访问题目”，不偷偷换题。 */
   function taskCandidates(task) {
     if (!task) return [];
+    const done = new Set(task.completedQids || []);
     if (task.qids && task.qids.length) {
-      const done = new Set(task.completedQids || []);
-      return task.qids.filter(function (id) { return !done.has(id); }).map(qById).filter(Boolean);
+      return task.qids.filter(function (id) {
+        const q = qById(id);
+        return q && !done.has(id) && !isExcluded(q);
+      }).map(qById).filter(Boolean);
     }
     const scope = taskScope(task);
-    const done = new Set(task.completedQids || []);
     if (task.reason === "due") return reviewSets().due.filter(function (q) { return inScope(q, scope) && !done.has(q.id); });
     if (task.reason === "wrong") return reviewSets().wrong.filter(function (q) { return inScope(q, scope) && !done.has(q.id); });
     if (task.reason === "weak") return reviewSets().weak.filter(function (q) { return inScope(q, scope) && !done.has(q.id); });
@@ -1120,9 +1382,31 @@
     return scopeQuestions(scope).filter(function (q) { return !done.has(q.id); });
   }
 
+  function taskUnavailable(task) {
+    if (!task) return [];
+    if (!task.qids || !task.qids.length) return [];
+    const done = new Set(task.completedQids || []);
+    return task.qids.filter(function (id) {
+      const q = qById(id);
+      return !done.has(id) && (!q || isExcluded(q));
+    });
+  }
+
+  function taskEffectiveRemaining(task) {
+    return Math.min(taskRemaining(task), taskCandidates(task).length);
+  }
+
+  function taskInvalid(task) {
+    if (!task) return false;
+    return task.status !== "done" && taskRemaining(task) > 0 && taskCandidates(task).length === 0;
+  }
+
   /* 任务抵扣：证据是“实际完成题号”，同一题在同一任务只计一次，跨会话不超额。 */
   function creditTask(task, sessionId, evidence, seconds) {
     if (!task) return { status: "none", reason: "missing", credited: 0, completed: 0, requested: 0 };
+    if (task.planId && state.plan && task.planId !== state.plan.planId) {
+      return { status: "none", reason: "archived-plan", task: task, credited: 0, completed: (task.completedQids || []).length, requested: task.requestedCount };
+    }
     if (sessionId && (task.sessions || []).indexOf(sessionId) !== -1) {
       return { status: task.status, reason: "already", task: task, credited: 0, completed: (task.completedQids || []).length, requested: task.requestedCount };
     }
@@ -1162,10 +1446,15 @@
   function applyLearningToPlan(info) {
     if (!state.plan || state.plan.paused) return { status: "none", reason: "no-plan" };
     info = info || {};
+    if (info.planId && info.planId !== state.plan.planId) {
+      return { status: "none", reason: "archived-plan" };
+    }
+    if (info.planId && state.plan && info.planId !== state.plan.planId) return { status: "none", reason: "archived-plan" };
     const evidence = (info.qids || []).filter(function (qid) { return qById(qid); });
     if (info.taskId) {
       const task = findTask(info.taskId);
       if (!task) return { status: "none", reason: "missing-task" };
+      if (task.planId && task.planId !== state.plan.planId) return { status: "none", reason: "archived-plan" };
       return creditTask(task, info.sessionId, evidence, info.seconds);
     }
     if (!info.recorded) return { status: "none", reason: "not-recorded" };
@@ -1197,36 +1486,69 @@
     save();
   }
 
-  /* P1-1：只有显式“重新安排”才重建未来；已完成 / 部分 / 跳过 / 手动调整全部保留。 */
+  function archivePlan(reason) {
+    if (!state.plan) return null;
+    const snapshot = JSON.parse(JSON.stringify(state.plan));
+    snapshot.archivedAt = new Date().toISOString();
+    snapshot.archiveReason = reason || "replaced";
+    snapshot.actualSeconds = planActualSeconds(snapshot.planId);
+    state.planHistory.unshift(snapshot);
+    if (state.planHistory.length > 12) state.planHistory.length = 12;
+    return snapshot;
+  }
+
+  /* P1-1：显式“重新安排”只重建未开始的任务；
+     已完成 / 部分 / 跳过 / 手动完成的任务和它们真实的 Evidence 原样保留。 */
   function resetPlanFuture() {
     if (!state.plan) return;
     if (!goalActive()) return;
-    const prior = {};
-    allTasks().forEach(function (task) {
-      if (task.date >= TODAY) prior[task.id] = task;
+    if (!state.plan.planId) state.plan.planId = nextId("plan");
+    const preserved = allTasks().filter(function (task) {
+      return task.date >= TODAY && (
+        task.status === "done" || task.status === "partial" || task.status === "skipped" ||
+        task.manual || (task.completedQids || []).length > 0 || (task.sessions || []).length > 0
+      );
+    });
+    const preservedByDate = {};
+    preserved.forEach(function (task) {
+      if (!preservedByDate[task.date]) preservedByDate[task.date] = [];
+      preservedByDate[task.date].push(task);
     });
     const past = (state.plan.days || []).filter(function (day) { return day.date < TODAY; });
-    const fresh = buildPlanDays();
+    const fresh = buildPlanDays().filter(function (day) { return day.date >= TODAY; });
     fresh.forEach(function (day) {
-      day.tasks.forEach(function (task) {
-        const old = prior[task.id];
-        if (!old) return;
-        task.status = old.status;
-        task.sessionId = old.sessionId || null;
-        task.completedQids = (old.completedQids || []).slice();
-        task.sessions = (old.sessions || []).slice();
-        task.progress = old.progress || task.progress;
-        task.manual = old.manual || false;
-      });
+      const keep = preservedByDate[day.date] || [];
+      const used = new Set();
+      keep.forEach(function (task) { (task.qids || []).forEach(function (id) { used.add(id); }); });
+      const rebuilt = day.tasks.map(function (task) {
+        if (!task.qids || !task.qids.length) return task;
+        const ids = task.qids.filter(function (id) { return !used.has(id); });
+        if (!ids.length) return null;
+        if (ids.length === task.qids.length) return task;
+        task.qids = ids;
+        task.requestedCount = ids.length;
+        task.count = ids.length;
+        task.minutes = Math.max(1, Math.round(estimateItemsMinutes(ids.map(qById))));
+        task.title = task.title.replace(/ · \d+ 题$/, " · " + ids.length + " 题");
+        task.semanticKey = taskSemanticKey(task);
+        return task;
+      }).filter(Boolean);
+      day.tasks = keep.concat(rebuilt);
     });
     state.plan.days = past.concat(fresh);
-    state.plan.start = TODAY;
+    state.plan.start = state.plan.start || TODAY;
+    state.plan.revision = (state.plan.revision || 1) + 1;
     save();
+  }
+
+  function goalSignature() {
+    return goalBankIds().slice().sort().join(",") + "|" + (state.goal && state.goal.date ? state.goal.date : "");
   }
 
   function setGoal(patch) {
     const goal = state.goal;
     patch = patch || {};
+    const beforeSig = goalSignature();
     if (patch.bankIds) {
       const ids = patch.bankIds.filter(function (id) { return bankById(id); });
       if (ids.length) {
@@ -1241,25 +1563,25 @@
     if (patch.pass) goal.pass = Math.max(1, Math.min(100, Number(patch.pass)));
     if (patch.target) goal.target = Math.max(goal.pass, Math.min(100, Number(patch.target)));
     if (patch.enabled !== undefined) goal.enabled = Boolean(patch.enabled) && goalBankIds().length > 0;
-    if (state.plan && goalActive()) {
-      const past = (state.plan.days || []).filter(function (day) { return day.date < TODAY; });
-      const prior = {};
-      allTasks().forEach(function (task) { if (task.date >= TODAY) prior[task.id] = task; });
-      const fresh = buildPlanDays();
-      fresh.forEach(function (day) {
-        day.tasks.forEach(function (task) {
-          const old = prior[task.id];
-          if (!old) return;
-          task.status = old.status;
-          task.completedQids = (old.completedQids || []).slice();
-          task.sessions = (old.sessions || []).slice();
-          task.sessionId = old.sessionId || null;
-          task.progress = old.progress || task.progress;
-        });
-      });
-      state.plan.days = past.concat(fresh);
-      state.plan.start = TODAY;
-      state.plan.paused = false;
+    const afterSig = goalSignature();
+    // 目标范围或考试日期变化 = 新的计划语义。旧计划原样归档，不跨范围继承任务进度。
+    if (state.plan && beforeSig !== afterSig) {
+      const archived = archivePlan("goal-changed");
+      state.plan = null;
+      if (goalActive()) {
+        state.plan = {
+          planId: nextId("plan"),
+          revision: 1,
+          start: TODAY,
+          budget: (archived && archived.budget) || ui.planBudget || 60,
+          paused: false,
+          days: []
+        };
+        state.plan.days = buildPlanDays();
+      }
+    } else if (state.plan && !goalActive() && patch.enabled !== undefined) {
+      archivePlan("goal-disabled");
+      state.plan = null;
     }
     state.seq = state.seq || {};
     save();
@@ -1662,7 +1984,8 @@
     D: D,
     get TODAY() { return TODAY; },
     KEYS: { current: KEY, legacy: LEGACY },
-    TYPE_LABEL: { single: "单选", multiple: "多选", judge: "判断", subjective: "主观题" },
+    TYPE_LABEL: { single: "单选", multiple: "多选", judge: "判断", fill: "填空", essay: "简答 / 论述", subjective: "主观题" },
+    PREVIEW_ROLE_LABEL: { owner: "所有者", editor: "编辑者", viewer: "成员（只读）" },
     PRESET_LABEL: {
       today: "今日推荐", sequential: "顺序通刷", random: "随机刷题", recite: "快速背题",
       due: "到期复习", wrong: "错题攻克", weak: "薄弱突破", timed: "限时练习",
@@ -1696,6 +2019,16 @@
     bankOf: bankOf,
     chapterOf: chapterOf,
     questionTitle: questionTitle,
+    isSubjectiveType: isSubjectiveType,
+    subtypeOf: subtypeOf,
+    subtypeLabel: subtypeLabel,
+    chapterDisplay: chapterDisplay,
+    figureMarkup: figureMarkup,
+    scopeKeyOf: scopeKeyOf,
+    versionSnapshot: versionSnapshot,
+    regradeQuestion: regradeQuestion,
+    currentRole: currentRole,
+    can: can,
     rec: rec,
     attemptsOf: attemptsOf,
     statsOf: statsOf,
@@ -1713,6 +2046,7 @@
     scopeQuestions: scopeQuestions,
     scopeLabel: scopeLabel,
     sameScope: sameScope,
+    mockComparable: mockComparable,
     sessionKey: sessionKey,
     recordAttempt: recordAttempt,
     gradeAttempt: gradeAttempt,
@@ -1752,10 +2086,14 @@
     taskScope: taskScope,
     taskRemaining: taskRemaining,
     taskCandidates: taskCandidates,
+    taskUnavailable: taskUnavailable,
+    taskEffectiveRemaining: taskEffectiveRemaining,
+    taskInvalid: taskInvalid,
     creditTask: creditTask,
     applyLearningToPlan: applyLearningToPlan,
     skipTask: skipTask,
     resetPlanFuture: resetPlanFuture,
+    archivePlan: archivePlan,
     setGoal: setGoal,
     normalizeStem: normalizeStem,
     questionIdentity: questionIdentity,

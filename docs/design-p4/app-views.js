@@ -152,7 +152,7 @@
       return '<div class="rec-row">' +
         '<span class="rec-idx">' + E.pad(i + 1) + "</span>" +
         '<span class="rec-body"><span class="rec-stem">' + E.esc(q.stem) + "</span>" +
-        '<span class="rec-meta">' + E.esc(chapter ? chapter.name : "") + " · " + E.TYPE_LABEL[q.type] + "</span></span>" +
+        '<span class="rec-meta">' + E.esc(E.chapterDisplay(chapter, E.bankOf(q))) + " · " + E.TYPE_LABEL[q.type] + "</span></span>" +
         '<span class="reason-chip">' + reasonLabel(item.reason) + "</span></div>";
     }).join("");
 
@@ -297,9 +297,7 @@
       const due = tab === "due" && card ? E.dueLabel(card.due) : tab === "excluded" ? "排除于 " + E.cnDate(E.rec(q.id).excludedAt || E.TODAY) : "累计 " + st.attempts + " 次 · 正确 " + st.correct + " 次";
       const detail =
         (q.material ? '<div class="material-body">' + E.esc(q.material) + "</div>" : "") +
-        (q.images && q.images.length ? '<div class="q-figures">' + q.images.map(function (img, i) {
-          return '<figure class="q-figure"><img src="' + img.src + '" alt="' + E.esc(img.alt || ("题目配图 " + (i + 1))) + '" loading="lazy"><figcaption>' + E.esc(img.alt || "") + "</figcaption></figure>";
-        }).join("") + "</div>" : "") +
+        (q.images && q.images.length ? E.figureMarkup(q.images) : "") +
         (q.subjective
           ? '<div class="explain"><b>参考答案：</b>' + (q.explanation ? E.esc(q.explanation) : '<span class="warn">本题暂无参考答案。</span>') + "</div>"
           : '<div class="options">' + q.options.map(function (o) {
@@ -317,7 +315,7 @@
         '<div class="review-row" data-act="review-toggle" data-id="' + q.id + '" role="button" tabindex="0">' +
           '<span class="check" role="checkbox" aria-checked="' + checked + '" data-check="' + q.id + '" tabindex="0" aria-label="选择题目">' + (checked ? E.icon("check") : "") + "</span>" +
           '<span class="body"><span class="stem">' + E.esc(q.stem) + "</span>" +
-            '<span class="meta-line">' + typeBadge(q) + '<span>' + E.esc(chapter ? chapter.name : "") + "</span><span>·</span><span>" + due + "</span>" +
+            '<span class="meta-line">' + typeBadge(q) + '<span>' + E.esc(E.chapterDisplay(chapter, E.bankOf(q))) + "</span><span>·</span><span>" + due + "</span>" +
             (st.attempts ? '<span>·</span><span>正确率 ' + st.accuracy + "%</span>" : "") + "</span></span>" +
           '<span class="side">' + statusBadges(q) + E.icon("chevron-down", "toggle-icon icon-sm") + "</span>" +
         "</div>" +
@@ -414,18 +412,21 @@
 
   function renderBank() {
     ensureVersions();
+    const canEdit = E.can("edit");
     const tabs = [["questions", "题目"], ["drafts", "草稿"], ["imports", "导入记录"], ["members", "成员"]];
     let body = "";
     if (E.ui.bankTab === "questions") body = bankQuestions();
     else if (E.ui.bankTab === "drafts") body = bankDrafts();
     else if (E.ui.bankTab === "imports") body = bankImports();
     else body = bankMembers();
+    const roleName = E.PREVIEW_ROLE_LABEL ? E.PREVIEW_ROLE_LABEL[E.currentRole()] : E.currentRole();
     stage.innerHTML =
       '<div class="view-head"><div class="head-copy"><div class="eyebrow">题库</div><h1 class="serif">题库</h1>' +
         '<p>当前 ' + E.state.questions.length + " 道演示题 · 不是真实考试原题 · 可搜索、编辑和导入。</p></div>" +
         '<div class="head-actions"><button class="btn btn-secondary" data-act="quality-check">' + E.icon("shield") + '质量检查</button>' +
-        '<button class="btn btn-secondary" data-act="open-import">' + E.icon("upload") + "导入题目</button>" +
-        '<button class="btn btn-primary" data-act="new-question">' + E.icon("plus") + "新建题目</button></div></div>" +
+        '<button class="btn btn-secondary" data-act="open-import"' + (canEdit ? "" : ' disabled title="只读角色不能导入"') + ">" + E.icon("upload") + "导入题目</button>" +
+        '<button class="btn btn-primary" data-act="new-question"' + (canEdit ? "" : ' disabled title="只读角色不能新建题目"') + ">" + E.icon("plus") + "新建题目</button></div></div>" +
+      (canEdit ? "" : '<div class="inline-warn">' + E.icon("shield") + "<span>当前是本机权限预览的「" + E.esc(roleName) + "」：可以浏览和练习，编辑、导入、成员管理与导出已禁用。正式产品的权限由服务端判定，这里只做交互演示。</span></div>") +
       '<div class="seg" role="tablist" aria-label="题库视图">' + tabs.map(function (t) {
         return '<button role="tab" data-bank-tab="' + t[0] + '" aria-pressed="' + (E.ui.bankTab === t[0]) + '">' + t[1] + "</button>";
       }).join("") + "</div>" + body;
@@ -440,6 +441,12 @@
       E.ui.bankMobileDetail = true;
       renderBank();
     });
+    on("[data-preview-role]", "click", function () {
+      E.state.previewRole = this.dataset.previewRole;
+      E.saveNow();
+      renderBank();
+      E.showToast("已切换到「" + (E.PREVIEW_ROLE_LABEL[E.state.previewRole] || E.state.previewRole) + "」预览；只影响本机界面权限");
+    });
     const search = $("#bankSearch");
     if (search) search.addEventListener("input", function () {
       E.ui.bankQuery = search.value; renderBank();
@@ -448,6 +455,8 @@
     });
     const typeSel = $("#bankType");
     if (typeSel) typeSel.addEventListener("change", function () { E.ui.bankType = typeSel.value; renderBank(); });
+    const tagSel = $("#bankTag");
+    if (tagSel) tagSel.addEventListener("change", function () { E.ui.bankTag = tagSel.value; renderBank(); });
     const mobileBank = $("#bankMobile");
     if (mobileBank) mobileBank.addEventListener("change", function () {
       E.ui.bankId = mobileBank.value; E.ui.bankChapter = "all"; E.ui.bankSelected = E.firstQuestionOfBank(E.ui.bankId); renderBank();
@@ -462,11 +471,21 @@
     const bankQuestions = E.state.questions.filter(function (q) { return q.bankId === bank.id; });
     const list = bankQuestions.filter(function (q) {
       if (E.ui.bankChapter !== "all" && q.chapterId !== E.ui.bankChapter) return false;
-      if (E.ui.bankType !== "all" && q.type !== E.ui.bankType) return false;
+      if (E.ui.bankType !== "all") {
+        const typeMatch = q.type === E.ui.bankType || (E.ui.bankType === "essay" && q.type === "subjective");
+        if (!typeMatch) return false;
+      }
       if (E.ui.bankDifficulty !== "all" && q.difficulty !== E.ui.bankDifficulty) return false;
-      if (E.ui.bankQuery && q.stem.indexOf(E.ui.bankQuery) === -1) return false;
+      if (E.ui.bankTag !== "all" && (q.tags || []).indexOf(E.ui.bankTag) === -1) return false;
+      if (E.ui.bankQuery) {
+        const hay = q.stem + " " + (q.tags || []).join(" ");
+        if (hay.indexOf(E.ui.bankQuery) === -1) return false;
+      }
       return true;
     }).sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
+    const tagPool = [];
+    bankQuestions.forEach(function (q) { (q.tags || []).forEach(function (t) { if (tagPool.indexOf(t) === -1) tagPool.push(t); }); });
+    tagPool.sort();
     const selected = E.qById(E.ui.bankSelected);
     const bankTree = E.state.banks.map(function (b) {
       const total = E.state.questions.filter(function (q) { return q.bankId === b.id; }).length;
@@ -484,23 +503,26 @@
       return '<button class="q-row' + (selected && selected.id === q.id ? " is-active" : "") + '" data-bank-question="' + q.id + '">' +
         '<span class="idx">' + E.pad(i + 1) + "</span>" +
         '<span class="qt"><span class="s">' + E.esc(q.stem) + '</span><span class="m"><span>' + E.esc(chapter ? chapter.name : "") + "</span><span>·</span><span>" + E.esc(q.difficulty) + "</span>" +
-          (E.isWrong(q) ? " · 错题" : "") + (E.isWeak(q) ? " · 薄弱" : "") + (E.isExcluded(q) ? " · 已排除" : "") + "</span></span>" +
+          (E.isWrong(q) ? " · 错题" : "") + (E.isWeak(q) ? " · 薄弱" : "") + (E.isExcluded(q) ? " · 已排除" : "") +
+          ((q.tags || []).length ? " · " + E.esc(q.tags.join(" / ")) : "") + "</span></span>" +
         '<span class="tp">' + E.TYPE_LABEL[q.type] + '</span><span class="df">' + (q.explanation ? '<span class="badge badge-ok">完整</span>' : '<span class="badge badge-warn">缺解析</span>') + "</span></button>";
     }).join("");
     const preview = selected ? bankPreview(selected) : '<div class="preview-empty">' + E.icon("file", "icon-lg") + "<span>从左侧选择一道题查看详情</span></div>";
     return '<div class="bank-layout' + (E.ui.bankMobileDetail ? " show-detail" : "") + '">' +
       '<aside class="bank-tree"><div class="tree-head"><span class="t">题库</span><span class="n">' + E.state.questions.length + " 题</span></div>" + bankTree +
         '<div class="tree-foot"><span>数据来源：' + E.esc(E.state.dataNote) + "</span>" +
-        '<button class="link-btn" data-act="open-import">导入补充题 ' + E.icon("arrow-right", "icon-sm") + "</button></div></aside>" +
+        '<button class="link-btn" data-act="open-import"' + (E.can("edit") ? "" : ' disabled title="只读角色不能导入"') + ">导入补充题 " + E.icon("arrow-right", "icon-sm") + "</button></div></aside>" +
       '<section class="bank-list"><div class="bank-list-head">' +
         '<label class="search-inline grow">' + E.icon("search") + '<input id="bankSearch" type="search" placeholder="搜索题干…" value="' + E.esc(E.ui.bankQuery) + '" aria-label="搜索题目"></label>' +
         '<select class="select mobile-bank" id="bankMobile" aria-label="切换题库">' + E.state.banks.map(function (b) {
           return '<option value="' + b.id + '"' + (b.id === bank.id ? " selected" : "") + ">" + E.esc(b.short) + "</option>";
         }).join("") + "</select>" +
         '<select class="select" id="bankType" aria-label="题型筛选"><option value="all">全部题型</option>' +
-          ["single", "multiple", "judge", "subjective"].map(function (t) { return '<option value="' + t + '"' + (E.ui.bankType === t ? " selected" : "") + ">" + E.TYPE_LABEL[t] + "</option>"; }).join("") + "</select>" +
+          ["single", "multiple", "judge", "fill", "essay"].map(function (t) { return '<option value="' + t + '"' + (E.ui.bankType === t ? " selected" : "") + ">" + E.TYPE_LABEL[t] + "</option>"; }).join("") + "</select>" +
         '<select class="select" id="bankDifficulty" aria-label="难度筛选"><option value="all">全部难度</option>' +
           ["简单", "中等", "较难"].map(function (d) { return '<option value="' + d + '"' + (E.ui.bankDifficulty === d ? " selected" : "") + ">" + d + "</option>"; }).join("") + "</select>" +
+        '<select class="select" id="bankTag" aria-label="标签筛选"><option value="all">全部标签</option>' +
+          tagPool.map(function (t) { return '<option value="' + E.esc(t) + '"' + (E.ui.bankTag === t ? " selected" : "") + ">" + E.esc(t) + "</option>"; }).join("") + "</select>" +
         "</div>" +
         '<div class="bank-list-head" style="border-bottom:0;padding-bottom:4px"><div class="row wrap" style="gap:6px">' + chapters + "</div></div>" +
         '<div class="bank-table-head"><span>#</span><span>题干 / 章节</span><span>题型</span><span style="text-align:right">解析</span></div>' +
@@ -518,10 +540,9 @@
       '<div class="meta-line row wrap"><span class="badge">' + E.TYPE_LABEL[q.type] + "</span><span class=\"badge\">" + E.esc(q.difficulty) + "</span>" +
         (E.isExcluded(q) ? '<span class="badge badge-warn">已排除</span>' : "") + '<span class="tiny muted mono">第 ' + q.version + " 版</span></div>" +
       '<div class="p-stem">' + E.esc(q.stem) + "</div>" +
+      ((q.tags || []).length ? '<div class="meta-line row wrap">' + q.tags.map(function (t) { return '<span class="badge">' + E.esc(t) + "</span>"; }).join("") + "</div>" : "") +
       (q.material ? '<div class="material-body">' + E.esc(q.material) + "</div>" : "") +
-      (q.images && q.images.length ? '<div class="q-figures">' + q.images.map(function (img, i) {
-        return '<figure class="q-figure"><img src="' + img.src + '" alt="' + E.esc(img.alt || ("题目配图 " + (i + 1))) + '" loading="lazy"><figcaption>' + E.esc(img.alt || "") + "</figcaption></figure>";
-      }).join("") + "</div>" : "") +
+      (q.images && q.images.length ? E.figureMarkup(q.images) : "") +
       (q.subjective
         ? '<div class="p-explain"><b>参考答案：</b>' + (q.explanation ? E.esc(q.explanation) : '<span class="warn">缺参考答案。</span>') + "</div>"
         : '<div class="p-options">' + q.options.map(function (o) {
@@ -532,7 +553,7 @@
       '<div class="meta-line tiny muted">累计作答 ' + st.attempts + " 次 · 正确 " + st.correct + " 次" + (st.attempts ? " · 正确率 " + st.accuracy + "%" : "") + (st.ungraded ? " · 待判 " + st.ungraded + " 次" : "") + "</div>" +
       (E.state.notes[q.id] ? '<div class="note-area tiny">' + E.icon("note") + " " + E.esc(E.state.notes[q.id]) + "</div>" : "") +
       "</div>" +
-      '<div class="preview-foot"><button class="btn btn-secondary btn-sm" data-act="edit-question" data-id="' + q.id + '">' + E.icon("edit") + "编辑</button>" +
+      '<div class="preview-foot"><button class="btn btn-secondary btn-sm" data-act="edit-question" data-id="' + q.id + '"' + (E.can("edit") ? "" : ' disabled title="只读角色不能编辑题目"') + ">" + E.icon("edit") + "编辑</button>" +
         '<button class="btn btn-secondary btn-sm" data-act="toggle-weak" data-id="' + q.id + '">' + (E.isWeak(q) ? "取消薄弱" : "标记薄弱") + "</button>" +
         '<button class="btn btn-primary btn-sm" data-act="practice-one" data-id="' + q.id + '">练这题</button></div>';
   }
@@ -557,14 +578,20 @@
       '<div class="note" style="padding:14px 18px">' + E.icon("alert") + "<span>目前只能读取粘贴的文本。Excel、PDF 和图片入口会说明暂不支持，不会给出假结果。</span></div></div>";
   }
 
+  const MEMBER_ROLE_LABEL = { owner: "所有者", editor: "编辑者", viewer: "成员（只读）" };
   function bankMembers() {
-    return '<div class="panel" style="margin-top:18px"><div class="section-head"><div><div class="section-title">题库成员</div><div class="section-note">成员和角色只保存在本机，不会同步到其他设备。</div></div>' +
+    const roles = ["owner", "editor", "viewer"];
+    return '<div class="panel" style="margin-top:18px"><div class="section-head"><div><div class="section-title">题库成员</div><div class="section-note">这里只展示本机演示成员，不提供真实角色变更；正式成员与权限由服务端管理。</div></div>' +
       '<button class="btn btn-secondary btn-sm" data-act="invite-info">邀请成员</button></div>' +
       '<div>' + E.state.members.map(function (m) {
-        return '<div class="member-row"><span class="avatar">' + E.esc(m.name.slice(0, 1)) + '</span><div class="grow"><div class="mn">' + E.esc(m.name) + (m.role === "owner" ? ' <span class="badge">你</span>' : "") + '</div><div class="me">' + E.esc(m.account) + "</div></div>" +
-          '<select class="select role-select" data-role="' + m.id + '" aria-label="成员角色"><option value="owner"' + (m.role === "owner" ? " selected" : "") + '>所有者</option><option value="editor"' + (m.role === "editor" ? " selected" : "") + '>编辑</option><option value="viewer"' + (m.role === "viewer" ? " selected" : "") + '>只读</option></select></div>';
+        return '<div class="member-row"><span class="avatar">' + E.esc(m.name.slice(0, 1)) + '</span><div class="grow"><div class="mn">' + E.esc(m.name) + (m.role === "owner" ? ' <span class="badge">你</span>' : "") + '</div><div class="me">' + E.esc(m.account) + " · " + (MEMBER_ROLE_LABEL[m.role] || m.role) + "</div></div>" +
+          '<span class="badge">' + E.esc(MEMBER_ROLE_LABEL[m.role] || m.role) + "</span></div>";
       }).join("") + "</div>" +
-      '<div class="note" style="padding:14px 18px">' + E.icon("user") + "<span>邀请暂未开放；可以先调整已有成员的角色。</span></div></div>";
+      '<div class="note" style="padding:14px 18px">' + E.icon("user") + "<span>成员列表是演示数据，角色选择已移除，避免看起来能改却没有效果。正式产品：所有者 ADMIN、编辑者 EDITOR、成员 MEMBER（只读）；成员管理仅所有者可执行，且权限由服务端判定。</span></div>" +
+      '<div class="panel-pad" style="border-top:1px solid var(--border)"><div class="section-title">本机权限预览</div><div class="tiny muted">只切换当前界面的可执行操作，用来验证只读态；不会修改演示成员，也不代表正式权限已完成。</div>' +
+        '<div class="seg" role="group" aria-label="本机权限预览">' + roles.map(function (r) {
+          return '<button data-preview-role="' + r + '" aria-pressed="' + (E.currentRole() === r) + '">' + MEMBER_ROLE_LABEL[r] + "</button>";
+        }).join("") + "</div></div></div>";
   }
 
   /* ------------------------------------------------------------ bank modal */
@@ -581,15 +608,22 @@
       answer: [],
       explanation: "",
       source: "手动录入",
+      subtype: null,
+      tags: [],
       version: 1
     };
     const versions = qid ? (E.state.versions && E.state.versions[qid]) || [] : [];
+    const hasObjectiveAttempts = qid && (E.rec(qid).attempts || []).some(function (a) {
+      return a.graded && a.subjective !== true && !E.isSubjectiveType(E.qById(qid) ? E.qById(qid).type : "");
+    });
     const chapters = E.state.banks.reduce(function (acc, b) {
       b.chapters.forEach(function (c) { acc.push({ bank: b, chapter: c }); });
       return acc;
     }, []);
     const defaultChapter = source.chapterId || (chapters[0] && chapters[0].chapter.id);
-    const type = source.type || "single";
+    const rawType = source.type || "single";
+    const type = rawType === "subjective" ? "essay" : rawType;
+    const typeChoices = ["single", "multiple", "judge", "fill", "essay"];
     function optionRow(o, i, checkedKeys) {
       const checked = (checkedKeys || source.answer || []).indexOf(o.key) !== -1;
       return '<div class="editor-option" data-option-row="' + i + '" data-key="' + o.key + '">' +
@@ -600,31 +634,38 @@
     const body =
       '<div class="editor-grid">' +
         '<div class="field"><label class="field-label" for="edType">题型</label><select class="select" id="edType" name="edType">' +
-          ["single", "multiple", "judge", "subjective"].map(function (t) { return '<option value="' + t + '"' + (type === t ? " selected" : "") + ">" + E.TYPE_LABEL[t] + "</option>"; }).join("") + "</select></div>" +
+          typeChoices.map(function (t) { return '<option value="' + t + '"' + (type === t ? " selected" : "") + ">" + E.TYPE_LABEL[t] + "</option>"; }).join("") + "</select></div>" +
         '<div class="field"><label class="field-label" for="edDiff">难度</label><select class="select" id="edDiff" name="edDiff">' +
           ["未标注", "简单", "中等", "较难"].map(function (d) { return '<option value="' + d + '"' + ((source.difficulty || "未标注") === d ? " selected" : "") + ">" + d + "</option>"; }).join("") + "</select></div>" +
+        '<div class="field wide"><label class="field-label" for="edTags">标签</label><input class="input" id="edTags" name="edTags" value="' + E.esc((source.tags || []).join("，")) + '" placeholder="用逗号分隔，例如：安全带，坠落防护"><span class="hint">标签是正式题库能力；保存后可在题库筛选中使用</span></div>' +
         '<div class="field wide"><label class="field-label" for="edChapter">所属章节</label><select class="select" id="edChapter" name="edChapter">' +
           chapters.map(function (item) { return '<option value="' + item.chapter.id + '" data-bank="' + item.bank.id + '"' + (defaultChapter === item.chapter.id ? " selected" : "") + ">" + E.esc(item.bank.short) + " · " + E.esc(item.chapter.name) + "</option>"; }).join("") + "</select></div>" +
         '<div class="field wide"><label class="field-label" for="edStem">题干</label><textarea class="input" id="edStem" name="edStem" rows="3" placeholder="输入完整题干，可含括号与长材料">' + E.esc(source.stem) + "</textarea></div>" +
       "</div>" +
-      '<div class="field" id="edOptionsField"' + (type === "subjective" ? " hidden" : "") + '><div class="row" style="justify-content:space-between"><span class="field-label">选项与正确答案</span><span class="tiny muted">勾选所有正确项；多选须全部选对才得分</span></div>' +
+      '<div class="field" id="edOptionsField"' + (E.isSubjectiveType(type) ? " hidden" : "") + '><div class="row" style="justify-content:space-between"><span class="field-label">选项与正确答案</span><span class="tiny muted">勾选所有正确项；多选须全部选对才得分</span></div>' +
         '<div class="editor-options" id="editorOptions">' + source.options.map(function (o, i) { return optionRow(o, i); }).join("") + "</div>" +
         '<button class="link-btn" id="edAddOption" type="button" style="margin-top:8px">' + E.icon("plus", "icon-sm") + " 添加选项（最多 6 个）</button>" +
         '<div class="note" id="edTypeNote" style="margin-top:8px">' + E.icon("alert") + "<span>切换为判断题会把选项替换为“正确 / 错误”并清空已勾选答案；切换为其他题型会恢复四个空选项。</span></div>" +
       "</div>" +
-      '<div class="field"><label class="field-label" for="edExplain">' + (type === "subjective" ? "参考答案" : "解析") + '</label><textarea class="input" id="edExplain" name="edExplain" rows="3" placeholder="' + (type === "subjective" ? "主观题需要参考答案与评分要点；不会自动判分" : "写明依据；缺失会被质量检查标记为缺解析") + '">' + E.esc(source.explanation || "") + "</textarea></div>" +
+      '<div class="field"><label class="field-label" for="edExplain">' + (E.isSubjectiveType(type) ? "参考答案" : "解析") + '</label><textarea class="input" id="edExplain" name="edExplain" rows="3" placeholder="' + (E.isSubjectiveType(type) ? "填空题 / 简答题需要参考答案与评分要点；原型不自动判分" : "写明依据；缺失会被质量检查标记为缺解析") + '">' + E.esc(source.explanation || "") + "</textarea></div>" +
       '<div class="editor-note">' + E.icon("shield") + "<span>保存只影响之后的练习；已经开始或交卷的记录仍按当时的题目判分。</span></div>" +
       (versions.length ? '<details class="version-box"><summary>版本历史 · ' + versions.length + " 个旧版本</summary>" +
         versions.slice().reverse().map(function (v) {
-          return '<div class="version-row"><div class="grow"><div class="t">第 ' + v.version + " 版 · " + E.cnDate(v.date) + '</div><div class="s">' + E.esc(v.note || "历史版本") + '</div><div class="tiny muted" style="margin-top:4px">答案 ' + (v.answer || []).join("") + " · " + E.esc((v.stem || "").slice(0, 42)) + "…</div></div>" +
+          return '<div class="version-row"><div class="grow"><div class="t">第 ' + v.version + " 版 · " + E.cnDate(v.date) + " · " + E.esc(E.TYPE_LABEL[v.type] || v.type || "") + '</div><div class="s">' + E.esc(v.note || "历史版本") + '</div><div class="tiny muted" style="margin-top:4px">答案 ' + (v.answer || []).join("") + " · " + E.esc((v.stem || "").slice(0, 42)) + "…" + ((v.tags || []).length ? " · 标签 " + E.esc(v.tags.join("、")) : "") + "</div></div>" +
             '<button class="btn btn-ghost btn-sm" data-act="restore-version" data-id="' + qid + '" data-version="' + v.version + '">恢复此版本</button></div>';
         }).join("") + "</details>" : "");
+    const regradeBlock = (qid && hasObjectiveAttempts)
+      ? '<div class="editor-regrade"><div class="tiny muted">这道题已有历史作答。改题干、选项或答案后，可以决定是否重判：</div>' +
+        '<label class="check-line"><input type="checkbox" id="edRegrade"> 按新答案重判已有客观作答（默认不勾选）</label>' +
+        '<label class="check-line"><input type="checkbox" id="edRegradeFsrs"> 同时按新的对错重算复习安排（需要完整卡片快照）</label>' +
+        '<div class="tiny muted">不勾选时只影响之后的作答；练习历史、模考报告和原始作答时间都不改。</div></div>'
+      : "";
     E.showModalContent({
       title: isNew ? "新建题目" : draft ? "继续编辑草稿" : "编辑题目",
       sub: isNew ? "手动录入一道题；保存后进入题库并可参与组卷。" : "修改会生成新版本，旧版本保留可恢复。",
       size: "wide",
       body: body,
-      footer: '<div class="grow"><span class="tiny muted">第 ' + (source.version || 1) + " 版 · " + E.esc(source.source || "手动录入") + "</span></div>" +
+      footer: '<div class="grow"><span class="tiny muted">第 ' + (source.version || 1) + " 版 · " + E.esc(source.source || "手动录入") + "</span></div>" + regradeBlock +
         (isNew || draft ? '<button class="btn btn-secondary" data-act="save-draft">保存草稿</button>' : "") +
         '<button class="btn btn-secondary" data-close>取消</button><button class="btn btn-primary" data-act="save-question" data-id="' + (qid || "") + '" data-draft="' + (draft ? draft.id : "") + '">保存题目</button>',
       onMount: function (node) {
@@ -656,8 +697,8 @@
             while (next.length < 4) next.push({ key: LETTERS[next.length], text: "" });
             paint(next, checked);
           }
-          optionsField.hidden = typeSel.value === "subjective";
-          explainLabel.textContent = typeSel.value === "subjective" ? "参考答案" : "解析";
+          optionsField.hidden = E.isSubjectiveType(typeSel.value);
+          explainLabel.textContent = E.isSubjectiveType(typeSel.value) ? "参考答案" : "解析";
         });
         node.querySelector("#edAddOption").addEventListener("click", function () {
           const current = readRows();
@@ -673,28 +714,31 @@
   function collectEditor(modal, qid, draftId) {
     const LETTERS = "ABCDEF";
     const type = modal.querySelector("#edType").value;
+    const subjective = E.isSubjectiveType(type);
     const diff = modal.querySelector("#edDiff").value;
     const chapterSel = modal.querySelector("#edChapter");
     const chapterId = chapterSel.value;
     const bankId = chapterSel.options[chapterSel.selectedIndex].dataset.bank;
     const stem = modal.querySelector("#edStem").value.trim();
     const explanation = modal.querySelector("#edExplain").value.trim();
+    const tagsInput = modal.querySelector("#edTags");
+    const tags = (tagsInput ? tagsInput.value : "").split(/[,，、\s]+/).map(function (t) { return t.trim(); }).filter(Boolean);
     const rawOptions = Array.prototype.map.call(modal.querySelectorAll("[data-option-row]"), function (row, i) {
       const input = row.querySelector("input[name^=opt-]");
       return { key: row.dataset.key || LETTERS[i], text: input ? input.value.trim() : "" };
     });
     const keyMap = {};
-    const options = type === "subjective" ? [] : rawOptions.filter(function (o) { return o.text; }).map(function (o, i) {
+    const options = subjective ? [] : rawOptions.filter(function (o) { return o.text; }).map(function (o, i) {
       const nextKey = LETTERS[i];
       keyMap[o.key] = nextKey;
       return { key: nextKey, text: o.text };
     });
-    const checkedRaw = type === "subjective" ? [] : Array.prototype.filter.call(modal.querySelectorAll('input[name="correct"]:checked'), function (el) { return el.value; }).map(function (el) { return el.value; });
+    const checkedRaw = subjective ? [] : Array.prototype.filter.call(modal.querySelectorAll('input[name="correct"]:checked'), function (el) { return el.value; }).map(function (el) { return el.value; });
     const answers = checkedRaw.map(function (k) { return keyMap[k]; }).filter(Boolean);
     const errors = [];
     if (!stem) errors.push("题干不能为空");
-    if (type === "subjective") {
-      if (!explanation) errors.push("主观题需要参考答案，否则无法自评或人工评判");
+    if (subjective) {
+      if (!explanation) errors.push("填空题 / 简答题需要参考答案，否则无法自评");
     } else {
       if (options.length < 2) errors.push("至少需要两个有内容的选项");
       if (!checkedRaw.length) errors.push("至少选择一个正确答案");
@@ -704,7 +748,7 @@
       if (type === "judge" && (options.length !== 2 || options[0].text !== "正确" || options[1].text !== "错误")) errors.push("判断题必须为“正确 / 错误”两个选项");
       if (type === "judge" && answers.length !== 1) errors.push("判断题只能有一个正确答案");
     }
-    return { type, diff, chapterId, bankId, stem, explanation, options, answers, errors };
+    return { type, subjective, diff, chapterId, bankId, stem, explanation, options, answers, tags, errors };
   }
 
   function saveQuestion(modal, qid, draftId) {
@@ -713,40 +757,44 @@
       E.showToast(data.errors[0]);
       return;
     }
+    const regradeEl = modal.querySelector("#edRegrade");
+    const regradeFsrsEl = modal.querySelector("#edRegradeFsrs");
+    const doRegrade = Boolean(regradeEl && regradeEl.checked);
+    const doFsrs = Boolean(regradeFsrsEl && regradeFsrsEl.checked);
     if (qid) {
       const q = E.qById(qid);
       E.state.versions = E.state.versions || {};
       if (!E.state.versions[qid]) E.state.versions[qid] = [];
-      E.state.versions[qid].push({
-        version: q.version,
-        date: E.TODAY,
-        stem: q.stem,
-        options: q.options.map(function (o) { return { key: o.key, text: o.text }; }),
-        answer: q.answer.slice(),
-        explanation: q.explanation,
-        type: q.type,
-        difficulty: q.difficulty,
-        bankId: q.bankId,
-        chapterId: q.chapterId,
-        note: "编辑前版本"
-      });
-      q.type = data.type; q.difficulty = data.diff; q.chapterId = data.chapterId; q.bankId = data.bankId;
+      const beforeOptions = JSON.stringify((q.options || []).map(function (o) { return { key: o.key, text: o.text }; }));
+      const afterOptions = JSON.stringify(data.options);
+      const contentChanged = q.type !== data.type || q.subjective !== data.subjective ||
+        q.stem !== data.stem || beforeOptions !== afterOptions ||
+        q.answer.join("") !== data.answers.join("") || (q.explanation || "") !== data.explanation;
+      // 题干 / 选项 / 答案 / 解析变化才产生新版本；只改章节、难度、标签不升版本。
+      if (contentChanged) E.state.versions[qid].push(E.versionSnapshot(q));
+      q.type = data.type; q.subtype = data.subjective ? (data.type === "fill" ? "fill" : "essay") : null;
+      q.difficulty = data.diff; q.chapterId = data.chapterId; q.bankId = data.bankId;
       q.stem = data.stem; q.options = data.options; q.answer = data.answers; q.explanation = data.explanation;
-      q.subjective = data.type === "subjective";
-      q.version += 1;
+      q.tags = data.tags; q.subjective = data.subjective;
+      if (contentChanged) q.version += 1;
+      let regraded = null;
+      if (doRegrade) regraded = E.regradeQuestion(qid, { applyReview: doFsrs });
       const fromRunner = E.ui._editFromRunner === qid;
       E.ui._editFromRunner = null;
       E.saveNow(); E.closeModal(); renderBank();
+      const regradeText = regraded ? "；重判 " + regraded.evaluated + " 条，改变 " + regraded.changed + " 条" : "；历史记录未重判";
       if (fromRunner) {
-        E.showToast("已保存题目；本轮仍按开题时的版本显示，下一轮生效");
+        E.showToast("已保存题目；本轮仍按开题时的版本显示，下一轮生效" + regradeText);
         E.renderRunner();
-      } else E.showToast("已保存为第 " + q.version + " 版，旧版本可在详情中恢复");
+      } else E.showToast((contentChanged ? "已保存为第 " + q.version + " 版，旧版本可在详情中恢复" : "已保存章节 / 难度 / 标签；内容未变不升版本") + regradeText);
     } else {
       const id = E.nextId("q");
       const q = {
-        id: id, order: E.nextOrder(), bankId: data.bankId, chapterId: data.chapterId, type: data.type, difficulty: data.diff,
+        id: id, order: E.nextOrder(), bankId: data.bankId, chapterId: data.chapterId, type: data.type,
+        subtype: data.subjective ? (data.type === "fill" ? "fill" : "essay") : null,
+        difficulty: data.diff,
         stem: data.stem, options: data.options, answer: data.answers, explanation: data.explanation,
-        subjective: data.type === "subjective", images: [], material: "",
+        subjective: data.subjective, tags: data.tags, images: [], material: "",
         source: draftId ? "草稿提交" : "手动录入", version: 1
       };
       E.state.questions.push(q);
@@ -761,11 +809,11 @@
     if (!data.stem) { E.showToast("草稿至少需要题干"); return; }
     if (draftId) {
       const d = E.state.drafts.find(function (x) { return x.id === draftId; });
-      if (d) { d.stem = data.stem; d.options = data.options; d.answer = data.answers; d.explanation = data.explanation; d.type = data.type; d.chapterId = data.chapterId; d.difficulty = data.diff; }
+      if (d) { d.stem = data.stem; d.options = data.options; d.answer = data.answers; d.explanation = data.explanation; d.type = data.type; d.subtype = data.subjective ? (data.type === "fill" ? "fill" : "essay") : null; d.chapterId = data.chapterId; d.bankId = data.bankId; d.difficulty = data.diff; d.tags = data.tags; }
     } else {
-      E.state.drafts.unshift({ id: "d" + Date.now(), stem: data.stem, options: data.options, answer: data.answers, explanation: data.explanation, type: data.type, chapterId: data.chapterId, difficulty: data.diff });
+      E.state.drafts.unshift({ id: "d" + Date.now(), stem: data.stem, options: data.options, answer: data.answers, explanation: data.explanation, type: data.type, subtype: data.subjective ? (data.type === "fill" ? "fill" : "essay") : null, chapterId: data.chapterId, bankId: data.bankId, difficulty: data.diff, tags: data.tags });
     }
-    E.state.bankTab = "drafts";
+    E.ui.bankTab = "drafts";
     E.saveNow(); E.closeModal(); renderBank(); E.showToast("草稿已保存，不计入题库");
   }
 
@@ -1245,7 +1293,7 @@
     });
     const issues = [
       { label: "缺解析", items: missing, desc: "缺少解析的客观题会标记为不完整。" },
-      { label: "主观题缺参考答案", items: missingRef, desc: "主观题需要参考答案，才能自评或人工评判。" },
+      { label: "主观题缺参考答案", items: missingRef, desc: "主观题需要参考答案，才能由学习者对照自评；原型不提供人工评判。" },
       { label: "答案选项不存在", items: badAnswer, desc: "标准答案指向了不存在的选项。" },
       { label: "答案重复", items: dupAnswers, desc: "同一个选项在标准答案里出现了多次。" },
       { label: "同题重复", items: dups, desc: "题干、选项、答案和题库都相同的题。" },

@@ -26,6 +26,7 @@
       answerText: "",
       selfEval: null,
       elapsed: 0,
+      visitAccum: 0,
       flagged: false,
       skipped: false,
       rated: null
@@ -38,10 +39,12 @@
       chapterId: s.chapterId || null,
       stem: s.stem,
       type: s.type,
+      subtype: s.subtype || null,
       options: (s.options || []).map(function (o) { return { key: o.key, text: o.text }; }),
       answer: (s.answer || []).slice(),
       explanation: s.explanation || "",
       chapter: s.chapter || "",
+      chapterLabel: s.chapterLabel || s.chapter || "",
       bank: s.bank || "",
       bankName: s.bankName || "",
       source: s.source || "",
@@ -59,6 +62,7 @@
       answerText: s.answerText || "",
       selfEval: s.selfEval || null,
       elapsed: s.elapsed || 0,
+      visitAccum: (s.elapsed || 0) * 1000,
       flagged: Boolean(s.flagged),
       skipped: Boolean(s.skipped),
       rated: null
@@ -89,6 +93,10 @@
     if (s.activeStartedAt && !s.finished) return Math.round((base + (Date.now() - s.activeStartedAt)) / 1000);
     return Math.round(base / 1000);
   }
+  function itemAccum(item) {
+    return (item && item.visitAccum) || 0;
+  }
+  /* 练习用时 = 当前题在多次停留中累计的活跃时间；切后台、暂存都暂停。 */
   function pauseTimer(s) {
     if (!s || s.kind === "mock") return;
     if (s.activeStartedAt) {
@@ -96,7 +104,8 @@
       s.activeStartedAt = null;
     }
     if (s.questionStartedAt) {
-      s.qElapsed = (s.qElapsed || 0) + (Date.now() - s.questionStartedAt);
+      const item = s.items && s.items[s.index];
+      if (item) item.visitAccum = itemAccum(item) + (Date.now() - s.questionStartedAt);
       s.questionStartedAt = null;
     }
   }
@@ -106,11 +115,26 @@
     if (!s.questionStartedAt) s.questionStartedAt = Date.now();
   }
   function questionSeconds(s) {
-    return Math.max(0, Math.round(((s.qElapsed || 0) + (s.questionStartedAt ? Date.now() - s.questionStartedAt : 0)) / 1000));
+    if (!s) return 0;
+    const item = s.items && s.items[s.index];
+    const live = s.questionStartedAt ? Date.now() - s.questionStartedAt : 0;
+    return Math.max(0, Math.round((itemAccum(item) + live) / 1000));
   }
+  /* 把当前题的进行中时间结算到 item，再为新题开启计时。 */
   function resetQuestionClock(s) {
+    if (!s || s.kind === "mock") return;
+    const item = s.items && s.items[s.index];
+    if (item && s.questionStartedAt) {
+      item.visitAccum = itemAccum(item) + (Date.now() - s.questionStartedAt);
+    }
+    s.questionStartedAt = s.finished ? null : Date.now();
+  }
+  /* 提交/跳过时冻结本题累计用时，之后重看不再增长。 */
+  function freezeQuestionTime(s, item) {
+    item.elapsed = Math.max(1, questionSeconds(s));
+    item.visitAccum = item.elapsed * 1000;
     s.qElapsed = 0;
-    s.questionStartedAt = Date.now();
+    s.questionStartedAt = s.finished ? null : Date.now();
   }
   function remainingSeconds(s) {
     if (!s.timed) return null;
@@ -199,6 +223,7 @@
       limitSec: cfg.timed ? (cfg.minutes || 15) * 60 : 0,
       record: cfg.record !== false,
       recorded: cfg.record !== false,
+      planId: cfg.planId || (cfg.planTaskId && E.findTask(cfg.planTaskId) ? E.findTask(cfg.planTaskId).planId : null) || null,
       planTaskId: cfg.planTaskId || null,
       planCredit: null,
       finished: false
@@ -206,7 +231,7 @@
     s.scopeKey = sessionKeyOf({
       preset: s.preset, mode: s.mode, feedback: s.feedback, scope: s.scope,
       type: cfg.type, difficulty: cfg.difficulty, timed: s.timed, minutes: cfg.minutes,
-      record: s.record, planTaskId: s.planTaskId, items: s.items
+      record: s.record, planId: s.planId, planTaskId: s.planTaskId, items: s.items
     });
     E.state.sessions.practice.push(s);
     E.ui.summarySession = null;
@@ -276,11 +301,7 @@
     return '<details class="q-material"' + (item.material.length < 120 ? " open" : "") + '><summary>本题材料 · ' + item.material.length + ' 字</summary><div class="material-body">' + E.esc(item.material) + "</div></details>";
   }
   function imagesBlock(item) {
-    if (!item.images || !item.images.length) return "";
-    return '<div class="q-figures">' + item.images.map(function (img, i) {
-      return '<figure class="q-figure"><img src="' + img.src + '" alt="' + E.esc(img.alt || ("题目配图 " + (i + 1))) + '" loading="lazy">' +
-        '<figcaption>' + E.esc(img.alt || "") + '</figcaption></figure>';
-    }).join("") + "</div>";
+    return E.figureMarkup(item.images);
   }
 
   function renderPracticeRunner(s) {
@@ -311,8 +332,8 @@
 
     const subjectiveBox = item.subjective
       ? '<div class="subjective-box"><label class="field-label" for="subjectiveText">你的作答</label>' +
-        '<textarea class="input subjective-input" id="subjectiveText" rows="7" placeholder="写出你的判断依据与处置步骤；提交后本题为「已答未判」，可自评或等待人工评判。"' + (submitted ? " disabled" : "") + '>' + E.esc(item.answerText || "") + "</textarea>" +
-        '<div class="tiny muted">主观题不参与自动判分，也不进入错题集合，直到你自评或人工评判。</div></div>'
+        '<textarea class="input subjective-input" id="subjectiveText" rows="7" placeholder="写出你的判断依据与处置步骤；提交后本题记为「已答未判」，只能由你对照参考答案自评，原型不提供人工评判。"' + (submitted ? " disabled" : "") + '>' + E.esc(item.answerText || "") + "</textarea>" +
+        '<div class="tiny muted">主观题不参与自动判分，也不进入错题集合；提交后仅支持自评，原型没有教师或管理员人工评判。</div></div>'
       : "";
 
     const subjectiveFeedback = submitted && item.subjective
@@ -455,9 +476,7 @@
       const text = (item.answerText || "").trim();
       if (!text) { E.showToast("先写下你的作答，或跳过本题"); return; }
       item.answerText = text;
-      item.elapsed = Math.max(1, questionSeconds(s));
-      s.qElapsed = 0;
-      s.questionStartedAt = Date.now();
+      freezeQuestionTime(s, item);
       item.submitted = true;
       item.correct = null;
       item.graded = false;
@@ -478,9 +497,7 @@
       return;
     }
     if (!item.chosen.length) { E.showToast("先选择答案，或跳过本题"); return; }
-    item.elapsed = Math.max(1, questionSeconds(s));
-    s.qElapsed = 0;
-    s.questionStartedAt = Date.now();
+    freezeQuestionTime(s, item);
     item.correct = sameSet(item.chosen, item.answer);
     item.graded = true;
     item.submitted = true;
@@ -523,8 +540,9 @@
     const s = current();
     if (!s) return;
     if (s.index >= s.items.length - 1) { finishPractice(false); return; }
-    s.index += 1;
+    // 先结算离开的题，再移动题号；否则本次停留会被记到下一题。
     resetQuestionClock(s);
+    s.index += 1;
     E.save();
     renderRunner();
   }
@@ -532,8 +550,8 @@
   function prevPractice() {
     const s = current();
     if (!s || s.index === 0) return;
-    s.index -= 1;
     resetQuestionClock(s);
+    s.index -= 1;
     E.save();
     renderRunner();
   }
@@ -544,10 +562,10 @@
     const item = s.items[s.index];
     if (item.submitted) return;
     item.skipped = true;
-    item.elapsed = Math.max(1, questionSeconds(s));
+    freezeQuestionTime(s, item);
     E.saveNow();
     if (s.index >= s.items.length - 1) finishPractice(false);
-    else { s.index += 1; resetQuestionClock(s); E.save(); renderRunner(); }
+    else { resetQuestionClock(s); s.index += 1; E.save(); renderRunner(); }
   }
 
   function flagCurrent() {
@@ -617,6 +635,7 @@
       bankId: bankIds.length === 1 ? bankIds[0] : null,
       bankIds: bankIds,
       scope: s.scope || null,
+      planId: s.planId || null,
       planTaskId: s.planTaskId || null,
       planCredit: s.planCredit || null,
       snapshotFrozen: true,
@@ -626,6 +645,7 @@
           bankId: i.bankId || null,
           chapterId: i.chapterId || null,
           type: i.type,
+          subtype: i.subtype || null,
           chapter: i.chapter,
           bank: i.bank,
           bankName: i.bankName || "",
@@ -639,11 +659,13 @@
           answerText: i.answerText || "",
           correct: typeof i.correct === "boolean" ? i.correct : null,
           graded: Boolean(i.graded),
+          evaluator: i.evaluator || (i.subjective ? (i.graded ? "self" : null) : "auto"),
           submitted: Boolean(i.submitted),
           skipped: Boolean(i.skipped),
           flagged: Boolean(i.flagged),
           elapsed: i.elapsed || 0,
           explanation: i.explanation || "",
+          rubric: (i.rubric || []).slice(),
           material: i.material || "",
           images: (i.images || []).map(function (img) { return { src: img.src, alt: img.alt }; }),
           subjective: Boolean(i.subjective)
@@ -659,6 +681,7 @@
       preset: s.preset,
       recorded: s.record,
       sessionId: s.id,
+      planId: s.planId || null,
       taskId: s.planTaskId,
       qids: submitted.map(function (i) { return i.qid; }),
       count: submitted.length,
@@ -985,6 +1008,7 @@
       title = "基础模拟 · " + qs.length + " 题";
     }
     if (!qs.length) { E.showToast("没有可用题目"); return; }
+    const planTask = planTaskId ? E.findTask(planTaskId) : null;
     const items = qs.map(function (q) {
       const s = snapshotOf(q);
       return Object.assign(s, { chosen: [], flagged: false, spent: 0 });
@@ -1010,6 +1034,7 @@
       record: Boolean(record),
       countsForTrend: kind === "fixed" || kind === "quick",
       representative: kind === "fixed",
+      planId: planTask ? planTask.planId : null,
       planTaskId: planTaskId || null,
       planCredit: null,
       finished: false
@@ -1033,10 +1058,11 @@
       kind: "mock", paperKind: "retry-same", mode: "mock", preset: "retry-same",
       title: "原卷重考 · " + rec.title,
       bankId: rec.bankId || null, bankIds: (rec.bankIds || []).slice(), items: items, index: 0,
+      scope: rec.scope || { bankIds: (rec.bankIds || []).slice(), chapterIds: [], qids: items.map(function (i) { return i.qid; }) },
       startedAt: Date.now(), itemStartedAt: Date.now(), deadline: Date.now() + limitSec * 1000,
       durationSec: limitSec, pass: rec.pass, target: rec.target,
       record: false, countsForTrend: false, representative: false,
-      planTaskId: null, planCredit: null, sourceId: rec.id, finished: false
+      planId: null, planTaskId: null, planCredit: null, sourceId: rec.id, finished: false
     };
     E.state.sessions.mock = s;
     E.ui.summarySession = null;
@@ -1174,7 +1200,8 @@
         stem: item.stem, type: item.type,
         options: item.options.map(function (o) { return { key: o.key, text: o.text }; }),
         answer: item.answer.slice(), explanation: item.explanation,
-        chapter: item.chapter, bank: item.bank, source: item.source,
+        chapter: item.chapter, chapterLabel: item.chapterLabel || item.chapter,
+        bank: item.bank, source: item.source,
         version: item.version, difficulty: item.difficulty,
         material: item.material || "", images: item.images || [],
         chosen: (item.chosen || []).slice(), correct: correct,
@@ -1185,9 +1212,10 @@
     const answeredCount = items.filter(function (i) { return i.answered; }).length;
     const sectionsMap = {};
     items.forEach(function (item) {
-      if (!sectionsMap[item.chapter]) sectionsMap[item.chapter] = { name: item.chapter, count: 0, correct: 0 };
-      sectionsMap[item.chapter].count += 1;
-      if (item.correct) sectionsMap[item.chapter].correct += 1;
+      const label = item.chapterLabel || item.chapter;
+      if (!sectionsMap[label]) sectionsMap[label] = { name: label, count: 0, correct: 0 };
+      sectionsMap[label].count += 1;
+      if (item.correct) sectionsMap[label].correct += 1;
     });
     const kind = s.paperKind || paperKind(s.preset);
     const record = {
@@ -1213,6 +1241,8 @@
       recorded: Boolean(s.record),
       bankId: s.bankId,
       bankIds: (s.bankIds || []).slice(),
+      scope: s.scope || { bankIds: (s.bankIds || []).slice(), chapterIds: [], qids: items.map(function (i) { return i.qid; }) },
+      planId: s.planId || null,
       planTaskId: s.planTaskId || null,
       planCredit: null,
       sections: Object.keys(sectionsMap).map(function (k) { return sectionsMap[k]; }),
@@ -1236,6 +1266,7 @@
         preset: kind,
         recorded: Boolean(s.record),
         sessionId: record.id,
+        planId: s.planId || null,
         taskId: s.planTaskId,
         qids: items.filter(function (item) { return item.answered; }).map(function (item) { return item.qid; }),
         count: answeredCount,
@@ -1272,6 +1303,7 @@
       if (c.reason === "missing-task") return "计划任务已不存在，本次未抵扣";
       if (c.reason === "no-match") return "未匹配到计划任务，本次只记学习记录";
       if (c.reason === "not-recorded") return "本次不计入学习记录，计划任务未抵扣";
+      if (c.reason === "archived-plan") return "该任务属于已归档的旧计划；成绩保留，但不抵扣当前计划";
       return "";
     }
     return "";
@@ -1396,6 +1428,7 @@
       timed: false,
       minutes: 15,
       record: record,
+      planId: opts.planId || null,
       planTaskId: opts.planTaskId || null,
       taskId: opts.taskId || null,
       snapshotItems: opts.items || null,
@@ -1457,12 +1490,13 @@
           const list = [];
           ids.forEach(function (id) {
             const bank = E.bankById(id);
-            if (bank) bank.chapters.forEach(function (c) { list.push(c); });
+            if (bank) bank.chapters.forEach(function (c) { list.push({ chapter: c, bank: bank }); });
           });
-          chapterSel.innerHTML = '<option value="all">全部章节</option>' + list.map(function (c) {
-            return '<option value="' + c.id + '">' + E.esc(c.name) + "</option>";
+          chapterSel.innerHTML = '<option value="all">全部章节</option>' + list.map(function (item) {
+            const prefix = ids.length > 1 ? E.esc(item.bank.short) + " · " : "";
+            return '<option value="' + item.chapter.id + '">' + prefix + E.esc(item.chapter.name) + "</option>";
           }).join("");
-          chapterSel.value = list.some(function (c) { return c.id === prev; }) ? prev : "all";
+          chapterSel.value = list.some(function (item) { return item.chapter.id === prev; }) ? prev : "all";
         }
         function readControls(dirty) {
           const c = cfgNow();
@@ -1616,6 +1650,7 @@
       timed: false,
       record: cfg.record !== false,
       title: title || "专项练习",
+      planId: cfg.planId || null,
       planTaskId: cfg.planTaskId || null
     });
   }
@@ -1636,7 +1671,7 @@
       startPractice({
         preset: cfg.preset, scope: scope,
         items: items, mode: "recite", feedback: "instant", timed: false,
-        record: false, title: "快速背题 · " + items.length + " 题", planTaskId: cfg.planTaskId
+        record: false, title: "快速背题 · " + items.length + " 题", planId: cfg.planId || null, planTaskId: cfg.planTaskId
       });
       return;
     }
@@ -1652,6 +1687,7 @@
       type: cfg.type,
       difficulty: cfg.difficulty,
       title: (E.PRESET_LABEL[cfg.preset] || "练习") + " · " + items.length + " 题" + (cfg.record ? "" : " · 临时"),
+      planId: cfg.planId || null,
       planTaskId: cfg.planTaskId
     });
   }
@@ -1676,6 +1712,7 @@
         scope: { bankIds: Array.from(new Set(items.map(function (i) { return i.bankId; }))), chapterIds: [], qids: items.map(function (i) { return i.qid; }) },
         items: items, mode: "practice", feedback: "instant", record: true,
         title: (E.PRESET_LABEL[preset] || "练习") + " · " + items.length + " 题",
+        planId: opts.planId || null,
         planTaskId: opts.planTaskId
       });
       return;
@@ -1687,7 +1724,7 @@
       const qids = opts.count ? rec.qids.slice(0, opts.count) : rec.qids;
       if (!qids.length) { E.showToast("当前没有可推荐的题目"); return; }
       const items = qids.map(function (id) { return itemFromQuestion(E.qById(id)); });
-      startPractice({ preset: "today", scope: { bankIds: banks, chapterIds: [], qids: qids }, items: items, mode: "practice", feedback: "instant", record: true, title: "今日推荐 · " + items.length + " 题", planTaskId: opts.planTaskId });
+      startPractice({ preset: "today", scope: { bankIds: banks, chapterIds: [], qids: qids }, items: items, mode: "practice", feedback: "instant", record: true, title: "今日推荐 · " + items.length + " 题", planId: opts.planId || null, planTaskId: opts.planTaskId });
       return;
     }
     if (preset === "sequential") {
@@ -1695,7 +1732,7 @@
       const seq = E.seqInfo(bankId);
       if (!seq.list.length) { E.showToast("本题库已按顺序完成一轮"); return; }
       const items = seq.list.slice(0, opts.count || Math.min(100, seq.list.length)).map(function (q) { return itemFromQuestion(q); });
-      startPractice({ preset: "sequential", scope: { bankIds: [bankId], chapterIds: [], qids: items.map(function (i) { return i.qid; }) }, items: items, mode: "practice", feedback: "instant", record: true, title: "顺序通刷 · " + items.length + " 题 · 连续", planTaskId: opts.planTaskId });
+      startPractice({ preset: "sequential", scope: { bankIds: [bankId], chapterIds: [], qids: items.map(function (i) { return i.qid; }) }, items: items, mode: "practice", feedback: "instant", record: true, title: "顺序通刷 · " + items.length + " 题 · 连续", planId: opts.planId || null, planTaskId: opts.planTaskId });
       return;
     }
     if (preset === "due" || preset === "wrong" || preset === "weak") {
@@ -1708,6 +1745,7 @@
         scope: { bankIds: scope.bankIds, chapterIds: [], qids: items.map(function (i) { return i.qid; }) },
         items: items, mode: "practice", feedback: "instant", record: true,
         title: (E.PRESET_LABEL[preset] || "复习") + " · " + items.length + " 题",
+        planId: opts.planId || null,
         planTaskId: opts.planTaskId
       });
       return;
@@ -1792,6 +1830,11 @@
 
   function handleAction(action, el) {
     const id = el.dataset.id;
+    const needsEdit = /^(new-question|edit-question|edit-draft|delete-draft|save-question|save-draft|restore-version|open-import|import-)/.test(action);
+    if (needsEdit && !E.can("edit")) {
+      E.showToast("当前是成员（只读）权限预览：编辑、导入和版本恢复需要编辑者或所有者；正式产品由服务端判定权限");
+      return;
+    }
     switch (action) {
       case "collapse": {
         const app = document.getElementById("app");
@@ -2077,28 +2120,43 @@
         const version = Number(el.dataset.version);
         const entry = (E.state.versions[id] || []).find(function (v) { return v.version === version; });
         if (!q || !entry) break;
-        E.state.versions[id].push({
-          version: q.version, date: E.TODAY, stem: q.stem, options: q.options,
-          answer: q.answer.slice(), explanation: q.explanation,
-          type: q.type, difficulty: q.difficulty, bankId: q.bankId, chapterId: q.chapterId,
-          note: "恢复前版本"
-        });
         const bankId = entry.bankId && E.bankById(entry.bankId) ? entry.bankId : q.bankId;
         const bank = E.bankById(bankId);
         const chapterId = entry.chapterId && bank.chapters.some(function (c) { return c.id === entry.chapterId; }) ? entry.chapterId : q.chapterId;
         const options = (entry.options || []).map(function (o) { return { key: o.key, text: o.text }; });
         const keys = options.map(function (o) { return o.key; });
-        const answer = (entry.answer || []).filter(function (a) { return keys.indexOf(a) !== -1; });
-        if (!options.length || !answer.length) { E.showToast("这个旧版本缺少可用的选项或答案，无法恢复"); break; }
-        let type = entry.type || q.type;
-        if (options.length === 2 && options[0].text === "正确" && options[1].text === "错误") type = "judge";
-        else if (answer.length > 1) type = "multiple";
-        else if (type === "judge") type = "single";
+        const type = entry.type || q.type;
+        const subjective = E.isSubjectiveType(type);
+        if (!subjective) {
+          const answer = (entry.answer || []).filter(function (a) { return keys.indexOf(a) !== -1; });
+          if (!options.length || !answer.length) { E.showToast("这个旧版本缺少可用的选项或答案，无法恢复"); break; }
+        }
+        let finalType = type;
+        if (!subjective) {
+          if (options.length === 2 && options[0].text === "正确" && options[1].text === "错误") finalType = "judge";
+          else if ((entry.answer || []).length > 1) finalType = "multiple";
+          else if (finalType === "judge") finalType = "single";
+        }
+        // 校验通过后才记录“恢复前版本”，失败不写入任何快照或版本号。
+        const restoreSnap = E.versionSnapshot(q);
+        restoreSnap.note = "恢复前版本";
+        E.state.versions[id].push(restoreSnap);
         q.bankId = bankId; q.chapterId = chapterId;
-        q.type = type; q.difficulty = entry.difficulty || q.difficulty;
-        q.stem = entry.stem; q.options = options; q.answer = answer; q.explanation = entry.explanation;
+        q.type = finalType;
+        q.subtype = entry.subtype || (finalType === "fill" ? "fill" : (finalType === "essay" || finalType === "subjective" ? "essay" : null));
+        q.difficulty = entry.difficulty || q.difficulty;
+        q.stem = entry.stem;
+        q.options = options;
+        q.answer = (entry.answer || []).slice();
+        q.explanation = entry.explanation || "";
+        q.material = entry.material || "";
+        q.images = (entry.images || []).map(function (img) { return { src: img.src, alt: img.alt }; });
+        q.rubric = (entry.rubric || []).slice();
+        q.tags = (entry.tags || []).slice();
+        q.source = entry.source || q.source || "";
+        q.subjective = subjective;
         q.version += 1;
-        E.saveNow(); E.closeModal(); E.renderBank(); E.showToast("已恢复旧版本并生成第 " + q.version + " 版；历史与模考记录不变");
+        E.saveNow(); E.closeModal(); E.renderBank(); E.showToast("已恢复旧版本全部字段并生成第 " + q.version + " 版；历史作答与模考记录不变");
         break;
       }
       case "import-parse": E.parseImportWorkspace(); break;
@@ -2211,6 +2269,26 @@
         break;
       }
       case "invite-info": toastInfo("邀请暂未开放，成员和角色只保存在本机"); break;
+      case "open-lightbox": {
+        const box = document.getElementById("lightbox");
+        const img = document.getElementById("lightboxImg");
+        const cap = document.getElementById("lightboxAlt");
+        if (!box || !img) break;
+        img.src = el.dataset.src || "";
+        img.alt = el.dataset.alt || "";
+        if (cap) cap.textContent = el.dataset.alt || "";
+        if (typeof box.showModal === "function") box.showModal();
+        else box.setAttribute("open", "open");
+        break;
+      }
+      case "close-lightbox": {
+        const box = document.getElementById("lightbox");
+        if (box && (box.open || box.hasAttribute("open"))) {
+          if (typeof box.close === "function") box.close();
+          else box.removeAttribute("open");
+        }
+        break;
+      }
       case "ai-info": toastInfo("AI 讲解暂未开放；刷题、复习和模考都可正常使用。"); break;
       case "profile-due": startPreset("due"); break;
       case "profile-chapter": startChapter(el.dataset.bank, el.dataset.chapter); break;
@@ -2229,7 +2307,7 @@
       case "profile-mock": E.navigate("mock"); break;
       case "plan-create": {
         if (!E.goalActive()) { E.showToast("先设置考试目标，才能生成计划"); break; }
-        E.state.plan = { start: E.TODAY, budget: E.ui.planBudget || 60, paused: false, days: [] };
+        E.state.plan = { planId: E.nextId("plan"), revision: 1, start: E.TODAY, budget: E.ui.planBudget || 60, paused: false, days: [] };
         E.ensurePlan();
         E.saveNow(); E.renderPlan(); E.showToast("学习计划已生成，可随时暂停或调整");
         break;
@@ -2246,11 +2324,18 @@
           E.saveNow();
         }
         if (task.preset === "mock") { openMockConfig("fixed", task.id); break; }
-        const remaining = E.taskRemaining(task);
+        if (E.taskInvalid(task)) {
+          E.showToast("任务里冻结的题目已被删除或排除，当前没有可开始的题；请重新安排计划");
+          break;
+        }
+        const remaining = E.taskEffectiveRemaining(task);
+        const unavailable = E.taskUnavailable(task);
         if (!remaining) { E.showToast("这个任务已经完成"); break; }
         const cands = E.taskCandidates(task).slice(0, remaining);
         if (!cands.length) { E.showToast("计划范围内已没有剩余题目，可以标记完成或重新安排"); break; }
+        if (unavailable.length) E.showToast("有 " + unavailable.length + " 道计划题已被删除或排除，本次只练可用的 " + cands.length + " 题");
         startPreset(task.preset, {
+          planId: task.planId || (E.state.plan && E.state.plan.planId) || null,
           planTaskId: task.id,
           taskId: task.id,
           count: cands.length,
@@ -2386,8 +2471,8 @@
       case "practice-card": {
         const s = current();
         if (!s || s.kind !== "practice") break;
-        s.index = Math.max(0, Math.min(s.items.length - 1, Number(el.dataset.index)));
         resetQuestionClock(s);
+        s.index = Math.max(0, Math.min(s.items.length - 1, Number(el.dataset.index)));
         E.closeModal(); E.saveNow(); renderRunner();
         break;
       }
@@ -2651,11 +2736,34 @@
       if (s && s.kind === "practice" && !s.finished) pauseTimer(s);
       E.saveNow();
     });
+    // 练习只计活跃时间：切到后台即暂停；模考仍按墙钟倒计时，不暂停。
+    document.addEventListener("visibilitychange", function () {
+      const s = current();
+      if (!s || s.kind !== "practice" || s.finished) return;
+      if (document.hidden) pauseTimer(s);
+      else if (!runner.hidden) resumeTimer(s);
+      E.saveNow();
+    });
     const modal = document.getElementById("modal");
     modal.addEventListener("click", function (event) {
       if (event.target === modal) E.closeModal();
     });
     modal.addEventListener("cancel", function (event) { event.preventDefault(); E.closeModal(); });
+    const lightbox = document.getElementById("lightbox");
+    if (lightbox) {
+      lightbox.addEventListener("click", function (event) {
+        if (event.target === lightbox) lightbox.close();
+      });
+      // Esc：显式关闭，避免不同浏览器对 dialog 默认取消行为不一致。
+      lightbox.addEventListener("cancel", function (event) {
+        event.preventDefault();
+        lightbox.close();
+      });
+      lightbox.addEventListener("close", function () {
+        const img = document.getElementById("lightboxImg");
+        if (img) img.removeAttribute("src");
+      });
+    }
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
@@ -2670,4 +2778,9 @@
   E.renderRunner = renderRunner;
   E.finishMock = finishMock;
   E.commitIncomplete = commitIncomplete;
+  // 计时语义的可验证入口：练习只算活跃时间，模考按墙钟。
+  E.pausePracticeTimer = pauseTimer;
+  E.resumePracticeTimer = resumeTimer;
+  E.practiceQuestionSeconds = questionSeconds;
+  E.sessionActiveSeconds = activeSeconds;
 })();

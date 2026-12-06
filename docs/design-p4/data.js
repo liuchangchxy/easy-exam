@@ -240,13 +240,17 @@
 
   /* 扩展字段：图片题、长材料题、主观题、稳定顺序。数据与渲染分离，便于正式实现时替换为后端字段。 */
   const EXTRA = {
-    q142: { images: [{ src: diagram("edge"), alt: "临边作业面防护栏杆示意图：只有上杆和立杆，缺少中杆与挡脚板" }] },
+    q61: { tags: ["触电", "电流路径"] },
+    q123: { tags: ["动火作业", "作业许可"] },
+    q131: { tags: ["心肺复苏", "现场急救"] },
+    q142: { tags: ["临边防护", "防护栏杆"], images: [{ src: diagram("edge"), alt: "临边作业面防护栏杆示意图：只有上杆和立杆，缺少中杆与挡脚板" }] },
     q143: {
+      tags: ["安全带", "个体防护"],
       material: "某 220 kV 变电站扩建工程要求高处作业人员使用全身式安全带。班前会上，工作负责人说明当天作业内容包括 8 m 平台组塔、临边材料转运和脚手架拆除。检查发现：作业人员甲的安全带织带有一处明显割伤，未做处理；作业人员乙把挂点选在脚手架的移动横杆上；作业人员丙在 8 m 平台作业，挂点位于腰部以上，并在使用前逐项检查了织带、卡扣和缓冲包。现场风速为 4 级，天气晴，地面设置了警戒区，但警戒区边缘堆放了待转运的钢管。作业过程中，一名材料员为图方便从警戒区外侧穿过，被现场安全员劝离。",
       images: [{ src: diagram("ppe"), alt: "安全带高挂低用示意图：挂点高于腰部并固定在牢固结构上" }]
     },
-    q144: { subjective: true, rubric: ["现场安全判断", "呼救与报警", "避免二次损伤", "止血与心肺复苏", "警戒与交接"] },
-    q145: { longExplanation: true }
+    q144: { tags: ["应急处置", "高处坠落"], subjective: true, rubric: ["现场安全判断", "呼救与报警", "避免二次损伤", "止血与心肺复苏", "警戒与交接"] },
+    q145: { tags: ["电气火灾", "配电箱"], longExplanation: true }
   };
 
   function buildQuestions() {
@@ -366,10 +370,12 @@
       chapterId: q.chapterId,
       stem: q.stem,
       type: q.type,
+      subtype: q.subtype || (q.type === "fill" ? "fill" : (q.type === "essay" || q.type === "subjective" ? "essay" : null)),
       options: q.options.map(function (o) { return { key: o.key, text: o.text }; }),
       answer: q.answer.slice(),
       explanation: q.explanation,
       chapter: chapter ? chapter.name : "",
+      chapterLabel: chapter && bank ? bank.short + " · " + chapter.name : (chapter ? chapter.name : ""),
       bank: bank ? bank.short : "",
       bankName: bank ? bank.name : "",
       source: q.source,
@@ -378,7 +384,7 @@
       order: q.order,
       material: q.material || "",
       images: (q.images || []).map(function (img) { return { src: img.src, alt: img.alt }; }),
-      subjective: Boolean(q.subjective),
+      subjective: Boolean(q.subjective) || q.type === "subjective" || q.type === "essay" || q.type === "fill",
       rubric: (q.rubric || []).slice()
     };
   }

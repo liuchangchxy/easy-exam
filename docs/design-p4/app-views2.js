@@ -17,11 +17,7 @@
     return scope.bankIds.map(function (id) { const b = E.bankById(id); return b ? b.short : id; }).join(" + ");
   }
   function mockInScope(m, scope) {
-    const ids = (scope && scope.bankIds) || [];
-    if (!ids.length) return true;
-    if (m.bankId) return ids.indexOf(m.bankId) !== -1;
-    if (m.bankIds && m.bankIds.length) return m.bankIds.some(function (id) { return ids.indexOf(id) !== -1; });
-    return true;
+    return E.mockComparable(m, scope);
   }
   function measuredStats(kind, scopeArg) {
     const scope = scopeArg || currentScope();
@@ -160,6 +156,7 @@
       else if (credit.status === "partial") creditNote = "本卷给关联计划任务记了部分进度（" + credit.completed + " / " + credit.requested + " 题），还差 " + (credit.requested - credit.completed) + " 题。";
       else if (credit.reason === "not-recorded") creditNote = "本卷未写入学习记录，因此没有抵扣计划任务。";
       else if (credit.reason === "missing-task") creditNote = "关联的计划任务已不存在，本卷没有抵扣任何任务。";
+      else if (credit.reason === "archived-plan") creditNote = "关联任务属于已归档的旧计划；本卷成绩保留，但不抵扣当前计划。";
       else creditNote = "关联计划任务未抵扣：" + (credit.reason || "没有匹配的作答") + "。";
     }
 
@@ -175,9 +172,7 @@
         '<span class="badge ' + (item.correct ? "badge-ok" : "badge-bad") + '">' + (item.correct ? "正确" : item.chosen && item.chosen.length ? "错误" : "未答") + "</span></button>" +
         '<div class="q-review-detail">' +
           (item.material ? '<div class="material-body">' + E.esc(item.material) + "</div>" : "") +
-          (item.images && item.images.length ? '<div class="q-figures">' + item.images.map(function (img, i2) {
-            return '<figure class="q-figure"><img src="' + img.src + '" alt="' + E.esc(img.alt || ("题目配图 " + (i2 + 1))) + '" loading="lazy"><figcaption>' + E.esc(img.alt || "") + "</figcaption></figure>";
-          }).join("") + "</div>" : "") +
+          (item.images && item.images.length ? E.figureMarkup(item.images) : "") +
           '<div class="options">' + item.options.map(function (o) {
             return '<div class="opt' + (item.answer.indexOf(o.key) !== -1 ? " is-correct" : "") + (item.chosen && item.chosen.indexOf(o.key) !== -1 && item.answer.indexOf(o.key) === -1 ? " is-picked-bad" : "") + '"><b>' + o.key + ".</b> " + E.esc(o.text) +
               (item.answer.indexOf(o.key) !== -1 ? " · 正确" : item.chosen && item.chosen.indexOf(o.key) !== -1 ? " · 你选了" : "") + "</div>";
@@ -260,7 +255,8 @@
     if (!diag.length) diag.push({ kind: "clean", title: "当前没有明显失分口", desc: "到期、错题与薄弱都已清空，可以做一次模考看看稳定性。", value: 0, unit: "项", act: "profile-mock" });
 
     const chapterRows = chapters.map(function (c) {
-      return '<div class="ch-row"><div class="top"><span>' + E.esc(c.name) + '</span><span class="n">' + (c.attempts ? c.accuracy + "% · " + c.attempts + " 次" : "未作答") + '</span></div><div class="bar"><i style="width:' + c.coverage + '%"></i></div><div class="pct">' + c.covered + "/" + c.total + "</div></div>";
+      const prefix = (scope.bankIds || []).length === 1 ? "" : c.bankName + " · ";
+      return '<div class="ch-row"><div class="top"><span>' + E.esc(prefix + c.name) + '</span><span class="n">' + (c.attempts ? c.accuracy + "% · " + c.attempts + " 次" : "未作答") + '</span></div><div class="bar"><i style="width:' + c.coverage + '%"></i></div><div class="pct">' + c.covered + "/" + c.total + "</div></div>";
     }).join("");
 
     stage.innerHTML =
@@ -299,7 +295,7 @@
       '<aside class="home-side">' +
         '<section class="panel weak-list"><div class="section-head"><div><div class="section-title">章节正确率</div><div class="section-note">正确率和覆盖分开看；正确率低不等于你标记过薄弱。</div></div></div>' +
           '<div class="chapter-bars">' + chapterRows + "</div></section>" +
-        '<section class="panel recent-mock"><div class="section-head"><div><div class="section-title">模考趋势</div><div class="section-note">' + (measured.count ? "基础模拟 " + measured.count + " 次 · 平均 " + measured.avg + " 分 · 快速测评单列" : "还没有基础模拟成绩") + "</div></div></div>" +
+        '<section class="panel recent-mock"><div class="section-head"><div><div class="section-title">模考趋势</div><div class="section-note">' + (measured.count ? "基础模拟 " + measured.count + " 次 · 平均 " + measured.avg + " 分 · 快速测评单列" : "还没有基础模拟成绩") + " · 只比较完全相同的题库范围</div></div></div>" +
           (bankMocks.length ? bankMocks.slice(0, 5).map(function (m) {
             return '<button class="recent-line" data-act="report" data-id="' + m.id + '"><span class="l"><span class="t" style="display:block">' + E.cnDate(m.date) + " · " + E.esc(m.title) + '</span><span class="d" style="display:block">' + (activeGoal ? (m.score >= m.pass ? "达线" : "未达线") : "未设目标") + " · " + E.minutesText(m.durationSec) + (m.countsForTrend === false ? " · 不计入趋势" : m.kind === "quick" ? " · 快速测评单列" : "") + '</span></span><span class="score">' + m.score + "<span> / " + m.total + "</span></span></button>";
           }).join("") : '<div class="tiny muted">完成模考后显示趋势。</div>') +
@@ -362,8 +358,11 @@
     const allCount = E.allTasks().length;
     const todayTasks = E.taskForDate(E.TODAY);
     const todayDone = todayTasks.filter(function (t) { return t.status === "done"; }).length;
-    const nextTask = todayTasks.find(function (t) { return t.status === "todo" || t.status === "partial" || t.status === "skipped"; });
+    const nextTask = todayTasks.find(function (t) {
+      return (t.status === "todo" || t.status === "partial" || t.status === "skipped") && !E.taskInvalid(t);
+    });
     const actualSeconds = E.planActualSeconds();
+    const planHistory = E.state.planHistory || [];
     const activeDays = plan.days.filter(function (d) { return d.date >= E.TODAY; });
     const lastDate = plan.days.length ? plan.days[plan.days.length - 1].date : E.TODAY;
 
@@ -377,9 +376,11 @@
 
     const taskRows = tasks.map(function (t) {
       const isPast = selected.date < E.TODAY;
-      const canStart = t.status !== "done" && !plan.paused;
+      const invalid = E.taskInvalid(t);
+      const unavailable = E.taskUnavailable(t);
+      const canStart = t.status !== "done" && !plan.paused && !invalid;
       const progress = t.progress || { count: 0, seconds: 0 };
-      const remaining = E.taskRemaining(t);
+      const remaining = E.taskEffectiveRemaining(t);
       const progressText = progress.count
         ? "已做 " + progress.count + " / " + t.requestedCount + " 题" + (progress.seconds ? " · " + E.minutesText(progress.seconds) : "")
         : "预计 " + t.minutes + " 分钟 · " + t.requestedCount + " 题";
@@ -389,9 +390,11 @@
           '<div class="s"><span' + (t.status === "partial" ? ' class="warn"' : "") + ">" + progressText + "</span>" +
           (t.status === "partial" ? '<span class="warn">还差 ' + remaining + " 题，可继续" : "") +
           (t.status === "skipped" ? '<span class="warn">已跳过，可恢复</span>' : "") + (isPast && t.status === "todo" ? '<span class="warn">还没做 · 可以补做</span>' : "") +
+          (unavailable.length ? '<span class="warn">' + unavailable.length + " 道计划题已被删除或排除，不会替换成别的题</span>" : "") +
+          (invalid ? '<span class="warn">冻结题目当前都不可用；请重新安排计划</span>' : "") +
           (t.overBudget ? '<span class="warn">单项任务已超过当天可用时间，已明确标出</span>' : "") + "</div></div>" +
         '<div class="side"><span class="time">' + (t.status === "done" ? t.requestedCount : remaining) + " / " + t.requestedCount + " 题</span>" +
-          (canStart ? '<button class="btn btn-primary btn-sm" data-act="task-start" data-id="' + t.id + '" data-preset="' + t.preset + '">' + (t.status === "partial" ? "继续 · 剩 " + remaining : isPast ? "补做" : t.status === "skipped" ? "恢复并做" : "开始") + "</button>" : t.status === "done" ? '<span class="badge badge-ok">已完成</span>' : '<span class="badge">已暂停</span>') +
+          (canStart ? '<button class="btn btn-primary btn-sm" data-act="task-start" data-id="' + t.id + '" data-preset="' + t.preset + '">' + (t.status === "partial" ? "继续 · 剩 " + remaining : isPast ? "补做" : t.status === "skipped" ? "恢复并做" : "开始") + "</button>" : t.status === "done" ? '<span class="badge badge-ok">已完成</span>' : invalid ? '<span class="badge badge-warn">暂不可用</span>' : '<span class="badge">已暂停</span>') +
           '<button class="link-btn" data-act="' + (t.status === "done" ? "task-toggle" : "task-skip") + '" data-id="' + t.id + '">' + (t.status === "done" ? "撤销完成" : t.status === "skipped" ? "恢复" : "跳过") + "</button>" +
         "</div></div>";
     }).join("");
@@ -423,7 +426,12 @@
           '<div class="row" style="justify-content:space-between"><span class="muted tiny">及格 / 目标</span><span class="mono">' + goal.pass + " / " + goal.target + "</span></div>" +
           '<div class="row" style="justify-content:space-between"><span class="muted tiny">最近模考</span><span class="mono">' + (measuredRecent(scope) ? measuredRecent(scope).score + " / 100" : "还没有") + "</span></div>" +
           '<div class="note">' + E.icon("alert") + "<span>一次高分不会自动降低后面的任务量；等多次成绩稳定后，再减少投入。</span></div>" +
-        "</section></aside></div>";
+        "</section>" +
+        (planHistory.length ? '<section class="panel panel-pad"><div class="section-title">历史计划</div><div class="tiny muted">切换目标或关闭目标时，旧计划原样归档；旧计划的题目与用时不会算进当前计划。</div>' +
+          planHistory.slice(0, 3).map(function (h) {
+            return '<div class="row" style="justify-content:space-between;gap:8px"><span class="tiny muted">' + E.cnDate((h.archivedAt || "").slice(0, 10) || h.start) + " · " + (h.archiveReason === "goal-changed" ? "目标变更" : h.archiveReason === "goal-disabled" ? "关闭目标" : "已归档") + '</span><span class="mono tiny">' + ((h.days || []).reduce(function (n, d) { return n + d.tasks.length; }, 0)) + " 项 · " + Math.round((h.actualSeconds || 0) / 60) + " 分</span></div>";
+          }).join("") + "</section>" : "") +
+        "</aside></div>";
 
     on("[data-plan-day]", "click", function () { E.ui.planDay = Number(this.dataset.planDay); renderPlan(); });
     on("[data-plan-budget]", "click", function () {

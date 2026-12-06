@@ -172,7 +172,7 @@ async function main() {
       //    a session carrying a taskId binds that task even when its date is in the past.
       const t = E.makeTask({ id: 't-test', type: '错题巩固', preset: 'wrong', date: __p4.day(-3), qids: ['q1', 'q2', 'q3'], requestedCount: 3 });
       const pastDay = { date: __p4.day(-3), phase: E.phaseForDate(__p4.day(-3)), tasks: [t] };
-      E.state.plan = { start: E.TODAY, budget: 45, paused: false, days: [pastDay] };
+      E.state.plan = { planId: t.planId, start: E.TODAY, budget: 45, paused: false, days: [pastDay] };
       const first = E.applyLearningToPlan({ taskId: 't-test', sessionId: 'sess-a', recorded: false, qids: ['q1', 'q2', 'q99'] });
       const second = E.applyLearningToPlan({ taskId: 't-test', sessionId: 'sess-a', recorded: false, qids: ['q3'] });
       const capped = t.completedQids.length === 2 && first.credited === 2 && second.reason === 'already' && second.credited === 0;
@@ -231,12 +231,15 @@ async function main() {
       E.resetPlanFuture();
       const again = first ? E.findTask(first.id) : null;
       const kept = !first || (again && again.status === 'done' && (again.completedQids || []).length === (first.completedQids || []).length);
-      // 10. plan actual seconds only counts linked sessions.
+      // 10. plan actual seconds only counts sessions bound to the current planId.
+      const pid = E.state.plan.planId;
       E.state.practiceHistory = [
-        { id: 'h1', planTaskId: 't-1', durationSec: 600 },
-        { id: 'h2', planTaskId: null, durationSec: 999 }
+        { id: 'h1', planId: pid, planTaskId: 't-1', durationSec: 600 },
+        { id: 'h2', planId: pid, planTaskId: null, durationSec: 999 },
+        { id: 'h3', planId: 'plan-old', planTaskId: 't-1', durationSec: 777 },
+        { id: 'h4', planTaskId: 't-1', durationSec: 555 }
       ];
-      E.state.mockHistory = E.state.mockHistory.map(m => Object.assign({}, m, { planTaskId: null }));
+      E.state.mockHistory = E.state.mockHistory.map(m => Object.assign({}, m, { planId: pid, planTaskId: null }));
       const secs = E.planActualSeconds();
       return [
         ['P8', 'future plan not silently rebuilt', stable],
