@@ -13,51 +13,62 @@
     const y = b.slice().sort().join("");
     return x === y;
   }
+  function snapshotItem(q) {
+    return E.D.snapshotOf(q);
+  }
   function itemFromQuestion(q) {
-    return {
-      qid: q.id,
-      stem: q.stem,
-      type: q.type,
-      options: q.options.map(function (o) { return { key: o.key, text: o.text }; }),
-      answer: q.answer.slice(),
-      explanation: q.explanation,
-      chapter: E.chapterOf(q) ? E.chapterOf(q).name : "",
-      bank: E.bankOf(q) ? E.bankOf(q).short : "",
-      source: q.source,
-      version: q.version,
-      difficulty: q.difficulty,
+    const s = snapshotItem(q);
+    return Object.assign(s, {
       chosen: [],
       submitted: false,
       correct: null,
+      graded: false,
+      answerText: "",
+      selfEval: null,
       elapsed: 0,
       flagged: false,
       skipped: false,
       rated: null
-    };
+    });
   }
   function itemFromSnapshot(s) {
     return {
       qid: s.qid,
+      bankId: s.bankId || null,
+      chapterId: s.chapterId || null,
       stem: s.stem,
       type: s.type,
-      options: s.options.map(function (o) { return { key: o.key, text: o.text }; }),
-      answer: s.answer.slice(),
+      options: (s.options || []).map(function (o) { return { key: o.key, text: o.text }; }),
+      answer: (s.answer || []).slice(),
       explanation: s.explanation || "",
-      chapter: s.chapter,
-      bank: s.bank,
-      source: s.source,
-      version: s.version,
-      difficulty: s.difficulty,
-      chosen: [],
-      submitted: false,
-      correct: null,
-      elapsed: 0,
-      flagged: false,
-      skipped: false,
+      chapter: s.chapter || "",
+      bank: s.bank || "",
+      bankName: s.bankName || "",
+      source: s.source || "",
+      version: s.version || 1,
+      difficulty: s.difficulty || "",
+      material: s.material || "",
+      images: (s.images || []).map(function (img) { return { src: img.src, alt: img.alt }; }),
+      subjective: Boolean(s.subjective) || s.type === "subjective",
+      rubric: (s.rubric || []).slice(),
+      order: s.order,
+      chosen: (s.chosen || []).slice(),
+      submitted: Boolean(s.submitted),
+      correct: typeof s.correct === "boolean" ? s.correct : null,
+      graded: Boolean(s.graded),
+      answerText: s.answerText || "",
+      selfEval: s.selfEval || null,
+      elapsed: s.elapsed || 0,
+      flagged: Boolean(s.flagged),
+      skipped: Boolean(s.skipped),
       rated: null
     };
   }
   function snapshotOf(q) { return window.EasyExamData.snapshotOf(q); }
+  function todayString(t) {
+    const d = new Date(t);
+    return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+  }
 
   function openRunner() {
     runner.hidden = false;
@@ -137,18 +148,14 @@
   }
 
   /* --------------------------------------------------------------- sessions */
-  function scopeSignature(cfg) {
-    const ids = (cfg.items || []).map(function (item) { return item.qid; }).slice().sort().join(",");
-    return [cfg.preset || "custom", cfg.bankId || "", cfg.mode || "practice",
-      cfg.feedback || "instant", cfg.record === false ? "temp" : "record",
-      cfg.planTaskId || "", ids].join("|");
+  function sessionKeyOf(cfg) {
+    return E.sessionKey(cfg);
   }
 
   function conflictFor(cfg) {
-    const key = scopeSignature(cfg);
+    const key = sessionKeyOf(cfg);
     return E.practiceSessions().find(function (s) {
-      if (s.scopeKey) return s.scopeKey === key;
-      return s.preset === cfg.preset && s.bankId === cfg.bankId && s.mode === cfg.mode && s.feedback === cfg.feedback;
+      return s.scopeKey === key;
     });
   }
 
@@ -170,13 +177,16 @@
       E.ui._conflictSessionId = existing.id;
       return;
     }
+    const scope = cfg.scope || { bankIds: cfg.bankIds || [], chapterIds: [], qids: cfg.qids || null };
     const s = {
-      id: "ps-" + Date.now(),
+      id: E.nextId("ps"),
       kind: "practice",
       mode: cfg.mode || "practice",
       preset: cfg.preset || "custom",
       title: cfg.title || (E.PRESET_LABEL[cfg.preset] || "练习"),
-      bankId: cfg.bankId || E.state.goal.bankId,
+      bankId: (scope.bankIds && scope.bankIds.length === 1) ? scope.bankIds[0] : null,
+      bankIds: (scope.bankIds || []).slice(),
+      scope: scope,
       items: cfg.items,
       index: 0,
       startedAt: Date.now(),
@@ -189,10 +199,15 @@
       limitSec: cfg.timed ? (cfg.minutes || 15) * 60 : 0,
       record: cfg.record !== false,
       recorded: cfg.record !== false,
-      scopeKey: scopeSignature(cfg),
       planTaskId: cfg.planTaskId || null,
+      planCredit: null,
       finished: false
     };
+    s.scopeKey = sessionKeyOf({
+      preset: s.preset, mode: s.mode, feedback: s.feedback, scope: s.scope,
+      type: cfg.type, difficulty: cfg.difficulty, timed: s.timed, minutes: cfg.minutes,
+      record: s.record, planTaskId: s.planTaskId, items: s.items
+    });
     E.state.sessions.practice.push(s);
     E.ui.summarySession = null;
     E.ui.runnerSessionId = s.id;
@@ -214,11 +229,14 @@
   function discardSession(id) {
     const s = E.sessionById(id);
     if (!s) return;
+    const submitted = s.items.filter(function (i) { return i.submitted; }).length;
     E.showModalContent({
       title: "放弃这次练习？",
-      sub: s.recorded ? "已提交的作答会保留，没提交的进度会丢失。" : "这次不计入学习记录，可以放心放弃。",
+      sub: s.recorded ? "已提交的作答会保留为一条未完成练习记录。" : "这次不计入学习记录，可以放心放弃。",
       size: "narrow",
-      body: '<div class="tiny muted">只会清掉这次没做完的进度，已经产生的作答记录不会删除。</div>',
+      body: '<div class="tiny muted">' + (s.recorded && submitted
+        ? "已经提交的 " + submitted + " 题会保留在学习记录和练习历史里，标记为「未完成」；未提交的选择会丢弃。"
+        : "只会清掉这次没做完的进度。") + "</div>",
       footer: '<button class="btn btn-secondary" data-close>继续保留</button><div class="grow"></div><button class="btn btn-danger" data-act="confirm-discard" data-id="' + id + '">放弃会话</button>'
     });
   }
@@ -247,17 +265,29 @@
   function practiceSegments(s) {
     return s.items.map(function (item, i) {
       let cls = "";
-      if (item.submitted) cls = item.correct ? "is-correct" : "is-wrong";
+      if (item.submitted) cls = item.correct === false ? "is-wrong" : "is-correct";
       else if (i === s.index) cls = "is-now";
       return '<i class="' + cls + '"></i>';
     }).join("");
+  }
+
+  function materialBlock(item) {
+    if (!item.material) return "";
+    return '<details class="q-material"' + (item.material.length < 120 ? " open" : "") + '><summary>本题材料 · ' + item.material.length + ' 字</summary><div class="material-body">' + E.esc(item.material) + "</div></details>";
+  }
+  function imagesBlock(item) {
+    if (!item.images || !item.images.length) return "";
+    return '<div class="q-figures">' + item.images.map(function (img, i) {
+      return '<figure class="q-figure"><img src="' + img.src + '" alt="' + E.esc(img.alt || ("题目配图 " + (i + 1))) + '" loading="lazy">' +
+        '<figcaption>' + E.esc(img.alt || "") + '</figcaption></figure>';
+    }).join("") + "</div>";
   }
 
   function renderPracticeRunner(s) {
     const item = s.items[s.index];
     const submitted = item.submitted;
     const instant = s.feedback === "instant";
-    const reveal = submitted && instant;
+    const reveal = submitted && instant && !item.subjective;
     const correctKeys = item.answer;
     const chosen = item.chosen;
     const card = E.rec(item.qid).card;
@@ -266,7 +296,7 @@
     const note = E.state.notes[item.qid] || "";
     const cause = E.rec(item.qid).cause || "";
 
-    const options = item.options.map(function (o) {
+    const options = item.subjective ? "" : '<div class="q-options">' + item.options.map(function (o) {
       let cls = "option";
       let checked = chosen.indexOf(o.key) !== -1;
       if (reveal) {
@@ -277,9 +307,28 @@
       return '<button class="' + cls + '" data-act="practice-option" data-key="' + o.key + '" aria-checked="' + (reveal ? correctKeys.indexOf(o.key) !== -1 : checked) + '"' + (reveal || submitted ? " disabled" : "") + '>' +
         '<span class="key">' + o.key + "</span><span>" + E.esc(o.text) + "</span>" +
         '<span class="mark mark-ok">' + E.icon("check") + '</span><span class="mark mark-bad">' + E.icon("x") + "</span></button>";
-    }).join("");
+    }).join("") + "</div>";
 
-    const feedback = reveal ?
+    const subjectiveBox = item.subjective
+      ? '<div class="subjective-box"><label class="field-label" for="subjectiveText">你的作答</label>' +
+        '<textarea class="input subjective-input" id="subjectiveText" rows="7" placeholder="写出你的判断依据与处置步骤；提交后本题为「已答未判」，可自评或等待人工评判。"' + (submitted ? " disabled" : "") + '>' + E.esc(item.answerText || "") + "</textarea>" +
+        '<div class="tiny muted">主观题不参与自动判分，也不进入错题集合，直到你自评或人工评判。</div></div>'
+      : "";
+
+    const subjectiveFeedback = submitted && item.subjective
+      ? '<section class="feedback"><div class="feedback-head">' +
+          '<span class="verdict ' + (item.graded ? (item.correct ? "ok" : "bad") : "pending") + '">' + (item.graded ? (item.correct ? "自评：答对" : "自评：答错") : "已答未判") + "</span>" +
+          '<span class="tiny muted">' + (item.graded ? "按你的自评记录学习结果" : "尚未判分，不计正确率") + "</span></div>" +
+          '<div class="feedback-body"><div class="explain-label">参考答案</div><div class="explain-text">' + (item.explanation ? E.esc(item.explanation) : '<span class="warn">本题暂无参考答案。</span>') + "</div>" +
+          (item.rubric && item.rubric.length ? '<div class="rubric">评分要点：' + item.rubric.map(function (r) { return '<span class="badge">' + E.esc(r) + "</span>"; }).join("") + "</div>" : "") +
+          '<div class="source"><span>' + E.esc(item.source) + "</span><span>第 " + item.version + " 版</span><span>" + E.esc(item.bank) + "</span></div></div>" +
+          (!item.graded ? '<div class="self-eval"><span class="tiny muted">对照参考答案自评：</span>' +
+            '<button class="btn btn-secondary btn-sm" data-act="self-eval" data-correct="1">我答对了</button>' +
+            '<button class="btn btn-secondary btn-sm" data-act="self-eval" data-correct="0">我答错了</button></div>' : "") +
+        "</section>"
+      : "";
+
+    const feedback = item.subjective ? subjectiveFeedback : reveal ?
       '<section class="feedback"><div class="feedback-head">' +
         '<span class="verdict ' + (item.correct ? "ok" : "bad") + '">' + (item.correct ? "回答正确" : "回答错误") + "</span>" +
         '<span class="tiny muted">' + (item.correct ? "标准答案 " + correctKeys.join("") : "你的答案 " + (chosen.length ? chosen.join("") : "未答") + " · 正确答案 " + correctKeys.join("")) + "</span>" +
@@ -302,6 +351,8 @@
       "</section>" :
       (submitted && !instant ? '<div class="inline-note">' + E.icon("check") + "<span>已记录本题，结果与解析将在完成练习后统一复盘。当前不显示答案。</span></div>" : "");
 
+    const canSubmit = item.subjective ? Boolean((item.answerText || "").trim()) : chosen.length > 0;
+
     runner.innerHTML =
       '<header class="runner-head"><button class="exit" data-act="runner-exit">' + E.icon("chevron-left", "icon-sm") + "退出</button>" +
         '<div class="runner-progress"><span class="count"><b>' + (s.index + 1) + "</b> / " + s.items.length + "</span>" +
@@ -312,22 +363,34 @@
           '<button class="icon-btn" data-act="runner-help" aria-label="键盘帮助" title="键盘帮助">' + E.icon("keyboard") + "</button></div></header>" +
       '<div class="runner-body"><div class="runner-inner"><div class="q-meta">' +
         '<span class="badge">' + E.TYPE_LABEL[item.type] + '</span><span class="badge">' + E.esc(item.difficulty) + '</span><span class="badge">' + E.esc(item.chapter) + "</span>" +
+        (item.images && item.images.length ? '<span class="badge">含图</span>' : "") +
+        (item.material ? '<span class="badge">长材料</span>' : "") +
         '<span class="qno">' + (s.feedback === "delayed" ? "延迟反馈" : "即时反馈") + " · " + (s.record ? "计入学习记录" : "临时测试 · 不计入") + "</span></div>" +
         '<h1 class="q-stem">' + E.esc(item.stem) + "</h1>" +
         '<div class="q-sub"><span>' + E.esc(item.bank) + '</span><span>' + E.esc(item.source) + '</span><span>第 ' + item.version + " 版</span>" +
           (item.type === "multiple" ? '<span class="warn">多选需精确匹配，少选/多选均不得分</span>' : "") + "</div>" +
-        '<div class="q-options">' + options + "</div>" + feedback + "</div></div>" +
+        materialBlock(item) + imagesBlock(item) + options + subjectiveBox + feedback + "</div></div>" +
       '<footer class="runner-foot"><div class="runner-foot-inner">' +
         '<button class="btn btn-ghost btn-sm" data-act="runner-prev"' + (s.index === 0 ? " disabled" : "") + ">" + E.icon("arrow-left", "icon-sm") + "上一题</button>" +
         (!submitted ? '<button class="link-btn" data-act="runner-skip">跳过本题</button>' : "") +
-        '<span class="hint"><span class="kbd">1–4</span> 选项 <span class="kbd">Enter</span> ' + (submitted ? "下一题" : "提交") + "</span>" +
+        '<span class="hint">' + (item.subjective ? '<span class="kbd">Ctrl ↵</span> 提交' : '<span class="kbd">1–4</span> 选项 <span class="kbd">Enter</span> ' + (submitted ? "下一题" : "提交")) + "</span>" +
         '<span class="spacer"></span><div class="f-actions">' +
           '<button class="tool-chip" data-act="runner-card" title="答题卡" aria-label="答题卡">' + E.icon("list") + "答题卡</button>" +
-          '<button class="tool-chip" data-act="runner-note" data-id="' + item.qid + '" title="笔记" aria-label="笔记">' + E.icon("note") + (note ? "笔记" : "笔记") + "</button>" +
+          '<button class="tool-chip" data-act="runner-note" data-id="' + item.qid + '" title="笔记" aria-label="笔记">' + E.icon("note") + "笔记</button>" +
           '<button class="tool-chip" data-act="runner-flag" aria-pressed="' + item.flagged + '" title="标记" aria-label="标记">' + E.icon("flag") + (item.flagged ? "已标记" : "标记") + "</button>" +
-          (!submitted ? '<button class="btn btn-primary" data-act="runner-submit"' + (chosen.length ? "" : " disabled") + ">" + (s.feedback === "delayed" ? "提交并下一题" : "提交答案") + "</button>"
+          (!submitted ? '<button class="btn btn-primary" data-act="runner-submit"' + (canSubmit ? "" : " disabled") + ">" + (s.feedback === "delayed" ? "提交并下一题" : "提交答案") + "</button>"
             : '<button class="btn btn-primary" data-act="runner-next">' + (isLast ? "完成练习" : "下一题") + "</button>") +
         "</div></div></footer>";
+
+    const area = document.getElementById("subjectiveText");
+    if (area) area.addEventListener("input", function () {
+      const s2 = current();
+      if (!s2) return;
+      s2.items[s2.index].answerText = area.value;
+      const btn = runner.querySelector('[data-act="runner-submit"]');
+      if (btn) btn.disabled = !area.value.trim();
+      E.save();
+    });
   }
 
   function openReaderPrefs() {
@@ -369,7 +432,7 @@
     const s = current();
     if (!s || s.kind === "mock" || s.mode === "recite") return;
     const item = s.items[s.index];
-    if (item.submitted) return;
+    if (item.submitted || item.subjective) return;
     item.skipped = false;
     if (item.type === "multiple") {
       const i = item.chosen.indexOf(key);
@@ -388,11 +451,38 @@
     if (!s || s.mode === "recite") return;
     const item = s.items[s.index];
     if (item.submitted) return;
+    if (item.subjective) {
+      const text = (item.answerText || "").trim();
+      if (!text) { E.showToast("先写下你的作答，或跳过本题"); return; }
+      item.answerText = text;
+      item.elapsed = Math.max(1, questionSeconds(s));
+      s.qElapsed = 0;
+      s.questionStartedAt = Date.now();
+      item.submitted = true;
+      item.correct = null;
+      item.graded = false;
+      item.skipped = false;
+      if (s.record && s.mode === "practice") {
+        const at = E.recordAttempt(item.qid, null, {
+          chosen: [],
+          answerText: text,
+          elapsed: item.elapsed,
+          mode: "practice",
+          sessionId: s.id,
+          subjective: true
+        });
+        item.attemptId = at ? at.id : null;
+      }
+      E.saveNow();
+      renderRunner();
+      return;
+    }
     if (!item.chosen.length) { E.showToast("先选择答案，或跳过本题"); return; }
     item.elapsed = Math.max(1, questionSeconds(s));
     s.qElapsed = 0;
     s.questionStartedAt = Date.now();
     item.correct = sameSet(item.chosen, item.answer);
+    item.graded = true;
     item.submitted = true;
     item.skipped = false;
     if (s.record && s.mode === "practice") {
@@ -412,6 +502,21 @@
       return;
     }
     renderRunner();
+  }
+
+  function selfEval(correct) {
+    const s = current();
+    if (!s) return;
+    const item = s.items[s.index];
+    if (!item || !item.subjective || !item.submitted) return;
+    if (item.graded) { E.showToast("本题已经自评过，不能重复判分"); return; }
+    item.graded = true;
+    item.correct = Boolean(correct);
+    item.selfEval = correct ? "correct" : "wrong";
+    if (s.record && item.attemptId) E.gradeAttempt(item.attemptId, Boolean(correct), "self");
+    E.saveNow();
+    renderRunner();
+    E.showToast(correct ? "已按答对记录；本题不会进入错题集合" : "已按答错记录，并加入错题复习");
   }
 
   function nextPractice() {
@@ -488,6 +593,81 @@
     });
   }
 
+  /* 练习历史快照：逐题保存题库、章节、来源、版本、难度、题干、选项、答案与作答。 */
+  function practiceRecord(s, status) {
+    const submitted = s.items.filter(function (i) { return i.submitted; });
+    const graded = submitted.filter(function (i) { return typeof i.correct === "boolean"; });
+    const correct = graded.filter(function (i) { return i.correct; }).length;
+    const bankIds = (s.scope && s.scope.bankIds && s.scope.bankIds.length)
+      ? s.scope.bankIds.slice()
+      : Array.from(new Set(s.items.map(function (i) { return i.bankId; }).filter(Boolean)));
+    return {
+      id: s.id,
+      title: s.title,
+      date: todayString(s.startedAt),
+      status: status || "completed",
+      total: submitted.length,
+      correct: correct,
+      answered: submitted.length,
+      graded: graded.length,
+      ungraded: submitted.length - graded.length,
+      durationSec: s.durationSec || activeSeconds(s),
+      recorded: Boolean(s.record),
+      preset: s.preset,
+      bankId: bankIds.length === 1 ? bankIds[0] : null,
+      bankIds: bankIds,
+      scope: s.scope || null,
+      planTaskId: s.planTaskId || null,
+      planCredit: s.planCredit || null,
+      snapshotFrozen: true,
+      items: s.items.map(function (i) {
+        return {
+          qid: i.qid,
+          bankId: i.bankId || null,
+          chapterId: i.chapterId || null,
+          type: i.type,
+          chapter: i.chapter,
+          bank: i.bank,
+          bankName: i.bankName || "",
+          source: i.source,
+          version: i.version,
+          difficulty: i.difficulty,
+          stem: i.stem,
+          options: i.options.map(function (o) { return { key: o.key, text: o.text }; }),
+          answer: i.answer.slice(),
+          chosen: i.chosen.slice(),
+          answerText: i.answerText || "",
+          correct: typeof i.correct === "boolean" ? i.correct : null,
+          graded: Boolean(i.graded),
+          submitted: Boolean(i.submitted),
+          skipped: Boolean(i.skipped),
+          flagged: Boolean(i.flagged),
+          elapsed: i.elapsed || 0,
+          explanation: i.explanation || "",
+          material: i.material || "",
+          images: (i.images || []).map(function (img) { return { src: img.src, alt: img.alt }; }),
+          subjective: Boolean(i.subjective)
+        };
+      })
+    };
+  }
+
+  function creditPlanForPractice(s) {
+    const submitted = s.items.filter(function (i) { return i.submitted; });
+    if (!s.planTaskId) return null;
+    const result = E.applyLearningToPlan({
+      preset: s.preset,
+      recorded: s.record,
+      sessionId: s.id,
+      taskId: s.planTaskId,
+      qids: submitted.map(function (i) { return i.qid; }),
+      count: submitted.length,
+      seconds: s.durationSec || activeSeconds(s)
+    });
+    s.planCredit = result;
+    return result;
+  }
+
   function finishPractice(timedOut) {
     const s = current();
     if (!s || s.finished) return;
@@ -497,56 +677,36 @@
     s.timedOut = Boolean(timedOut);
     E.state.sessions.practice = E.state.sessions.practice.filter(function (x) { return x.id !== s.id; });
     const submitted = s.items.filter(function (i) { return i.submitted; });
-    const correct = submitted.filter(function (i) { return i.correct; }).length;
     if (s.record && submitted.length) {
-      E.state.practiceHistory.unshift({
-        id: s.id,
-        title: s.title,
-        date: (function (t) { const d = new Date(t); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); })(s.startedAt),
-        total: submitted.length,
-        correct: correct,
-        answered: submitted.length,
-        durationSec: s.durationSec,
-        recorded: true,
-        preset: s.preset,
-        bankId: s.bankId || null,
-        planTaskId: s.planTaskId || null,
-        items: s.items.map(function (i) {
-          return {
-            qid: i.qid,
-            type: i.type,
-            chapter: i.chapter,
-            stem: i.stem,
-            options: i.options,
-            answer: i.answer.slice(),
-            chosen: i.chosen.slice(),
-            correct: Boolean(i.correct),
-            submitted: Boolean(i.submitted),
-            skipped: Boolean(i.skipped),
-            flagged: Boolean(i.flagged),
-            elapsed: i.elapsed || 0,
-            explanation: i.explanation || ""
-          };
-        })
-      });
-      if (s.preset === "sequential" && s.bankId) {
-        E.markSequentialDone(s.bankId, submitted.map(function (i) { return i.qid; }));
+      if (s.preset === "sequential" && s.bankIds && s.bankIds.length === 1) {
+        E.markSequentialDone(s.bankIds[0], submitted.map(function (i) { return i.qid; }));
       }
-      E.applyLearningToPlan({
-        preset: s.preset,
-        recorded: true,
-        sessionId: s.id,
-        taskId: s.planTaskId || null,
-        bankId: s.bankId || null,
-        count: submitted.length,
-        seconds: s.durationSec
-      });
+      creditPlanForPractice(s);
+      E.state.practiceHistory.unshift(practiceRecord(s, "completed"));
     }
     E.ui.summarySession = s;
     E.ui.runnerSessionId = null;
     E.saveNow();
     renderRunner();
     if (timedOut) E.showToast("限时练习已到时间，自动完成并结算");
+  }
+
+  /* 放弃会话：已提交的作答不丢，落为「未完成练习记录」。 */
+  function commitIncomplete(id) {
+    const s = E.sessionById(id);
+    if (!s) return false;
+    if (s.kind === "mock") return false;
+    const submitted = s.items.filter(function (i) { return i.submitted; });
+    if (s.record && submitted.length) {
+      pauseTimer(s);
+      s.finished = true;
+      s.durationSec = activeSeconds(s);
+      E.state.practiceHistory.unshift(practiceRecord(s, "incomplete"));
+      creditPlanForPractice(s);
+    }
+    E.state.sessions.practice = E.state.sessions.practice.filter(function (x) { return x.id !== id; });
+    E.saveNow();
+    return true;
   }
 
   /* --------------------------------------------------------------- recite UI */
@@ -556,7 +716,7 @@
     const isLast = s.index === s.items.length - 1;
     const recall = E.state.settings.reciteRecall !== false;
     const revealed = !recall || Boolean(item.revealed);
-    const options = item.options.map(function (o) {
+    const options = item.subjective ? "" : item.options.map(function (o) {
       return '<div class="option' + (revealed && item.answer.indexOf(o.key) !== -1 ? " is-correct" : "") + '"><span class="key">' + o.key + "</span><span>" + E.esc(o.text) + "</span>" +
         (revealed && item.answer.indexOf(o.key) !== -1 ? '<span class="mark mark-ok">' + E.icon("check") + "</span>" : "") + "</div>";
     }).join("");
@@ -575,9 +735,11 @@
         '<span class="qno">只记录读到哪，不算作答成绩</span></div>' +
         '<h1 class="q-stem">' + E.esc(item.stem) + "</h1>" +
         '<div class="q-sub"><span>' + E.esc(item.bank) + '</span><span>' + E.esc(item.source) + '</span><span>第 ' + item.version + " 版</span></div>" +
+        materialBlock(item) + imagesBlock(item) +
         '<div class="q-options">' + options + "</div>" +
         (revealed
-          ? '<div class="recite-box"><div class="t">标准答案</div><div class="ans">' + item.answer.join("") + "</div>" +
+          ? '<div class="recite-box"><div class="t">' + (item.subjective ? "参考答案" : "标准答案") + '</div>' +
+            (item.subjective ? "" : '<div class="ans">' + item.answer.join("") + "</div>") +
             '<div class="ex">' + (item.explanation ? E.esc(item.explanation) : "（本题缺解析）") + "</div></div>"
           : '<div class="recall-box"><div class="t">先在心里回答，再看答案</div><p>回忆能想起来，比直接读一遍更容易记住。想好后点下面的“查看答案”。</p></div>') +
         "</div></div>" +
@@ -646,26 +808,34 @@
   }
 
   /* ----------------------------------------------------------------- mock UI */
-  function pickPaper(bankId, count) {
-    const bank = E.bankById(bankId);
-    if (!bank) return [];
-    const pools = bank.chapters.map(function (c) {
-      return E.shuffle(E.state.questions.filter(function (q) {
-        return q.bankId === bankId && q.chapterId === c.id && !E.isExcluded(q);
-      }));
+  function mockScopeBanks() {
+    const ids = E.goalActive() ? E.goalBankIds() : E.focusScope().bankIds;
+    return ids.filter(function (id) { return E.bankById(id); });
+  }
+  function mockPool(bankIds) {
+    return E.state.questions.filter(function (q) {
+      return bankIds.indexOf(q.bankId) !== -1 && !E.isExcluded(q) && !q.subjective;
     });
-    const total = pools.reduce(function (sum, pool) { return sum + pool.length; }, 0);
+  }
+  function pickPaper(bankIds, count) {
+    const pool = mockPool(bankIds);
+    const byChapter = {};
+    pool.forEach(function (q) {
+      if (!byChapter[q.chapterId]) byChapter[q.chapterId] = [];
+      byChapter[q.chapterId].push(q);
+    });
+    const chapters = Object.keys(byChapter);
+    const total = pool.length;
     const chosen = [];
     const seen = new Set();
-    pools.forEach(function (pool) {
-      const quota = Math.max(pool.length ? 1 : 0, Math.round(count * pool.length / Math.max(1, total)));
-      pool.slice(0, quota).forEach(function (q) {
+    chapters.forEach(function (cid) {
+      const list = E.shuffle(byChapter[cid]);
+      const quota = Math.max(list.length ? 1 : 0, Math.round(count * list.length / Math.max(1, total)));
+      list.slice(0, quota).forEach(function (q) {
         if (chosen.length < count && !seen.has(q.id)) { chosen.push(q); seen.add(q.id); }
       });
     });
-    const rest = E.shuffle(E.state.questions.filter(function (q) {
-      return q.bankId === bankId && !E.isExcluded(q) && !seen.has(q.id);
-    }));
+    const rest = E.shuffle(pool.filter(function (q) { return !seen.has(q.id); }));
     for (let i = 0; i < rest.length && chosen.length < count; i += 1) chosen.push(rest[i]);
     return E.shuffle(chosen);
   }
@@ -674,35 +844,59 @@
     return paper === "quick" ? "quick" : paper === "retry" ? "retry" : paper === "retry-same" ? "retry-same" : paper === "custom" ? "custom" : "fixed";
   }
   function kindLabel(kind) {
-    return { fixed: "全真模拟", quick: "快速测评", retry: "错题再练", "retry-same": "原卷重考", custom: "自定义试卷" }[kind] || "模考";
+    return { fixed: "基础模拟", quick: "快速测评", retry: "错题再练", "retry-same": "原卷重考", custom: "自定义试卷", blueprint: "蓝图组卷", past: "固定试卷" }[kind] || "模考";
   }
 
   function openMockConfig(paper, planTaskId) {
     const active = E.activeMock();
     const goal = E.state.goal;
-    const bank = E.bankById(goal.bankId);
+    const bankIds = mockScopeBanks();
+    const scopeText = bankIds.map(function (id) { const b = E.bankById(id); return b ? b.short : id; }).join(" + ");
     let count = paper === "quick" ? 10 : 20;
     let minutes = paper === "quick" ? 10 : 20;
-    let title = paper === "quick" ? "快速测评 · 10 题" : paper === "retry" ? "错题再练 · 独立作答" : "全真模拟 · 20 题";
+    let title = paper === "quick" ? "快速测评 · 10 题" : "基础模拟 · 20 题";
     let pool = null;
     if (paper === "retry") {
-      pool = E.reviewSets().wrong.filter(function (q) { return q.bankId === goal.bankId; }).slice(0, 20);
+      pool = E.reviewSets().wrong.filter(function (q) { return bankIds.indexOf(q.bankId) !== -1; }).slice(0, 20);
       count = Math.min(pool.length, 20);
       minutes = Math.max(5, count);
       title = "错题再练 · " + count + " 题";
     }
-    const available = E.state.questions.filter(function (q) { return q.bankId === bank.id && !E.isExcluded(q); }).length;
+    const available = mockPool(bankIds).length;
     if (paper === "custom") {
       count = Math.min(20, available);
       minutes = Math.max(5, count);
       title = "自定义试卷";
     }
+    if (paper === "blueprint" || paper === "past") {
+      E.showModalContent({
+        title: paper === "blueprint" ? "蓝图组卷" : "固定试卷 / 历年真题",
+        sub: "这类试卷需要真实的考试蓝图或成品卷数据。",
+        size: "narrow",
+        body: '<div class="tiny muted">' + (paper === "blueprint"
+          ? "蓝图组卷需要按考试大纲配置章节比例、题型分值与难度分布。当前演示数据没有正式蓝图，因此不生成假试卷，也不冒充真实考试结构。"
+          : "固定试卷和历年真题需要导入成套试卷并冻结版本。当前没有可用的成套试卷，因此暂不可用。") + "</div>" +
+          '<div class="note" style="margin-top:12px">' + E.icon("alert") + "<span>可以先用基础模拟或自定义试卷检验当前水平；两者不会计入真实考试的可比性判断。</span></div>",
+        footer: '<button class="btn btn-primary" data-close>知道了</button>'
+      });
+      return;
+    }
+    if (!bankIds.length) {
+      E.showModalContent({
+        title: "还没有可用的题库范围",
+        sub: "模考需要一个或多个题库作为范围。",
+        size: "narrow",
+        body: '<div class="tiny muted">先在题库里导入或选择题目，或设置一个考试目标范围。</div>',
+        footer: '<button class="btn btn-secondary" data-close>取消</button><div class="grow"></div><button class="btn btn-primary" data-act="nav" data-id="bank">去题库</button>'
+      });
+      return;
+    }
     if (paper !== "retry" && paper !== "custom" && available < count) {
       E.showModalContent({
         title: "题目数量不足",
-        sub: "只从当前目标题库选题。",
+        sub: "当前范围：" + scopeText + "。",
         size: "narrow",
-        body: '<div class="tiny muted">' + E.esc(bank.name) + " 当前可用 " + available + " 题，本次需要 " + count + " 题。请先补充题目，或改为快速测评。</div>",
+        body: '<div class="tiny muted">当前范围可用 ' + available + " 题（不含主观题与已排除题），本次需要 " + count + " 题。请先补充题目，或改为快速测评。</div>",
         footer: '<button class="btn btn-primary" data-close>知道了</button>'
       });
       return;
@@ -722,14 +916,14 @@
       if (available < 5) { E.showToast("当前可用题目不足 5 题，无法组自定义试卷"); return; }
       E.showModalContent({
         title: "自定义试卷",
-        sub: "从当前目标题库抽题；开考后限时按真实时间计算，退出不暂停。",
+        sub: "当前范围：" + scopeText + "；开考后限时按真实时间计算，退出不暂停。",
         size: "narrow",
         body: '<div class="mock-custom-grid">' +
           '<label class="field"><span class="field-label">题量</span><input class="input" id="mockCustomCount" type="number" min="5" max="' + available + '" step="1" value="' + count + '"><span class="hint">可用 ' + available + ' 题，最少 5 题</span></label>' +
           '<label class="field"><span class="field-label">限时（分钟）</span><input class="input" id="mockCustomMinutes" type="number" min="5" max="180" step="5" value="' + minutes + '"><span class="hint">5–180 分钟，按真实时间倒计时</span></label>' +
           "</div>" +
-          '<div class="note" style="margin-top:12px">' + E.icon("alert") + "<span>自定义试卷用于按自己的节奏检验，成绩单独记录，不计入全真趋势；是否加入日常复习由下方开关决定。</span></div>" +
-          '<div class="field" style="margin-top:14px"><label class="switch-row"><span><span class="t">同时加入复习</span><span class="s">默认关闭：本次只生成成绩报告，不改动日常复习安排</span></span><button class="switch" id="mockRecord" role="switch" aria-checked="false" aria-label="同时加入复习"></button></label></div>',
+          '<div class="note" style="margin-top:12px">' + E.icon("alert") + "<span>自定义试卷用于按自己的节奏检验，成绩单独记录，不计入基础模拟趋势；是否写入日常学习记录由下方开关决定。</span></div>" +
+          '<div class="field" style="margin-top:14px"><label class="switch-row"><span><span class="t">同时写入日常学习记录</span><span class="s">默认关闭：只生成成绩报告，不改动错题与复习安排；计划任务是否完成与这个开关无关</span></span><button class="switch" id="mockRecord" role="switch" aria-checked="false" aria-label="同时写入日常学习记录"></button></label></div>',
         footer: '<div class="grow tiny muted">题量与时长开考后不可更改</div>' +
           '<button class="btn btn-secondary" data-close>取消</button>' +
           '<button class="btn btn-primary" data-act="mock-confirm-start" data-paper="custom">开始考试</button>',
@@ -747,10 +941,11 @@
       title: "确认开考 · " + title,
       sub: "开考后题目和标准答案按当时的版本保存；限时按真实时间计算，退出不暂停。",
       size: "narrow",
-      body: '<div class="scope-summary"><span>题库 <b>' + E.esc(bank.short) + "</b></span><span>题量 <b>" + count + "</b></span><span>限时 <b>" + minutes + " 分钟</b></span><span>及格 <b>" + goal.pass + "</b></span></div>" +
-        '<div class="field" style="margin-top:14px"><label class="switch-row"><span><span class="t">同时加入复习</span><span class="s">默认关闭：本次只生成成绩报告，不改动日常复习安排</span></span><button class="switch" id="mockRecord" role="switch" aria-checked="false" aria-label="同时加入复习"></button></label></div>' +
+      body: '<div class="scope-summary"><span>题库 <b>' + E.esc(scopeText) + "</b></span><span>题量 <b>" + count + "</b></span><span>限时 <b>" + minutes + " 分钟</b></span>" +
+        (E.goalActive() ? "<span>及格 <b>" + goal.pass + "</b></span>" : "") + "</div>" +
+        '<div class="field" style="margin-top:14px"><label class="switch-row"><span><span class="t">同时写入日常学习记录</span><span class="s">默认关闭：本次只生成成绩报告，不改动错题与复习安排；计划任务是否完成与这个开关无关</span></span><button class="switch" id="mockRecord" role="switch" aria-checked="false" aria-label="同时写入日常学习记录"></button></label></div>' +
         '<div class="note">' + E.icon("clock") + "<span>开始后倒计时立即生效；刷新或退出后再次进入，剩余时间按真实时间计算。</span></div>",
-      footer: '<div class="grow tiny muted">' + (planTaskId ? "完成本卷会自动抵扣计划任务" : "这次成绩会计入报告和模考趋势") + "</div>" +
+      footer: '<div class="grow tiny muted">' + (planTaskId ? "完成本卷会按实际作答抵扣计划任务" : "这次成绩会计入报告；基础模拟进入趋势") + "</div>" +
         '<button class="btn btn-secondary" data-close>取消</button>' +
         '<button class="btn btn-primary" data-act="mock-confirm-start" data-paper="' + paper + '" data-plan-task="' + (planTaskId || "") + '">开始考试</button>',
       onMount: function (node) {
@@ -765,29 +960,29 @@
 
   function startMock(paper, planTaskId, record, custom) {
     const goal = E.state.goal;
-    const bankId = goal.bankId;
+    const bankIds = mockScopeBanks();
     let qs;
     let minutes;
     let title;
     const kind = paperKind(paper);
     if (paper === "retry") {
-      qs = E.reviewSets().wrong.filter(function (q) { return q.bankId === bankId; }).slice(0, 20);
+      qs = E.reviewSets().wrong.filter(function (q) { return bankIds.indexOf(q.bankId) !== -1; }).slice(0, 20);
       minutes = Math.max(5, qs.length);
       title = "错题再练 · " + qs.length + " 题";
     } else if (paper === "quick") {
-      qs = pickPaper(bankId, 10);
+      qs = pickPaper(bankIds, 10);
       minutes = 10;
       title = "快速测评 · " + qs.length + " 题";
     } else if (paper === "custom") {
-      const available = E.state.questions.filter(function (q) { return q.bankId === bankId && !E.isExcluded(q); }).length;
+      const available = mockPool(bankIds).length;
       const want = Math.max(5, Math.min(100, Math.round(Number(custom && custom.count) || 20)));
-      qs = pickPaper(bankId, Math.min(want, available));
+      qs = pickPaper(bankIds, Math.min(want, available));
       minutes = Math.max(5, Math.min(180, Math.round(Number(custom && custom.minutes) || qs.length)));
       title = "自定义试卷 · " + qs.length + " 题 · " + minutes + " 分钟";
     } else {
-      qs = pickPaper(bankId, 20);
+      qs = pickPaper(bankIds, 20);
       minutes = 20;
-      title = "全真模拟 · " + qs.length + " 题";
+      title = "基础模拟 · " + qs.length + " 题";
     }
     if (!qs.length) { E.showToast("没有可用题目"); return; }
     const items = qs.map(function (q) {
@@ -795,13 +990,15 @@
       return Object.assign(s, { chosen: [], flagged: false, spent: 0 });
     });
     const s = {
-      id: "mock-" + Date.now(),
+      id: E.nextId("mock"),
       kind: "mock",
       paperKind: kind,
       mode: "mock",
       preset: paper,
       title: title,
-      bankId: bankId,
+      bankId: bankIds.length === 1 ? bankIds[0] : null,
+      bankIds: bankIds.slice(),
+      scope: { bankIds: bankIds.slice(), chapterIds: [], qids: qs.map(function (q) { return q.id; }) },
       items: items,
       index: 0,
       startedAt: Date.now(),
@@ -814,6 +1011,7 @@
       countsForTrend: kind === "fixed" || kind === "quick",
       representative: kind === "fixed",
       planTaskId: planTaskId || null,
+      planCredit: null,
       finished: false
     };
     E.state.sessions.mock = s;
@@ -828,26 +1026,17 @@
     if (!rec) return;
     const active = E.activeMock();
     if (active) { E.showToast("请先完成或放弃当前模考"); return; }
-    const items = rec.items.map(function (item) {
-      return {
-        qid: item.qid, stem: item.stem, type: item.type,
-        options: item.options.map(function (o) { return { key: o.key, text: o.text }; }),
-        answer: item.answer.slice(), explanation: item.explanation,
-        chapter: item.chapter, bank: item.bank, source: item.source,
-        version: item.version, difficulty: item.difficulty,
-        chosen: [], flagged: false, spent: 0
-      };
-    });
+    const items = rec.items.map(function (item) { return itemFromSnapshot(item); });
     const limitSec = rec.limitSec || rec.durationSec || Math.max(5, rec.items.length) * 60;
     const s = {
-      id: "mock-" + Date.now(),
+      id: E.nextId("mock"),
       kind: "mock", paperKind: "retry-same", mode: "mock", preset: "retry-same",
       title: "原卷重考 · " + rec.title,
-      bankId: rec.bankId, items: items, index: 0,
+      bankId: rec.bankId || null, bankIds: (rec.bankIds || []).slice(), items: items, index: 0,
       startedAt: Date.now(), itemStartedAt: Date.now(), deadline: Date.now() + limitSec * 1000,
       durationSec: limitSec, pass: rec.pass, target: rec.target,
       record: false, countsForTrend: false, representative: false,
-      planTaskId: null, sourceId: rec.id, finished: false
+      planTaskId: null, planCredit: null, sourceId: rec.id, finished: false
     };
     E.state.sessions.mock = s;
     E.ui.summarySession = null;
@@ -904,6 +1093,7 @@
         '<div class="q-meta"><span class="badge">' + E.TYPE_LABEL[item.type] + '</span><span class="badge">' + E.esc(item.chapter) + '</span><span class="qno">第 ' + (s.index + 1) + " 题 · 独立作答 · 不显示答案</span></div>" +
         '<h1 class="q-stem">' + E.esc(item.stem) + "</h1>" +
         '<div class="q-sub"><span>' + E.esc(item.bank) + '</span><span>第 ' + item.version + ' 版</span>' + (item.type === "multiple" ? '<span class="warn">多选须与标准答案完全一致</span>' : "") + "</div>" +
+        materialBlock(item) + imagesBlock(item) +
         '<div class="q-options">' + options + "</div></div>" +
         '<aside class="mock-card-panel"><div class="section-title">答题卡</div>' +
           '<div class="tiny muted">已答 ' + answered + " · 未答 " + (s.items.length - answered) + " · 标记 " + flagged + "</div>" +
@@ -964,6 +1154,7 @@
     });
   }
 
+  /* P0-6：保存成绩、写入学习记录、完成计划任务三件事互相独立。 */
   function finishMock(auto) {
     const s = E.state.sessions.mock;
     if (!s || s.finished) return;
@@ -977,11 +1168,15 @@
       const answered = Boolean(item.chosen && item.chosen.length);
       const correct = answered && sameSet(item.chosen, item.answer);
       return {
-        qid: item.qid, stem: item.stem, type: item.type,
+        qid: item.qid,
+        bankId: item.bankId,
+        chapterId: item.chapterId,
+        stem: item.stem, type: item.type,
         options: item.options.map(function (o) { return { key: o.key, text: o.text }; }),
         answer: item.answer.slice(), explanation: item.explanation,
         chapter: item.chapter, bank: item.bank, source: item.source,
         version: item.version, difficulty: item.difficulty,
+        material: item.material || "", images: item.images || [],
         chosen: (item.chosen || []).slice(), correct: correct,
         answered: answered, spent: item.spent || 0
       };
@@ -996,14 +1191,14 @@
     });
     const kind = s.paperKind || paperKind(s.preset);
     const record = {
-      id: "mock-" + Date.now(),
+      id: E.nextId("mock"),
       title: s.title,
       kind: kind,
       kindLabel: kindLabel(kind),
       countsForTrend: s.countsForTrend !== false,
       representative: Boolean(s.representative),
       sourceId: s.sourceId || null,
-      date: (function (t) { const d = new Date(t); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); })(s.startedAt),
+      date: todayString(s.startedAt),
       score: Math.round((correctCount / items.length) * 100),
       total: 100,
       pass: s.pass,
@@ -1017,6 +1212,9 @@
       finishMode: auto ? "到时自动收卷" : "手动交卷",
       recorded: Boolean(s.record),
       bankId: s.bankId,
+      bankIds: (s.bankIds || []).slice(),
+      planTaskId: s.planTaskId || null,
+      planCredit: null,
       sections: Object.keys(sectionsMap).map(function (k) { return sectionsMap[k]; }),
       items: items,
       snapshotFrozen: true
@@ -1033,13 +1231,13 @@
         });
       });
     }
-    if (s.record && answeredCount) {
-      E.applyLearningToPlan({
+    if (s.planTaskId) {
+      record.planCredit = E.applyLearningToPlan({
         preset: kind,
-        recorded: true,
+        recorded: Boolean(s.record),
         sessionId: record.id,
-        taskId: s.planTaskId || null,
-        bankId: s.bankId || null,
+        taskId: s.planTaskId,
+        qids: items.filter(function (item) { return item.answered; }).map(function (item) { return item.qid; }),
         count: answeredCount,
         seconds: durationSec
       });
@@ -1065,27 +1263,51 @@
   }
 
   /* --------------------------------------------------------------- summary */
+  function creditText(s) {
+    const c = s.planCredit;
+    if (!c) return "";
+    if (c.status === "done") return "已联动完成计划任务 · " + c.completed + " / " + c.requested + " 题";
+    if (c.status === "partial") return "计划任务已记部分进度 · " + c.completed + " / " + c.requested + " 题";
+    if (c.status === "none") {
+      if (c.reason === "missing-task") return "计划任务已不存在，本次未抵扣";
+      if (c.reason === "no-match") return "未匹配到计划任务，本次只记学习记录";
+      if (c.reason === "not-recorded") return "本次不计入学习记录，计划任务未抵扣";
+      return "";
+    }
+    return "";
+  }
+
   function renderSummary(s) {
     const submitted = s.items.filter(function (i) { return i.submitted; });
-    const correct = submitted.filter(function (i) { return i.correct; }).length;
+    const graded = submitted.filter(function (i) { return typeof i.correct === "boolean"; });
+    const ungraded = submitted.filter(function (i) { return typeof i.correct !== "boolean"; });
+    const correct = graded.filter(function (i) { return i.correct; }).length;
     const skipped = s.items.filter(function (i) { return i.skipped; }).length;
     const duration = s.durationSec || 0;
     const isRecite = s.mode === "recite";
     const readCount = s.items.filter(function (i) { return i.readDone; }).length;
-    const wrongItems = submitted.filter(function (i) { return !i.correct; });
+    const wrongItems = graded.filter(function (i) { return !i.correct; });
     const reviewRows = s.items.map(function (item, i) {
       const chosen = item.chosen || [];
+      const status = isRecite ? (item.readDone ? "已读" : "未读")
+        : !item.submitted ? "未作答"
+        : item.subjective && !item.graded ? "已答未判"
+        : item.correct ? "正确" : "错误";
+      const detailAnswer = item.subjective
+        ? "你的作答 " + (item.answerText ? item.answerText.slice(0, 60) + (item.answerText.length > 60 ? "…" : "") : "未答") + " · 参考答案见解析"
+        : (item.submitted ? "你的答案 " + (chosen.length ? chosen.join("") : "未答") + " · 正确答案 " + item.answer.join("") : "正确答案 " + item.answer.join(""));
       return '<details class="summary-item"' + (s.feedback === "delayed" || !item.submitted ? " open" : "") + '><summary>' +
         '<span class="num">' + pad(i + 1) + "</span>" +
         '<span class="body"><span class="t">' + E.esc(item.stem) + '</span><span class="s">' +
-          (isRecite ? (item.readDone ? "已读" : "未读") : item.submitted
-            ? (item.correct ? '<span class="ok">正确</span>' : '<span class="bad">错误</span>') + ' · 你的答案 ' + (chosen.length ? chosen.join("") : "未答") + " · 正确答案 " + item.answer.join("")
-            : '<span class="warn">未作答</span> · 正确答案 ' + item.answer.join("")) +
+          (isRecite ? (item.readDone ? "已读" : "未读") : status + " · " + detailAnswer) +
           " · " + (item.elapsed || 0) + " 秒</span></span>" +
-        '<span class="badge ' + (item.submitted ? (item.correct ? "badge-ok" : "badge-bad") : "") + '">' + (isRecite ? (item.readDone ? "已读" : "未读") : item.submitted ? (item.correct ? "对" : "错") : "未答") + "</span></summary>" +
-        '<div class="summary-detail"><div class="options">' + item.options.map(function (o) {
-          return '<div class="opt' + (item.answer.indexOf(o.key) !== -1 ? " is-correct" : "") + (chosen.indexOf(o.key) !== -1 && item.answer.indexOf(o.key) === -1 ? " is-picked-bad" : "") + '"><b>' + o.key + ".</b> " + E.esc(o.text) + "</div>";
-        }).join("") + '</div><div class="explain">' + (item.explanation ? E.esc(item.explanation) : '<span class="warn">本题缺解析。</span>') + "</div></div></details>";
+        '<span class="badge ' + (!item.submitted || (item.subjective && !item.graded) ? "badge-warn" : item.correct ? "badge-ok" : "badge-bad") + '">' + status + "</span></summary>" +
+        '<div class="summary-detail">' +
+          (item.material ? '<div class="material-body" style="margin-bottom:10px">' + E.esc(item.material) + "</div>" : "") +
+          (item.images && item.images.length ? imagesBlock(item) : "") +
+          '<div class="options">' + item.options.map(function (o) {
+            return '<div class="opt' + (item.answer.indexOf(o.key) !== -1 ? " is-correct" : "") + (chosen.indexOf(o.key) !== -1 && item.answer.indexOf(o.key) === -1 ? " is-picked-bad" : "") + '"><b>' + o.key + ".</b> " + E.esc(o.text) + "</div>";
+          }).join("") + '</div><div class="explain">' + (item.explanation ? E.esc(item.explanation) : '<span class="warn">本题缺解析。</span>') + "</div></div></details>";
     }).join("");
 
     runner.innerHTML =
@@ -1094,14 +1316,14 @@
         '<div class="r-tools"><span class="badge ' + (s.record ? "badge-ok" : "badge-warn") + '">' + (isRecite ? "仅阅读记录" : s.record ? "已计入学习记录" : "临时测试 · 未记录") + "</span></div></header>" +
       '<div class="runner-body"><div class="summary-wrap"><div class="summary-hero">' +
         '<div class="eyebrow">' + (isRecite ? "阅读完成" : "本次练习") + "</div>" +
-        "<h2>" + (isRecite ? "已读 " + readCount + " 题" : submitted.length ? "完成 " + submitted.length + " 题，答对 " + correct + " 题" : "本次没有提交作答") + "</h2>" +
+        "<h2>" + (isRecite ? "已读 " + readCount + " 题" : submitted.length ? "完成 " + submitted.length + " 题，答对 " + correct + " 题" + (ungraded.length ? "，" + ungraded.length + " 题待判" : "") : "本次没有提交作答") + "</h2>" +
         '<p>' + (isRecite ? "快速背题只记录读到哪，不计入正确率，也不进入复习。" : s.record ? "本次作答已记入学习记录；答错和标记薄弱的题会进入复习。" : "这是临时测试：作答、错题和复习安排都不会改变。") + "</p></div>" +
         (isRecite ? '<div class="segmented-summary"><div class="summary-cell"><b>' + readCount + "</b><span>已读题目</span></div><div class=\"summary-cell\"><b>" + (s.items.length - readCount) + "</b><span>未读</span></div><div class=\"summary-cell\"><b>" + E.minutesText(duration) + "</b><span>阅读用时</span></div></div>"
           : '<div class="segmented-summary"><div class="summary-cell"><b>' + submitted.length + " / " + s.items.length + "</b><span>已提交 / 总题</span></div>" +
-            '<div class="summary-cell"><b>' + (submitted.length ? Math.round((correct / submitted.length) * 100) : 0) + "%</b><span>本次正确率</span></div>" +
-            '<div class="summary-cell"><b>' + skipped + "</b><span>跳过</span></div>" +
+            '<div class="summary-cell"><b>' + (graded.length ? Math.round((correct / graded.length) * 100) : 0) + "%</b><span>已判正确率</span></div>" +
+            (ungraded.length ? '<div class="summary-cell"><b>' + ungraded.length + "</b><span>已答未判</span></div>" : '<div class="summary-cell"><b>' + skipped + "</b><span>跳过</span></div>") +
             '<div class="summary-cell"><b>' + E.minutesText(duration) + "</b><span>真实用时</span></div></div>") +
-        '<div class="row wrap" style="justify-content:space-between"><span class="tiny muted">' + (s.planTaskId ? "已联动完成计划任务 · " : "") + (s.record ? "题目按开始时的版本保存，之后改题不影响这次结果</span>" : "本次不计入学习记录，题目仍按开始时的版本判分</span>") +
+        '<div class="row wrap" style="justify-content:space-between"><span class="tiny muted">' + (creditText(s) ? creditText(s) + " · " : "") + (s.record ? "题目按开始时的版本保存，之后改题不影响这次结果</span>" : "本次不计入学习记录，题目仍按开始时的版本判分</span>") +
           '<span class="row">' +
           (isRecite
             ? '<button class="btn btn-secondary" data-act="summary-to-practice">改为独立作答这组题</button>'
@@ -1122,10 +1344,14 @@
   }
 
   /* ------------------------------------------------------------------- setup */
+  function setupScopeBanks(cfg) {
+    if (cfg.bankIds && cfg.bankIds.length) return cfg.bankIds;
+    return E.goalActive() ? E.goalBankIds() : E.focusScope().bankIds;
+  }
+
   function defaultPresetConfig(preset, opts) {
     opts = opts || {};
-    const goal = E.state.goal;
-    let bankId = opts.bankId || goal.bankId;
+    let bankIds = opts.bankIds ? opts.bankIds.slice() : (E.goalActive() ? E.goalBankIds() : E.focusScope().bankIds);
     let qids = null;
     let count = 10;
     let order = "recommended";
@@ -1133,19 +1359,17 @@
     let feedback = "instant";
     let record = true;
     if (preset === "today") {
-      const phaseLock = E.dayDiff(E.state.goal.date) >= 0 && E.dayDiff(E.state.goal.date) <= 7;
-      const rec = E.recommendedPlan(E.ui.homeBudget || (E.state.plan ? E.state.plan.budget : 45), E.state.goal.bankId, { noNew: phaseLock });
+      const phaseLock = E.goalActive() && E.dayDiff(E.state.goal.date) >= 0 && E.dayDiff(E.state.goal.date) <= 7;
+      const rec = E.recommendedPlan(E.ui.homeBudget || (E.state.plan ? E.state.plan.budget : 45), { bankIds: bankIds }, { noNew: phaseLock });
       qids = rec.qids;
       count = rec.qids.length || 10;
     } else if (preset === "due" || preset === "wrong" || preset === "weak") {
-      const sets = E.reviewSets();
-      const list = sets[preset] || [];
+      const list = E.filterSet(preset, { scope: { bankIds: bankIds } });
       qids = list.slice(0, 20).map(function (q) { return q.id; });
       count = qids.length || 10;
-      bankId = "all";
     } else if (preset === "sequential") {
-      const seq = E.seqInfo(bankId);
-      qids = seq.list.slice(0, 10).map(function (q) { return q.id; });
+      const list = E.seqInfo(bankIds[0]).list;
+      qids = list.slice(0, 10).map(function (q) { return q.id; });
       count = qids.length || 10;
       order = "sequential";
     } else if (preset === "recite") {
@@ -1155,17 +1379,17 @@
     } else if (preset === "report" && opts.items) {
       qids = opts.items.map(function (i) { return i.qid; });
       count = qids.length;
+      bankIds = Array.from(new Set(opts.items.map(function (i) { return i.bankId; }).filter(Boolean)));
     }
-    if (opts.qids) { qids = opts.qids.slice(); count = qids.length; bankId = opts.bankId || bankId; }
-    if (opts.planTaskId) { /* retained via opts */ }
+    if (opts.qids) { qids = opts.qids.slice(); count = qids.length; bankIds = opts.bankIds || bankIds; }
     return {
       preset: preset,
-      bankId: bankId,
+      bankIds: bankIds.slice(),
       qids: qids,
       count: Math.max(1, count || 10),
       type: "all",
       difficulty: "all",
-      chapter: "all",
+      chapterId: "all",
       order: order,
       mode: mode,
       feedback: feedback,
@@ -1173,37 +1397,40 @@
       minutes: 15,
       record: record,
       planTaskId: opts.planTaskId || null,
+      taskId: opts.taskId || null,
       snapshotItems: opts.items || null,
-      locked: Boolean(qids)
+      locked: Boolean(qids) && (preset === "today" || preset === "report")
     };
   }
 
   function openSetup(preset, opts) {
+    opts = opts || {};
     const cfg = defaultPresetConfig(preset, opts);
     E.ui._setup = { cfg: cfg, dirty: false, items: opts && opts.items ? opts.items : null };
     if (preset === "report") {
       startPracticeFromItems(cfg, opts.items, "报告失分训练");
       return;
     }
-    const bankOptions = E.state.banks.map(function (b) {
-      return '<option value="' + b.id + '"' + (cfg.bankId === b.id ? " selected" : "") + ">" + E.esc(b.name) + "</option>";
-    }).join("");
     const presets = [["today", "今日推荐"], ["due", "到期"], ["wrong", "错题"], ["weak", "薄弱"], ["sequential", "顺序通刷"], ["recite", "背题"], ["custom", "自由组题"]];
+    const bankChecks = E.state.banks.map(function (b) {
+      const checked = cfg.bankIds.indexOf(b.id) !== -1;
+      return '<label class="setup-bank"><input type="checkbox" name="setupBank" value="' + b.id + '"' + (checked ? " checked" : "") + '><span>' + E.esc(b.short) + "</span></label>";
+    }).join("");
     E.showModalContent({
       title: "组题与作答方式",
-      sub: "先确认范围、题量、反馈和计时；从推荐或复习进入时，范围已经选好。",
+      sub: "先确认范围、题量、反馈和计时。复习类预设会以对应集合为基集，再叠加题库、章节、题型和难度筛选。",
       size: "wide",
       body:
-        '<div class="setup-section"><div class="sec-label"><span>练习类型</span><span>切换类型会重置范围</span></div><div class="preset-rail">' +
+        '<div class="setup-section"><div class="sec-label"><span>练习类型</span><span>切换类型会重算范围</span></div><div class="preset-rail">' +
           presets.map(function (p) { return '<button class="chip" data-setup-preset="' + p[0] + '" aria-pressed="' + (preset === p[0]) + '">' + p[1] + "</button>"; }).join("") + "</div></div>" +
-        '<div class="setup-section"><div class="sec-label"><span>范围</span><span id="setupPoolNote">按当前题库和筛选选题</span></div>' +
-          '<div class="setup-grid">' +
-            '<label class="field"><span class="field-label">题库</span><select class="select" id="setupBank">' + (preset === "due" || preset === "wrong" || preset === "weak" ? '<option value="all">全部题库（复习集合）</option>' : "") + bankOptions + "</select></label>" +
+        '<div class="setup-section"><div class="sec-label"><span>范围</span><span id="setupPoolNote">按当前筛选选题</span></div>' +
+          '<div class="setup-banks" role="group" aria-label="题库范围">' + bankChecks + "</div>" +
+          '<div class="setup-grid" style="margin-top:12px">' +
             '<label class="field"><span class="field-label">章节</span><select class="select" id="setupChapter"><option value="all">全部章节</option></select></label>' +
-            '<label class="field"><span class="field-label">题型</span><select class="select" id="setupType"><option value="all">全部题型</option><option value="single">单选</option><option value="multiple">多选</option><option value="judge">判断</option></select></label>' +
+            '<label class="field"><span class="field-label">题型</span><select class="select" id="setupType"><option value="all">全部题型</option><option value="single">单选</option><option value="multiple">多选</option><option value="judge">判断</option><option value="subjective">主观题</option></select></label>' +
             '<label class="field"><span class="field-label">难度</span><select class="select" id="setupDifficulty"><option value="all">全部难度</option><option value="简单">简单</option><option value="中等">中等</option><option value="较难">较难</option></select></label>' +
             '<label class="field"><span class="field-label">数量</span><select class="select" id="setupCount">' + Array.from(new Set([5, 10, 15, 20, 30, Math.max(1, Math.min(50, cfg.count))])).sort(function (a, b) { return a - b; }).map(function (n) { return '<option value="' + n + '"' + (n === cfg.count ? " selected" : "") + ">" + n + " 题</option>"; }).join("") + "</select></label>" +
-            '<label class="field"><span class="field-label">顺序</span><select class="select" id="setupOrder"><option value="recommended">到期 → 错题 → 薄弱 → 新题</option><option value="sequential">题库顺序</option><option value="random">随机</option></select></label>' +
+            '<label class="field"><span class="field-label">顺序</span><select class="select" id="setupOrder"><option value="recommended">到期 → 错题 → 薄弱 → 新题</option><option value="sequential">题库稳定顺序</option><option value="random">随机</option></select></label>' +
           "</div></div>" +
         '<div class="setup-section"><div class="sec-label"><span>作答方式</span><span>单选和判断可直接点选</span></div>' +
           '<div class="setup-grid">' +
@@ -1215,23 +1442,32 @@
           '<label class="switch-row"><span><span class="t">计入学习记录</span><span class="s">关闭后为临时测试：不记错题、不进入复习、不计正确率</span></span><button class="switch" id="setupRecord" role="switch" aria-checked="true" aria-label="计入学习记录"></button></label>' +
         "</div>" +
         '<div class="scope-summary" id="setupSummary"></div>' +
-        '<div class="tiny muted" style="margin-top:8px">调整范围后，会按到期、错题、薄弱、新题的顺序重新选题。</div>',
+        '<div class="tiny muted" style="margin-top:8px">调整范围后会重新选题；复习类预设始终只在对应集合内选。</div>',
       footer: '<div class="grow"><span class="tiny muted" id="setupModeNote">开始后题目内容固定，之后改题库不影响本次判分。</span></div>' +
         '<button class="btn btn-secondary" data-close>取消</button><button class="btn btn-primary" data-act="setup-start">开始</button>',
       onMount: function (node) {
         function cfgNow() { return E.ui._setup.cfg; }
-        function refreshChapters() {
-          const bankId = node.querySelector("#setupBank").value;
-          const chapterSel = node.querySelector("#setupChapter");
-          const bank = E.bankById(bankId);
-          chapterSel.innerHTML = '<option value="all">全部章节</option>' + (bank ? bank.chapters.map(function (c) { return '<option value="' + c.id + '">' + E.esc(c.name) + "</option>"; }).join("") : "");
-          chapterSel.value = "all";
+        function selectedBanks() {
+          return Array.prototype.filter.call(node.querySelectorAll('input[name="setupBank"]:checked'), function (el) { return el.value; }).map(function (el) { return el.value; });
         }
-        function readControls(dirty, keepLock) {
+        function refreshChapters() {
+          const ids = selectedBanks();
+          const chapterSel = node.querySelector("#setupChapter");
+          const prev = chapterSel.value;
+          const list = [];
+          ids.forEach(function (id) {
+            const bank = E.bankById(id);
+            if (bank) bank.chapters.forEach(function (c) { list.push(c); });
+          });
+          chapterSel.innerHTML = '<option value="all">全部章节</option>' + list.map(function (c) {
+            return '<option value="' + c.id + '">' + E.esc(c.name) + "</option>";
+          }).join("");
+          chapterSel.value = list.some(function (c) { return c.id === prev; }) ? prev : "all";
+        }
+        function readControls(dirty) {
           const c = cfgNow();
-          const bankVal = node.querySelector("#setupBank").value;
-          c.bankId = bankVal;
-          c.chapter = node.querySelector("#setupChapter").value;
+          c.bankIds = selectedBanks();
+          c.chapterId = node.querySelector("#setupChapter").value;
           c.type = node.querySelector("#setupType").value;
           c.difficulty = node.querySelector("#setupDifficulty").value;
           c.count = Number(node.querySelector("#setupCount").value);
@@ -1239,38 +1475,62 @@
           c.timed = node.querySelector("#setupTimed").getAttribute("aria-checked") === "true";
           c.minutes = Number(node.querySelector("#setupMinutes").value);
           c.record = node.querySelector("#setupRecord").getAttribute("aria-checked") === "true";
-          if (dirty && !keepLock) { c.locked = false; c.qids = null; }
+          if (dirty) { c.locked = false; c.qids = null; }
           paintSummary();
         }
-        function pool() {
+        function baseList() {
           const c = cfgNow();
-          let list = E.state.questions.filter(function (q) {
-            if (E.isExcluded(q)) return false;
-            if (c.bankId !== "all" && q.bankId !== c.bankId) return false;
-            if (c.chapter !== "all" && q.chapterId !== c.chapter) return false;
-            if (c.type !== "all" && q.type !== c.type) return false;
-            if (c.difficulty !== "all" && q.difficulty !== c.difficulty) return false;
-            return true;
-          });
-          if (c.order === "sequential") list.sort(function (a, b) { return Number(a.id.slice(1)) - Number(b.id.slice(1)); });
-          else if (c.order === "random") list = E.shuffle(list);
-          else {
-            list.sort(function (a, b) {
-              const ra = E.isDue(a) ? 0 : E.isWrong(a) ? 1 : E.isWeak(a) ? 2 : E.everAttempted(a) ? 4 : 3;
-              const rb = E.isDue(b) ? 0 : E.isWrong(b) ? 1 : E.isWeak(b) ? 2 : E.everAttempted(b) ? 4 : 3;
-              return ra - rb;
+          const scope = { bankIds: c.bankIds };
+          if (c.preset === "due" || c.preset === "wrong" || c.preset === "weak") {
+            return E.filterSet(c.preset, { scope: scope, chapterId: c.chapterId, type: c.type, difficulty: c.difficulty });
+          }
+          if (c.preset === "today") {
+            const rec = E.recommendedPlan(E.ui.homeBudget || (E.state.plan ? E.state.plan.budget : 45), scope, {});
+            return rec.qids.map(function (id) { return E.qById(id); }).filter(Boolean).filter(function (q) {
+              return (c.chapterId === "all" || q.chapterId === c.chapterId) &&
+                (c.type === "all" || q.type === c.type) &&
+                (c.difficulty === "all" || q.difficulty === c.difficulty);
             });
           }
-          return list;
+          if (c.preset === "sequential") {
+            const done = new Set((E.state.seq[c.bankIds[0]] || {}).completed || []);
+            return E.orderedQuestions(c.bankIds).filter(function (q) {
+              return !E.isExcluded(q) && !done.has(q.id) &&
+                (c.chapterId === "all" || q.chapterId === c.chapterId) &&
+                (c.type === "all" || q.type === c.type) &&
+                (c.difficulty === "all" || q.difficulty === c.difficulty);
+            });
+          }
+          return E.orderedQuestions(c.bankIds).filter(function (q) {
+            return !E.isExcluded(q) &&
+              (c.chapterId === "all" || q.chapterId === c.chapterId) &&
+              (c.type === "all" || q.type === c.type) &&
+              (c.difficulty === "all" || q.difficulty === c.difficulty);
+          });
+        }
+        function ordered(list) {
+          const c = cfgNow();
+          const copy = list.slice();
+          if (c.order === "sequential") return copy.sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
+          if (c.order === "random") return E.shuffle(copy);
+          return copy.sort(function (a, b) {
+            const ra = E.isDue(a) ? 0 : E.isWrong(a) ? 1 : E.isWeak(a) ? 2 : E.everAttempted(a) ? 4 : 3;
+            const rb = E.isDue(b) ? 0 : E.isWrong(b) ? 1 : E.isWeak(b) ? 2 : E.everAttempted(b) ? 4 : 3;
+            if (ra !== rb) return ra - rb;
+            return (a.order || 0) - (b.order || 0);
+          });
         }
         function selection() {
           const c = cfgNow();
-          if (c.locked && c.qids) return c.qids.slice(0, c.count);
-          return pool().slice(0, c.count).map(function (q) { return q.id; });
+          const list = baseList();
+          if (c.locked && c.qids) {
+            const allowed = new Set(list.map(function (q) { return q.id; }));
+            return c.qids.filter(function (id) { return allowed.has(id); }).slice(0, c.count);
+          }
+          return ordered(list).slice(0, c.count).map(function (q) { return q.id; });
         }
         function paintSummary() {
           const c = cfgNow();
-          node.querySelector("#setupChapter").closest(".field").style.display = c.bankId === "all" ? "none" : "";
           node.querySelector("#setupMinutesRow").hidden = !c.timed;
           const ids = selection();
           const s = E.ui._setup;
@@ -1287,13 +1547,12 @@
             "<span>薄弱 <b>" + reasons.weak + "</b></span><span>新题 <b>" + reasons.new + "</b></span>" +
             "<span>" + (c.record ? "计入学习记录" : "临时测试 · 不记录") + "</span>" +
             "<span>" + (c.mode === "recite" ? "仅阅读" : c.feedback === "instant" ? "即时反馈" : "延迟反馈") + "</span>";
-          node.querySelector("#setupPoolNote").textContent = "范围内共 " + (c.bankId === "all" ? E.state.questions.filter(function (q) { return !E.isExcluded(q); }).length : E.state.questions.filter(function (q) { return q.bankId === c.bankId && !E.isExcluded(q); }).length) + " 题";
+          const poolSize = baseList().length;
+          node.querySelector("#setupPoolNote").textContent = "范围内共 " + poolSize + " 题" + (c.preset === "due" || c.preset === "wrong" || c.preset === "weak" ? "（集合 ∩ 筛选）" : "");
           node.querySelector("#setupModeNote").textContent = c.mode === "recite" ? "快速背题只记录读到哪，不计入正确率。" : "开始后题目内容固定，之后改题库不影响本次判分。";
         }
         node.querySelectorAll("[data-setup-preset]").forEach(function (btn) {
           btn.addEventListener("click", function () {
-            const next = defaultPresetConfig(btn.dataset.setupPreset, {});
-            E.ui._setup.cfg = next;
             E.closeModal();
             setTimeout(function () { openSetup(btn.dataset.setupPreset, {}); }, 20);
           });
@@ -1322,15 +1581,16 @@
           this.setAttribute("aria-checked", String(next));
           readControls(false);
         });
-        node.querySelector("#setupBank").addEventListener("change", function () { refreshChapters(); readControls(true, false); });
+        node.querySelectorAll('input[name="setupBank"]').forEach(function (box) {
+          box.addEventListener("change", function () { refreshChapters(); readControls(true); });
+        });
         ["#setupChapter", "#setupType", "#setupDifficulty", "#setupOrder"].forEach(function (sel) {
-          node.querySelector(sel).addEventListener("change", function () { readControls(true, false); });
+          node.querySelector(sel).addEventListener("change", function () { readControls(true); });
         });
         ["#setupCount", "#setupMinutes"].forEach(function (sel) {
-          node.querySelector(sel).addEventListener("change", function () { readControls(true, true); });
+          node.querySelector(sel).addEventListener("change", function () { readControls(false); });
         });
         refreshChapters();
-        if (cfg.bankId !== "all") node.querySelector("#setupBank").value = cfg.bankId;
         node.querySelector("#setupCount").value = String(cfg.count);
         node.querySelector("#setupTimed").setAttribute("aria-checked", String(cfg.timed));
         node.querySelector("#setupRecord").setAttribute("aria-checked", String(cfg.record));
@@ -1343,13 +1603,13 @@
 
   function startPracticeFromItems(cfg, items, title) {
     const mapped = (items || []).map(function (item) {
-      if (item.options && item.answer) return itemFromSnapshot(item);
+      if (item.options || item.subjective) return itemFromSnapshot(item);
       return null;
     }).filter(Boolean);
     if (!mapped.length) { E.showToast("没有可练习的题目"); return; }
     startPractice({
       preset: cfg.preset || "custom",
-      bankId: cfg.bankId || E.state.goal.bankId,
+      scope: { bankIds: Array.from(new Set(mapped.map(function (i) { return i.bankId; }).filter(Boolean))), chapterIds: [], qids: mapped.map(function (i) { return i.qid; }) },
       items: mapped,
       mode: cfg.mode || "practice",
       feedback: cfg.feedback || "instant",
@@ -1370,31 +1630,40 @@
       const q = E.qById(id);
       return q ? itemFromQuestion(q) : null;
     }).filter(Boolean);
+    const scope = { bankIds: cfg.bankIds.slice(), chapterIds: cfg.chapterId !== "all" ? [cfg.chapterId] : [], qids: ids.slice() };
+    E.closeModal();
     if (cfg.mode === "recite") {
-      E.closeModal();
       startPractice({
-        preset: cfg.preset, bankId: cfg.bankId === "all" ? E.state.goal.bankId : cfg.bankId,
+        preset: cfg.preset, scope: scope,
         items: items, mode: "recite", feedback: "instant", timed: false,
         record: false, title: "快速背题 · " + items.length + " 题", planTaskId: cfg.planTaskId
       });
       return;
     }
-    E.closeModal();
     startPractice({
       preset: cfg.preset,
-      bankId: cfg.bankId === "all" ? E.state.goal.bankId : cfg.bankId,
+      scope: scope,
       items: items,
       mode: "practice",
       feedback: cfg.feedback,
       timed: cfg.timed,
       minutes: cfg.minutes,
       record: cfg.record,
+      type: cfg.type,
+      difficulty: cfg.difficulty,
       title: (E.PRESET_LABEL[cfg.preset] || "练习") + " · " + items.length + " 题" + (cfg.record ? "" : " · 临时"),
       planTaskId: cfg.planTaskId
     });
   }
 
   /* --------------------------------------------------------------- presets */
+  function scopeForPreset(preset, opts) {
+    if (opts.bankIds && opts.bankIds.length) return { bankIds: opts.bankIds.slice(), chapterIds: [], qids: opts.qids || null };
+    if (preset === "due" || preset === "wrong" || preset === "weak") return { bankIds: [], chapterIds: [], qids: null };
+    const banks = E.goalActive() ? E.goalBankIds() : E.focusScope().bankIds;
+    return { bankIds: banks, chapterIds: [], qids: opts.qids || null };
+  }
+
   function startPreset(preset, opts) {
     opts = opts || {};
     if (preset === "recite") { openSetup("recite", opts); return; }
@@ -1403,7 +1672,8 @@
       const items = opts.qids.map(function (id) { return E.qById(id); }).filter(Boolean).map(itemFromQuestion);
       if (!items.length) { E.showToast("当前范围没有可用题目"); return; }
       startPractice({
-        preset: preset, bankId: opts.bankId || (items[0] && items[0].bankId) || E.state.goal.bankId,
+        preset: preset,
+        scope: { bankIds: Array.from(new Set(items.map(function (i) { return i.bankId; }))), chapterIds: [], qids: items.map(function (i) { return i.qid; }) },
         items: items, mode: "practice", feedback: "instant", record: true,
         title: (E.PRESET_LABEL[preset] || "练习") + " · " + items.length + " 题",
         planTaskId: opts.planTaskId
@@ -1411,28 +1681,35 @@
       return;
     }
     if (preset === "today") {
-      const phaseLock = E.dayDiff(E.state.goal.date) >= 0 && E.dayDiff(E.state.goal.date) <= 7;
-      const rec = E.recommendedPlan(E.ui.homeBudget || (E.state.plan ? E.state.plan.budget : 45), E.state.goal.bankId, { noNew: phaseLock });
+      const banks = E.goalActive() ? E.goalBankIds() : E.focusScope().bankIds;
+      const phaseLock = E.goalActive() && E.dayDiff(E.state.goal.date) >= 0 && E.dayDiff(E.state.goal.date) <= 7;
+      const rec = E.recommendedPlan(E.ui.homeBudget || (E.state.plan ? E.state.plan.budget : 45), { bankIds: banks }, { noNew: phaseLock });
       const qids = opts.count ? rec.qids.slice(0, opts.count) : rec.qids;
       if (!qids.length) { E.showToast("当前没有可推荐的题目"); return; }
       const items = qids.map(function (id) { return itemFromQuestion(E.qById(id)); });
-      startPractice({ preset: "today", bankId: E.state.goal.bankId, items: items, mode: "practice", feedback: "instant", record: true, title: "今日推荐 · " + items.length + " 题", planTaskId: opts.planTaskId });
+      startPractice({ preset: "today", scope: { bankIds: banks, chapterIds: [], qids: qids }, items: items, mode: "practice", feedback: "instant", record: true, title: "今日推荐 · " + items.length + " 题", planTaskId: opts.planTaskId });
       return;
     }
     if (preset === "sequential") {
-      const seq = E.seqInfo(E.state.goal.bankId);
+      const bankId = opts.bankIds && opts.bankIds.length ? opts.bankIds[0] : E.focusBankId();
+      const seq = E.seqInfo(bankId);
       if (!seq.list.length) { E.showToast("本题库已按顺序完成一轮"); return; }
       const items = seq.list.slice(0, opts.count || Math.min(100, seq.list.length)).map(function (q) { return itemFromQuestion(q); });
-      startPractice({ preset: "sequential", bankId: E.state.goal.bankId, items: items, mode: "practice", feedback: "instant", record: true, title: "顺序通刷 · " + items.length + " 题 · 连续", planTaskId: opts.planTaskId });
+      startPractice({ preset: "sequential", scope: { bankIds: [bankId], chapterIds: [], qids: items.map(function (i) { return i.qid; }) }, items: items, mode: "practice", feedback: "instant", record: true, title: "顺序通刷 · " + items.length + " 题 · 连续", planTaskId: opts.planTaskId });
       return;
     }
     if (preset === "due" || preset === "wrong" || preset === "weak") {
-      const goalBank = E.state.goal.bankId;
-      const sets = E.reviewSets();
-      const list = (sets[preset] || []).filter(function (q) { return q.bankId === goalBank; }).slice(0, opts.count || 20);
+      const scope = scopeForPreset(preset, opts);
+      const list = E.filterSet(preset, { scope: { bankIds: scope.bankIds } }).slice(0, opts.count || 20);
       if (!list.length) { E.showToast("这个集合现在是空的"); return; }
       const items = list.map(function (q) { return itemFromQuestion(q); });
-      startPractice({ preset: preset, bankId: goalBank, items: items, mode: "practice", feedback: "instant", record: true, title: (E.PRESET_LABEL[preset] || "复习") + " · " + items.length + " 题", planTaskId: opts.planTaskId });
+      startPractice({
+        preset: preset,
+        scope: { bankIds: scope.bankIds, chapterIds: [], qids: items.map(function (i) { return i.qid; }) },
+        items: items, mode: "practice", feedback: "instant", record: true,
+        title: (E.PRESET_LABEL[preset] || "复习") + " · " + items.length + " 题",
+        planTaskId: opts.planTaskId
+      });
       return;
     }
     openSetup(preset, opts);
@@ -1441,7 +1718,7 @@
   function startSingle(qid) {
     const q = E.qById(qid);
     if (!q) return;
-    startPractice({ preset: "single", bankId: q.bankId, items: [itemFromQuestion(q)], mode: "practice", feedback: "instant", record: true, title: "单题练习" });
+    startPractice({ preset: "single", scope: { bankIds: [q.bankId], chapterIds: [], qids: [q.id] }, items: [itemFromQuestion(q)], mode: "practice", feedback: "instant", record: true, title: "单题练习" });
   }
 
   function startChapter(bankId, chapterId) {
@@ -1450,11 +1727,17 @@
     const sorted = list.slice().sort(function (a, b) {
       const ra = E.isDue(a) ? 0 : E.isWrong(a) ? 1 : E.isWeak(a) ? 2 : E.everAttempted(a) ? 4 : 3;
       const rb = E.isDue(b) ? 0 : E.isWrong(b) ? 1 : E.isWeak(b) ? 2 : E.everAttempted(b) ? 4 : 3;
-      return ra - rb;
+      if (ra !== rb) return ra - rb;
+      return (a.order || 0) - (b.order || 0);
     });
     const items = sorted.slice(0, 10).map(function (q) { return itemFromQuestion(q); });
     const chapter = E.bankById(bankId).chapters.find(function (c) { return c.id === chapterId; });
-    startPractice({ preset: "custom", bankId: bankId, items: items, mode: "practice", feedback: "instant", record: true, title: "章节专项 · " + (chapter ? chapter.name : "") + " · " + items.length + " 题" });
+    startPractice({
+      preset: "custom",
+      scope: { bankIds: [bankId], chapterIds: [chapterId], qids: items.map(function (i) { return i.qid; }) },
+      items: items, mode: "practice", feedback: "instant", record: true,
+      title: "章节专项 · " + (chapter ? chapter.name : "") + " · " + items.length + " 题"
+    });
   }
 
   /* ------------------------------------------------------------- exit logic */
@@ -1466,7 +1749,7 @@
       title: "退出本次练习？",
       sub: s.mode === "recite" ? "阅读进度会保留，可稍后继续。" : "退出会暂停计时；已提交的作答已保存，未提交的选择也会保留。",
       size: "narrow",
-      body: '<div class="scope-summary"><span>进度 <b>' + s.index + " / " + s.items.length + "</b></span><span>已提交 <b>" + s.items.filter(function (i) { return i.submitted; }).length + "</b></span><span>" + (s.record ? "计入学习记录" : "临时测试") + "</span></div>" +
+      body: '<div class="scope-summary"><span>进度 <b>' + (s.index + 1) + " / " + s.items.length + "</b></span><span>已提交 <b>" + s.items.filter(function (i) { return i.submitted; }).length + "</b></span><span>" + (s.record ? "计入学习记录" : "临时测试") + "</span></div>" +
         (s.record ? "" : '<div class="inline-warn" style="margin-top:12px">' + E.icon("alert") + "<span>本次不计入学习记录；退出后进度仍会保留。</span></div>"),
       footer: '<button class="btn btn-ghost" data-close>继续作答</button><div class="grow"></div>' +
         '<button class="btn btn-secondary" data-act="exit-discard">放弃本次</button>' +
@@ -1475,11 +1758,13 @@
   }
 
   function exitMock() {
+    const s = E.activeMock();
+    if (!s) return;
     E.showModalContent({
       title: "退出模考？",
       sub: "限时考试按绝对截止时间计算，退出后不会暂停。",
       size: "narrow",
-      body: '<div class="scope-summary"><span>已答 <b>' + E.activeMock().items.filter(function (i) { return i.chosen && i.chosen.length; }).length + "</b></span><span>剩余 <b>" + Math.max(0, Math.round((E.activeMock().deadline - Date.now()) / 60000)) + " 分钟</b></span></div>" +
+      body: '<div class="scope-summary"><span>已答 <b>' + s.items.filter(function (i) { return i.chosen && i.chosen.length; }).length + "</b></span><span>剩余 <b>" + Math.max(0, Math.round((s.deadline - Date.now()) / 60000)) + " 分钟</b></span></div>" +
         '<div class="inline-warn" style="margin-top:12px">' + E.icon("clock") + "<span>退出后倒计时继续。到期再次进入将自动收卷。</span></div>",
       footer: '<button class="btn btn-secondary" data-act="exit-save-mock">退出但保留考试</button><div class="grow"></div><button class="btn btn-primary" data-close>继续作答</button>'
     });
@@ -1489,13 +1774,15 @@
   function toastInfo(text) { E.showToast(text); }
 
   function visibleReviewList(tab) {
-    const sets = E.reviewSets();
-    let list = (sets[tab] || []).slice();
-    const query = (E.ui.reviewQuery || "").trim();
-    const bankId = E.ui.reviewBank || "all";
-    if (query) list = list.filter(function (q) { return q.stem.indexOf(query) !== -1; });
-    if (bankId !== "all") list = list.filter(function (q) { return q.bankId === bankId; });
-    return list;
+    return E.filterSet(tab, {
+      bankId: E.ui.reviewBank,
+      chapterId: E.ui.reviewChapter,
+      type: E.ui.reviewType,
+      difficulty: E.ui.reviewDifficulty
+    }).filter(function (q) {
+      const query = (E.ui.reviewQuery || "").trim();
+      return !query || q.stem.indexOf(query) !== -1;
+    });
   }
 
   function selectedVisible(tab) {
@@ -1524,8 +1811,8 @@
       case "confirm-discard": {
         const s = E.sessionById(id);
         if (s && s.kind === "mock") { E.state.sessions.mock = null; E.closeModal(); E.saveNow(); E.navigate("mock"); E.showToast("已放弃模考"); break; }
-        E.removePracticeSession(id);
-        E.closeModal(); E.saveNow(); E.renderView(); E.showToast("已放弃会话");
+        commitIncomplete(id);
+        E.closeModal(); E.saveNow(); E.renderView(); E.showToast("已放弃会话，已提交记录已保留");
         break;
       }
       case "quick": {
@@ -1540,15 +1827,18 @@
           title: "重新开始顺序通刷？",
           sub: "只重置顺序进度，不删除任何作答历史。",
           size: "narrow",
-          body: '<div class="tiny muted">重置后从本题库第一题重新推进；已作答记录、错题与复习安排不受影响。</div>',
+          body: '<div class="tiny muted">重置后从题库稳定顺序的第一题重新推进；已作答记录、错题与复习安排不受影响。</div>',
           footer: '<button class="btn btn-secondary" data-close>取消</button><div class="grow"></div><button class="btn btn-primary" data-act="seq-reset-confirm">重新开始</button>'
         });
         break;
       case "seq-reset-confirm":
-        E.resetSequential(E.state.goal.bankId); E.closeModal(); E.renderView(); E.showToast("顺序进度已重置，历史保留");
+        E.resetSequential(E.focusBankId()); E.closeModal(); E.renderView(); E.showToast("顺序进度已重置，历史保留");
         break;
-      case "plan-toggle":
-        E.togglePlan(); E.renderView(); break;
+      case "plan-toggle": {
+        const result = E.togglePlan();
+        if (result === null) { E.showToast("先设置一个考试目标，才能生成计划"); break; }
+        E.renderView(); break;
+      }
       case "open-mock":
         if (el.dataset.paper) openMockConfig(el.dataset.paper);
         else E.navigate("mock");
@@ -1568,15 +1858,21 @@
           break;
         }
         const rows = rec.items.filter(function (i) { return i.submitted; }).map(function (item, i) {
+          const status = item.subjective && !item.graded ? "已答未判" : item.correct ? "正确" : "错误";
           return '<details class="summary-item"><summary><span class="num">' + E.pad(i + 1) + '</span><span class="body"><span class="t">' + E.esc(item.stem) + '</span><span class="s">' +
-            (item.correct ? '<span class="ok">正确</span>' : '<span class="bad">错误</span>') + " · 你的答案 " + (item.chosen.length ? item.chosen.join("") : "未答") + " · 正确答案 " + item.answer.join("") +
-            "</span></span></summary><div class=\"summary-detail\"><div class=\"options\">" + item.options.map(function (o) {
+            (item.subjective
+              ? '<span class="' + (item.graded ? (item.correct ? "ok" : "bad") : "warn") + '">' + status + "</span> · 你的作答 " + E.esc((item.answerText || "未答").slice(0, 50))
+              : (item.correct ? '<span class="ok">正确</span>' : '<span class="bad">错误</span>') + " · 你的答案 " + (item.chosen.length ? item.chosen.join("") : "未答") + " · 正确答案 " + item.answer.join("")) +
+            "</span></span></summary><div class=\"summary-detail\">" +
+              (item.material ? '<div class="material-body" style="margin-bottom:10px">' + E.esc(item.material) + "</div>" : "") +
+              (item.images && item.images.length ? imagesBlock(item) : "") +
+              '<div class="options">' + item.options.map(function (o) {
               return '<div class="opt' + (item.answer.indexOf(o.key) !== -1 ? " is-correct" : "") + '"><b>' + o.key + ".</b> " + E.esc(o.text) + "</div>";
             }).join("") + '</div><div class="explain">' + (item.explanation ? E.esc(item.explanation) : '<span class="warn">当时没有解析。</span>') + "</div></div></details>";
         }).join("");
         E.showModalContent({
           title: rec.title,
-          sub: E.cnDate(rec.date) + " · " + rec.correct + " / " + rec.total + " 题 · " + E.minutesText(rec.durationSec) + " · 按当时的题目快照显示",
+          sub: E.cnDate(rec.date) + " · " + rec.correct + " / " + rec.total + " 题 · " + E.minutesText(rec.durationSec) + " · 按当时的题目快照显示" + (rec.status === "incomplete" ? " · 未完成" : ""),
           size: "wide",
           body: '<div class="summary-review" style="margin:0">' + rows + "</div>",
           footer: '<button class="btn btn-primary" data-close>关闭</button>'
@@ -1621,7 +1917,11 @@
           const take = list.slice(0, 50);
           startPractice({
             preset: tab,
-            bankId: E.ui.reviewBank !== "all" ? E.ui.reviewBank : E.state.goal.bankId,
+            scope: {
+              bankIds: E.ui.reviewBank !== "all" ? [E.ui.reviewBank] : [],
+              chapterIds: E.ui.reviewChapter !== "all" ? [E.ui.reviewChapter] : [],
+              qids: take.map(function (q) { return q.id; })
+            },
             items: take.map(itemFromQuestion),
             mode: "practice", feedback: "instant", record: true,
             title: (E.PRESET_LABEL[tab] || "复习") + " · " + take.length + " 题"
@@ -1633,15 +1933,27 @@
         const list = E.ui._restoreList || [];
         list.forEach(function (q) { delete E.rec(q.id).excluded; delete E.rec(q.id).excludedAt; });
         E.closeModal(); E.saveNow();
-        if (list.length) startPractice({ preset: "custom", bankId: E.state.goal.bankId, items: list.map(itemFromQuestion), mode: "practice", feedback: "instant", record: true, title: "恢复并练习 · " + list.length + " 题" });
+        if (list.length) startPractice({
+          preset: "custom",
+          scope: { bankIds: Array.from(new Set(list.map(function (q) { return q.bankId; }))), chapterIds: [], qids: list.map(function (q) { return q.id; }) },
+          items: list.map(itemFromQuestion), mode: "practice", feedback: "instant", record: true, title: "恢复并练习 · " + list.length + " 题"
+        });
         break;
       }
+      case "review-clear-filters":
+        E.ui.reviewBank = "all"; E.ui.reviewChapter = "all"; E.ui.reviewType = "all"; E.ui.reviewDifficulty = "all"; E.ui.reviewQuery = "";
+        E.renderReview();
+        break;
       case "review-selected-practice": {
         const ids = selectedVisible(E.ui.reviewTab);
         const list = ids.map(function (qid) { return E.qById(qid); }).filter(Boolean);
         if (!list.length) { E.showToast("先勾选当前筛选范围内的题目"); break; }
         E.ui.reviewSel.clear();
-        startPractice({ preset: "custom", bankId: E.state.goal.bankId, items: list.map(itemFromQuestion), mode: "practice", feedback: "instant", record: true, title: "自选复习 · " + list.length + " 题" });
+        startPractice({
+          preset: "custom",
+          scope: { bankIds: Array.from(new Set(list.map(function (q) { return q.bankId; }))), chapterIds: [], qids: list.map(function (q) { return q.id; }) },
+          items: list.map(itemFromQuestion), mode: "practice", feedback: "instant", record: true, title: "自选复习 · " + list.length + " 题"
+        });
         break;
       }
       case "review-bulk-clear": {
@@ -1671,9 +1983,7 @@
         if (el.dataset.paper === "custom") {
           const cEl = document.getElementById("mockCustomCount");
           const mEl = document.getElementById("mockCustomMinutes");
-          const available = E.state.questions.filter(function (q) {
-            return q.bankId === E.state.goal.bankId && !E.isExcluded(q);
-          }).length;
+          const available = mockPool(mockScopeBanks()).length;
           const count = Math.round(Number(cEl && cEl.value));
           const mins = Math.round(Number(mEl && mEl.value));
           if (!(count >= 5) || count > available) { E.showToast("题量需在 5–" + available + " 之间"); return; }
@@ -1704,9 +2014,9 @@
         E.closeModal();
         if (s) {
           pauseTimer(s);
-          E.removePracticeSession(s.id);
+          commitIncomplete(s.id);
         }
-        E.ui.runnerSessionId = null; closeRunner(); E.saveNow(); E.navigate("home"); E.showToast("已放弃会话，已提交记录仍保留");
+        E.ui.runnerSessionId = null; closeRunner(); E.saveNow(); E.navigate("home"); E.showToast("已放弃会话，已提交记录已保留");
         break;
       }
       case "report-item": {
@@ -1732,7 +2042,7 @@
         if (action === "report-fix-wrong") items = items.filter(function (i) { return i.chosen && i.chosen.length && !i.correct; });
         if (action === "report-fix-unanswered") items = items.filter(function (i) { return !i.chosen || !i.chosen.length; });
         if (!items.length) { E.showToast("这个范围没有题目"); break; }
-        startPracticeFromItems({ preset: "report", bankId: rec.bankId, mode: "practice", feedback: "instant", record: true }, items, "报告失分训练 · " + items.length + " 题");
+        startPracticeFromItems({ preset: "report", bankIds: rec.bankIds || (rec.bankId ? [rec.bankId] : []), mode: "practice", feedback: "instant", record: true }, items, "报告失分训练 · " + items.length + " 题");
         break;
       }
       case "report-retry-same": {
@@ -1788,7 +2098,7 @@
         q.type = type; q.difficulty = entry.difficulty || q.difficulty;
         q.stem = entry.stem; q.options = options; q.answer = answer; q.explanation = entry.explanation;
         q.version += 1;
-        E.saveNow(); E.closeModal(); E.renderBank(); E.showToast("已恢复旧版本并生成第 " + q.version + " 版");
+        E.saveNow(); E.closeModal(); E.renderBank(); E.showToast("已恢复旧版本并生成第 " + q.version + " 版；历史与模考记录不变");
         break;
       }
       case "import-parse": E.parseImportWorkspace(); break;
@@ -1802,7 +2112,7 @@
       case "import-filter": {
         const w = E.ui.importState;
         if (!w) break;
-        w.filter = el.dataset.filter === "bad" ? "bad" : "all";
+        w.filter = el.dataset.filter === "bad" ? "bad" : el.dataset.filter === "duplicate" ? "duplicate" : "all";
         E.renderImportWorkspace();
         break;
       }
@@ -1817,6 +2127,37 @@
         E.showToast("已把本批未标注难度的题设为「" + diff + "」");
         break;
       }
+      case "import-batch-chapter": {
+        const w = E.ui.importState;
+        if (!w || !w.parsed) break;
+        const sel = document.getElementById("importBatchChapter");
+        const chapterId = sel ? sel.value : "";
+        if (!chapterId) { E.showToast("先选择章节"); break; }
+        w.parsed.forEach(function (p) {
+          p.chapterId = chapterId;
+          p.chapterSource = "batch";
+          p.chapterError = "";
+          p.valid = p.errors.length === 0 && Boolean(p.chapterId);
+        });
+        E.renderImportWorkspace();
+        E.showToast("已把本批题目归到所选章节");
+        break;
+      }
+      case "import-row-chapter": {
+        const w = E.ui.importState;
+        if (!w || !w.parsed) break;
+        const index = Number(el.dataset.index);
+        const chapterId = el.value;
+        if (w.parsed[index]) {
+          w.parsed[index].chapterId = chapterId || null;
+          w.parsed[index].chapterSource = chapterId ? "user" : null;
+          w.parsed[index].chapterError = chapterId ? "" : "还没有选择章节";
+          w.parsed[index].valid = w.parsed[index].errors.length === 0 && Boolean(chapterId);
+        }
+        E.renderImportWorkspace();
+        E.showToast("已修正这一题的章节");
+        break;
+      }
       case "import-confirm": E.confirmImport(); break;
       case "import-fix-parse": {
         const w = E.ui.importState;
@@ -1828,9 +2169,9 @@
         if (!reparsed.length) { E.showToast("这一题还没有内容"); break; }
         const p = reparsed[0];
         p.index = index + 1;
-        p.duplicate = E.state.questions.some(function (q) { return q.stem === p.stem; }) ||
-          w.parsed.some(function (x, j) { return j !== index && x.stem === p.stem; });
+        E.markImportDuplicates(w.parsed.map(function (x, j) { return j === index ? p : x; }));
         w.parsed[index] = p;
+        E.saveNow();
         E.renderImportWorkspace();
         E.showToast(p.valid ? "这一题已修正" : "仍有需要修正的地方");
         break;
@@ -1841,7 +2182,9 @@
         const items = ids.map(function (qid) { return E.qById(qid); }).filter(Boolean).map(itemFromQuestion);
         if (!items.length) { E.showToast("这批导入题已不可用"); break; }
         startPractice({
-          preset: "custom", bankId: w.bankId, items: items, mode: "practice",
+          preset: "custom",
+          scope: { bankIds: [w.bankId], chapterIds: [], qids: ids.slice() },
+          items: items, mode: "practice",
           feedback: "instant", record: true, title: "导入后练习 · " + items.length + " 题"
         });
         break;
@@ -1872,21 +2215,27 @@
       case "profile-due": startPreset("due"); break;
       case "profile-chapter": startChapter(el.dataset.bank, el.dataset.chapter); break;
       case "profile-uncovered": {
-        const list = E.nextUncovered(10, E.state.goal.bankId);
-        if (!list.length) { E.showToast("目标题库已全部做过"); break; }
-        startPractice({ preset: "custom", bankId: list[0].bankId, items: list.map(itemFromQuestion), mode: "practice", feedback: "instant", record: true, title: "补覆盖 · " + list.length + " 题" });
+        const scope = E.goalActive() ? E.goalScope() : E.focusScope();
+        const list = E.nextUncovered(10, scope);
+        if (!list.length) { E.showToast("当前范围已全部做过"); break; }
+        startPractice({
+          preset: "custom",
+          scope: { bankIds: Array.from(new Set(list.map(function (q) { return q.bankId; }))), chapterIds: [], qids: list.map(function (q) { return q.id; }) },
+          items: list.map(itemFromQuestion), mode: "practice", feedback: "instant", record: true, title: "补覆盖 · " + list.length + " 题"
+        });
         break;
       }
       case "profile-weak": startPreset("weak"); break;
       case "profile-mock": E.navigate("mock"); break;
       case "plan-create": {
+        if (!E.goalActive()) { E.showToast("先设置考试目标，才能生成计划"); break; }
         E.state.plan = { start: E.TODAY, budget: E.ui.planBudget || 60, paused: false, days: [] };
         E.ensurePlan();
         E.saveNow(); E.renderPlan(); E.showToast("学习计划已生成，可随时暂停或调整");
         break;
       }
       case "plan-reset": {
-        E.resetPlanFuture(); E.renderPlan(); E.showToast("已按当前进度重新安排，历史保留");
+        E.resetPlanFuture(); E.renderPlan(); E.showToast("已按当前进度重新安排，已完成记录保留");
         break;
       }
       case "task-start": {
@@ -1897,21 +2246,32 @@
           E.saveNow();
         }
         if (task.preset === "mock") { openMockConfig("fixed", task.id); break; }
-        startPreset(task.preset, { planTaskId: task.id, count: task.count });
+        const remaining = E.taskRemaining(task);
+        if (!remaining) { E.showToast("这个任务已经完成"); break; }
+        const cands = E.taskCandidates(task).slice(0, remaining);
+        if (!cands.length) { E.showToast("计划范围内已没有剩余题目，可以标记完成或重新安排"); break; }
+        startPreset(task.preset, {
+          planTaskId: task.id,
+          taskId: task.id,
+          count: cands.length,
+          qids: cands.map(function (q) { return q.id; }),
+          bankIds: task.scope && task.scope.bankIds && task.scope.bankIds.length ? task.scope.bankIds : undefined
+        });
         break;
       }
       case "task-toggle": {
         const task = E.findTask(id);
         if (!task) break;
         if (task.status === "done") {
-          task.status = "todo"; task.sessionId = null;
+          task.status = task.completedQids && task.completedQids.length ? "partial" : "todo";
+          task.manual = false;
           E.saveNow(); E.renderPlan(); E.showToast("已撤销完成状态");
         } else {
           E.showModalContent({
             title: "手动标记完成？",
             sub: "这个任务还没有从练习中累计进度。",
             size: "narrow",
-            body: '<div class="inline-warn">' + E.icon("alert") + "<span>手动完成只改计划状态，不会补上作答记录。建议从“开始”进入练习，做完会自动抵扣。</span></div>",
+            body: '<div class="inline-warn">' + E.icon("alert") + "<span>手动完成只改计划状态，不会补上作答记录，也不会计入学习统计。建议从“开始”进入练习，做完会自动抵扣。</span></div>",
             footer: '<button class="btn btn-secondary" data-close>取消</button><div class="grow"></div><button class="btn btn-primary" data-act="task-toggle-confirm" data-id="' + id + '">仍标记完成</button>'
           });
         }
@@ -1919,14 +2279,14 @@
       }
       case "task-toggle-confirm": {
         const task = E.findTask(id);
-        if (task) { task.status = "done"; task.sessionId = null; }
+        if (task) { task.status = "done"; task.manual = true; }
         E.closeModal(); E.saveNow(); E.renderPlan(); E.showToast("已手动标记完成，未写入学习记录");
         break;
       }
       case "task-skip": {
         const task = E.findTask(id);
         if (!task) break;
-        if (task.status === "done") { task.status = "todo"; task.sessionId = null; }
+        if (task.status === "done") { task.status = "todo"; task.manual = false; }
         else E.skipTask(id);
         E.saveNow(); E.renderPlan(); break;
       }
@@ -1940,7 +2300,7 @@
         const cfg = E.ui._pendingConfig;
         const oldId = el.dataset.id || E.ui._conflictSessionId;
         E.closeModal();
-        if (oldId) E.removePracticeSession(oldId);
+        if (oldId) commitIncomplete(oldId);
         E.ui._conflictSessionId = null;
         if (cfg) { cfg.force = true; startPractice(cfg); }
         break;
@@ -1979,6 +2339,7 @@
       case "runner-skip": skipCurrent(); break;
       case "runner-flag": flagCurrent(); break;
       case "practice-option": selectOption(el.dataset.key); break;
+      case "self-eval": selfEval(el.dataset.correct === "1"); break;
       case "rate": {
         const s = current();
         if (!s) break;
@@ -2013,7 +2374,7 @@
           body: '<div class="card-grid practice-cards">' + s.items.map(function (it, i) {
             let cls = "card-jump";
             if (i === s.index) cls += " is-now";
-            else if (it.submitted) cls += it.correct ? " is-ans" : " is-bad";
+            else if (it.submitted) cls += it.correct === false ? " is-bad" : " is-ans";
             if (it.flagged) cls += " is-flag";
             return '<button class="' + cls + '" data-act="practice-card" data-index="' + i + '">' + (i + 1) + "</button>";
           }).join("") + "</div>" +
@@ -2110,7 +2471,9 @@
         const items = s.items.map(function (item) { return itemFromSnapshot(item); });
         clearSummary();
         startPractice({
-          preset: "recite", bankId: s.bankId, items: items, mode: "recite",
+          preset: "recite",
+          scope: { bankIds: s.bankIds || [], chapterIds: [], qids: items.map(function (i) { return i.qid; }) },
+          items: items, mode: "recite",
           feedback: "instant", record: false, title: "背题 · " + items.length + " 题"
         });
         E.showToast("已转为背题：只记录阅读进度，不计成绩");
@@ -2122,7 +2485,9 @@
         const items = s.items.map(function (item) { return itemFromSnapshot(item); });
         clearSummary();
         startPractice({
-          preset: "custom", bankId: s.bankId, items: items, mode: "practice",
+          preset: "custom",
+          scope: { bankIds: s.bankIds || [], chapterIds: [], qids: items.map(function (i) { return i.qid; }) },
+          items: items, mode: "practice",
           feedback: "instant", record: true, title: "独立作答 · " + items.length + " 题"
         });
         E.showToast("已改为独立作答：本次会写入学习记录");
@@ -2137,9 +2502,13 @@
       case "summary-retry-wrong": {
         const s = E.ui.summarySession;
         if (!s) break;
-        const wrong = s.items.filter(function (i) { return i.submitted && !i.correct; });
+        const wrong = s.items.filter(function (i) { return i.submitted && i.correct === false; });
         clearSummary();
-        if (wrong.length) startPractice({ preset: "wrong", bankId: s.bankId, items: wrong.map(itemFromSnapshot), mode: "practice", feedback: "instant", record: true, title: "错题再练 · " + wrong.length + " 题" });
+        if (wrong.length) startPractice({
+          preset: "wrong",
+          scope: { bankIds: s.bankIds || [], chapterIds: [], qids: wrong.map(function (i) { return i.qid; }) },
+          items: wrong.map(itemFromSnapshot), mode: "practice", feedback: "instant", record: true, title: "错题再练 · " + wrong.length + " 题"
+        });
         break;
       }
       case "mock-option": mockSelect(el.dataset.key); break;
@@ -2170,7 +2539,6 @@
       case "setup-start": startFromSetup(); break;
       default: break;
     }
-    if (action.indexOf("settings-") === 0) { /* handled in modal */ }
   }
 
   /* ---------------------------------------------------------------- keyboard */
@@ -2189,9 +2557,15 @@
       if (s) { event.preventDefault(); exitPractice(); return; }
       return;
     }
-    if (!s || isTyping(event.target) || document.getElementById("modal").open) return;
+    if (!s || document.getElementById("modal").open) return;
     const item = s.items[s.index];
     if (!item) return;
+    if (item.subjective && event.key === "Enter" && (event.ctrlKey || event.metaKey) && !item.submitted) {
+      event.preventDefault();
+      submitCurrent();
+      return;
+    }
+    if (isTyping(event.target)) return;
     if (/^[1-6]$/.test(event.key)) {
       const idx = Number(event.key) - 1;
       if (item.options[idx]) {
@@ -2207,7 +2581,7 @@
         if (s.index < s.items.length - 1) mockGo(s.index + 1); else submitMock();
       } else if (s.mode === "recite") reciteNext();
       else if (item.submitted) nextPractice();
-      else if (item.chosen.length) submitCurrent();
+      else if (item.subjective || item.chosen.length) submitCurrent();
       return;
     }
     if (event.key === "ArrowRight") {
@@ -2295,4 +2669,5 @@
   E.resumeMock = resumeMock;
   E.renderRunner = renderRunner;
   E.finishMock = finishMock;
+  E.commitIncomplete = commitIncomplete;
 })();

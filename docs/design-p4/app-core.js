@@ -33,6 +33,11 @@
     const b = new Date(TODAY + "T12:00:00").getTime();
     return Math.round((a - b) / 86400000);
   }
+  function dateDiff(a, b) {
+    const x = new Date(a + "T12:00:00").getTime();
+    const y = new Date(b + "T12:00:00").getTime();
+    return Math.round((x - y) / 86400000);
+  }
   function countdown(value) {
     const d = dayDiff(value);
     if (d === 0) return "今天考试";
@@ -96,16 +101,61 @@
     if (!state.mockHistory) state.mockHistory = [];
     state.mockHistory.forEach(function (m) {
       if (!m.kind) m.kind = m.countsForTrend === false ? "retry" : "fixed";
-      if (!m.kindLabel) m.kindLabel = m.kind === "fixed" ? "全真模拟" : m.kind === "quick" ? "快速测评" : m.kind === "retry" ? "错题再练" : m.kind === "custom" ? "自定义试卷" : "原卷重考";
+      if (!m.kindLabel) m.kindLabel = m.kind === "fixed" ? "基础模拟" : m.kind === "quick" ? "快速测评" : m.kind === "retry" ? "错题再练" : m.kind === "custom" ? "自定义试卷" : "原卷重考";
+      if (m.kind === "fixed" && m.kindLabel === "全真模拟") m.kindLabel = "基础模拟";
       if (typeof m.countsForTrend !== "boolean") m.countsForTrend = m.kind === "fixed" || m.kind === "quick";
+      if (m.planTaskId === undefined) m.planTaskId = null;
+      if (m.planCredit === undefined) m.planCredit = null;
     });
     if (!state.practiceHistory) state.practiceHistory = [];
     if (!state.seq) state.seq = {};
     if (!state.settings) state.settings = { theme: "editorial", mode: "system", density: "comfortable", timer: true, instantJudge: false };
     if (!state.settings.reading) state.settings.reading = { size: "m", leading: "normal", measure: "normal" };
     if (!state.records) state.records = {};
-    if (state.goal && typeof state.goal.enabled !== "boolean") state.goal.enabled = true;
+    if (!state.goal) state.goal = { enabled: false, name: "未设置考试目标", date: shift(30), pass: 70, target: 80, bankIds: [], bankId: null, scopeType: "banks" };
+    if (typeof state.goal.enabled !== "boolean") state.goal.enabled = true;
+    if (!Array.isArray(state.goal.bankIds)) {
+      state.goal.bankIds = state.goal.bankId && state.banks && state.banks.some(function (b) { return b.id === state.goal.bankId; }) ? [state.goal.bankId] : [];
+    }
+    state.goal.bankIds = state.goal.bankIds.filter(function (id) { return state.banks.some(function (b) { return b.id === id; }); });
+    if (!state.goal.bankId || !state.goal.bankIds.length) state.goal.bankId = state.goal.bankIds[0] || null;
+    if (!state.goal.scopeType) state.goal.scopeType = "banks";
+    if (state.goal && state.goal.enabled && !state.goal.bankIds.length) state.goal.enabled = false;
     if (state.plan && !state.plan.paused && !state.plan.days) state.plan.days = [];
+    if (state.plan && state.plan.days) {
+      state.plan.days.forEach(function (day) {
+        (day.tasks || []).forEach(function (task) {
+          if (!task.requestedCount) task.requestedCount = Math.max(1, task.count || 1);
+          if (!task.count) task.count = task.requestedCount;
+          if (!Array.isArray(task.completedQids)) task.completedQids = [];
+          if (!Array.isArray(task.sessions)) task.sessions = (task.progress && task.progress.sessions) || [];
+          if (task.scope === undefined) task.scope = null;
+          if (task.qids === undefined) task.qids = null;
+          if (task.scopeType === undefined) task.scopeType = task.qids ? "qids" : "set";
+          if (task.overBudget === undefined) task.overBudget = false;
+          if (!task.date) task.date = day.date;
+          if (!task.progress) task.progress = { count: task.completedQids.length, seconds: 0, sessions: task.sessions.slice() };
+        });
+      });
+    }
+    if (!state.importDraft) state.importDraft = null;
+    let maxOrder = 0;
+    (state.questions || []).forEach(function (q, i) {
+      if (typeof q.order !== "number") q.order = i + 1;
+      if (q.order > maxOrder) maxOrder = q.order;
+      if (q.subjective === undefined) q.subjective = q.type === "subjective";
+      if (!Array.isArray(q.images)) q.images = [];
+      if (q.material === undefined) q.material = "";
+    });
+    if (typeof state.nextOrder !== "number" || state.nextOrder <= maxOrder) state.nextOrder = maxOrder + 1;
+    Object.keys(state.records || {}).forEach(function (id) {
+      const r = state.records[id];
+      (r.attempts || []).forEach(function (a) {
+        if (a.graded === undefined) a.graded = typeof a.correct === "boolean";
+        if (a.subjective === undefined) a.subjective = false;
+      });
+    });
+    if (state.lastBankId && !state.banks.some(function (b) { return b.id === state.lastBankId; })) state.lastBankId = null;
     return state;
   }
 
@@ -141,6 +191,9 @@
     reviewTab: "due",
     reviewQuery: "",
     reviewBank: "all",
+    reviewType: "all",
+    reviewChapter: "all",
+    reviewDifficulty: "all",
     reviewOpen: new Set(),
     reviewSel: new Set(),
     bankTab: "questions",
@@ -160,7 +213,9 @@
     lastFocus: null,
     drawerOpen: null,
     summary: null,
-    searchActive: 0
+    searchActive: 0,
+    homeBudget: 45,
+    planBudget: 60
   };
 
   let saveTimer = null;
@@ -190,22 +245,43 @@
     writeStorage();
   }
 
+  function nextId(prefix) {
+    return (prefix || "id") + "-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6);
+  }
+  function nextOrder() {
+    const value = state.nextOrder || 1;
+    state.nextOrder = value + 1;
+    return value;
+  }
+
   function qById(id) { return state.questions.find(function (q) { return q.id === id; }); }
   function bankById(id) { return state.banks.find(function (b) { return b.id === id; }); }
-  function bankOf(q) { return bankById(q.bankId); }
+  function bankOf(q) { return q ? bankById(q.bankId) : null; }
   function goalActive() {
-    return Boolean(state.goal && state.goal.enabled !== false && bankById(state.goal.bankId));
+    return Boolean(state.goal && state.goal.enabled !== false && goalBankIds().length);
+  }
+  function goalBankIds() {
+    const g = state.goal || {};
+    const ids = Array.isArray(g.bankIds) ? g.bankIds.filter(function (id) { return bankById(id); }) : [];
+    if (ids.length) return ids;
+    return g.bankId && bankById(g.bankId) ? [g.bankId] : [];
+  }
+  function goalScope() {
+    if (!goalActive()) return null;
+    return { bankIds: goalBankIds(), chapterIds: [], qids: null };
+  }
+  function focusScope() {
+    const gs = goalScope();
+    if (gs) return gs;
+    const last = state.lastBankId && bankById(state.lastBankId) ? state.lastBankId : (state.banks[0] && state.banks[0].id);
+    return { bankIds: last ? [last] : [], chapterIds: [], qids: null };
   }
   function focusBankId() {
-    if (goalActive()) return state.goal.bankId;
-    if (state.lastBankId && bankById(state.lastBankId)) return state.lastBankId;
-    return state.banks.length ? state.banks[0].id : null;
+    const scope = focusScope();
+    return scope.bankIds && scope.bankIds.length ? scope.bankIds[0] : null;
   }
   function setGoalEnabled(on) {
-    state.goal.enabled = Boolean(on);
-    if (state.goal.enabled && !bankById(state.goal.bankId)) {
-      state.goal.bankId = focusBankId();
-    }
+    state.goal.enabled = Boolean(on) && goalBankIds().length > 0;
     saveNow();
   }
   function chapterOf(q) {
@@ -216,6 +292,59 @@
     const chapter = chapterOf(q);
     return chapter ? chapter.name : "";
   }
+
+  /* --------------------------------------------------------------- scopes */
+  function scopeOf(spec) {
+    if (!spec) return { bankIds: [], chapterIds: [], qids: null };
+    if (typeof spec === "string") return { bankIds: [spec], chapterIds: [], qids: null };
+    return {
+      bankIds: (spec.bankIds || []).slice(),
+      chapterIds: (spec.chapterIds || []).slice(),
+      qids: spec.qids ? spec.qids.slice() : null
+    };
+  }
+  function inScope(q, scope) {
+    if (!q) return false;
+    const s = scope || {};
+    if (s.qids) return s.qids.indexOf(q.id) !== -1;
+    if (s.bankIds && s.bankIds.length && s.bankIds.indexOf(q.bankId) === -1) return false;
+    if (s.chapterIds && s.chapterIds.length && s.chapterIds.indexOf(q.chapterId) === -1) return false;
+    return true;
+  }
+  function scopeQuestions(scope) {
+    return accessibleQuestions().filter(function (q) { return inScope(q, scope); });
+  }
+  function scopeLabel(scope) {
+    const s = scopeOf(scope);
+    if (s.qids) return "已选 " + s.qids.length + " 题";
+    if (!s.bankIds.length) return "全部题库";
+    const names = s.bankIds.map(function (id) { const b = bankById(id); return b ? b.short : id; });
+    return names.length > 2 ? names.slice(0, 2).join("、") + " 等 " + names.length + " 个题库" : names.join("、");
+  }
+  function sameScope(a, b) {
+    const x = scopeOf(a), y = scopeOf(b);
+    return (x.qids || []).join(",") === (y.qids || []).join(",") &&
+      x.bankIds.slice().sort().join("+") === y.bankIds.slice().sort().join("+") &&
+      x.chapterIds.slice().sort().join("+") === y.chapterIds.slice().sort().join("+");
+  }
+  function sessionKey(cfg) {
+    const scope = scopeOf(cfg.scope || { bankIds: cfg.bankIds, qids: cfg.qids });
+    const ids = (cfg.items || []).map(function (item) { return item.qid; }).join(",");
+    return [
+      cfg.preset || "custom",
+      cfg.mode || "practice",
+      cfg.feedback || "instant",
+      scope.qids ? "q:" + ids : "s:" + scope.bankIds.slice().sort().join("+") + "/" + scope.chapterIds.slice().sort().join("+"),
+      cfg.type || "all",
+      cfg.difficulty || "all",
+      cfg.timed ? "timed:" + (cfg.minutes || 0) : "free",
+      cfg.record === false ? "temp" : "record",
+      cfg.planTaskId || "",
+      ids
+    ].join("|");
+  }
+
+  /* -------------------------------------------------------------- records */
   function rec(id) {
     if (!state.records[id]) state.records[id] = { attempts: [], read: { count: 0, lastAt: null } };
     const r = state.records[id];
@@ -226,11 +355,14 @@
   function attemptsOf(id) { return rec(id).attempts || []; }
   function statsOf(id) {
     const attempts = attemptsOf(id);
-    const correct = attempts.filter(function (a) { return a.correct; }).length;
+    const graded = attempts.filter(function (a) { return a.graded !== false && typeof a.correct === "boolean"; });
+    const correct = graded.filter(function (a) { return a.correct; }).length;
     return {
       attempts: attempts.length,
+      graded: graded.length,
+      ungraded: attempts.length - graded.length,
       correct: correct,
-      accuracy: pct(correct, attempts.length),
+      accuracy: pct(correct, graded.length),
       last: attempts.length ? attempts[attempts.length - 1] : null,
       answered: attempts.length > 0
     };
@@ -254,10 +386,24 @@
     const accessible = accessibleQuestions();
     return {
       due: accessible.filter(isDue).sort(function (a, b) { return String(rec(a.id).card.due).localeCompare(String(rec(b.id).card.due)); }),
-      wrong: accessible.filter(isWrong),
-      weak: accessible.filter(isWeak),
+      wrong: accessible.filter(isWrong).sort(function (a, b) { return (a.order || 0) - (b.order || 0); }),
+      weak: accessible.filter(isWeak).sort(function (a, b) { return (a.order || 0) - (b.order || 0); }),
       excluded: state.questions.filter(isExcluded)
     };
+  }
+  /* §7：基集 ∩ 题库 ∩ 章节 ∩ 题型 ∩ 难度，而不是整库 ∩ 筛选 */
+  function filterSet(kind, filters) {
+    filters = filters || {};
+    const base = (reviewSets()[kind] || []).slice();
+    const scope = scopeOf(filters.scope);
+    return base.filter(function (q) {
+      if (!inScope(q, scope)) return false;
+      if (filters.bankId && filters.bankId !== "all" && q.bankId !== filters.bankId) return false;
+      if (filters.chapterId && filters.chapterId !== "all" && q.chapterId !== filters.chapterId) return false;
+      if (filters.type && filters.type !== "all" && q.type !== filters.type) return false;
+      if (filters.difficulty && filters.difficulty !== "all" && q.difficulty !== filters.difficulty) return false;
+      return true;
+    });
   }
 
   /* 简化版 FSRS：按难度、间隔和可提取度推进稳定性，不伪造精确百分比。
@@ -300,23 +446,8 @@
     };
   }
 
-  function recordAttempt(qid, correct, meta) {
-    meta = meta || {};
-    const r = rec(qid);
-    const at = {
-      id: "a" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
-      at: Date.now(),
-      date: TODAY,
-      correct: Boolean(correct),
-      chosen: (meta.chosen || []).slice(),
-      elapsed: Math.max(0, Math.round(meta.elapsed || 0)),
-      mode: meta.mode || "practice",
-      sessionId: meta.sessionId || null,
-      partial: Boolean(meta.partial),
-      rating: meta.rating || null,
-      cardBase: null
-    };
-    r.attempts.push(at);
+  function applyOutcome(r, correct, at) {
+    if (correct === null || correct === undefined) return;
     if (!correct) {
       r.everWrong = true;
       r.wrong = true;
@@ -335,8 +466,51 @@
       const elapsed = before && before.lastReview ? Math.max(0, -dayDiff(before.lastReview)) : 0;
       r.card = nextCard(before, correct ? "good" : "again", elapsed);
     }
+  }
+
+  function recordAttempt(qid, correct, meta) {
+    meta = meta || {};
+    const r = rec(qid);
+    const graded = typeof correct === "boolean";
+    const at = {
+      id: nextId("a"),
+      at: Date.now(),
+      date: TODAY,
+      correct: graded ? Boolean(correct) : null,
+      graded: graded,
+      subjective: Boolean(meta.subjective),
+      chosen: (meta.chosen || []).slice(),
+      answerText: meta.answerText || "",
+      elapsed: Math.max(0, Math.round(meta.elapsed || 0)),
+      mode: meta.mode || "practice",
+      sessionId: meta.sessionId || null,
+      partial: Boolean(meta.partial),
+      rating: meta.rating || null,
+      cardBase: null
+    };
+    r.attempts.push(at);
+    applyOutcome(r, at.correct, at);
     save();
     return at;
+  }
+
+  /* 主观题自评 / 人工评判：只改这一条作答，不重复计一次作答。 */
+  function gradeAttempt(attemptId, correct, evaluator) {
+    let found = null;
+    Object.keys(state.records).some(function (qid) {
+      const at = (state.records[qid].attempts || []).find(function (a) { return a.id === attemptId; });
+      if (at) { found = { qid: qid, at: at }; return true; }
+      return false;
+    });
+    if (!found) return false;
+    const at = found.at;
+    if (at.graded && at.evaluator) return false;
+    at.correct = Boolean(correct);
+    at.graded = true;
+    at.evaluator = evaluator || "self";
+    applyOutcome(rec(found.qid), at.correct, at);
+    save();
+    return true;
   }
 
   function rateCard(qid, rating, attemptId) {
@@ -385,6 +559,7 @@
     });
     const all = Object.keys(typeMean).map(function (k) { return typeMean[k]; });
     const fallback = all.length ? all.reduce(function (s, n) { return s + n; }, 0) / all.length : 75;
+    if (type === "subjective") return 3;
     if (type && typeMean[type]) return Math.min(240, Math.max(20, typeMean[type])) / 60;
     return Math.min(240, Math.max(20, fallback)) / 60;
   }
@@ -401,16 +576,54 @@
     save();
   }
 
-  function chapterStats(bankId) {
+  /* ------------------------------------------------------------ statistics */
+  function scopedAttempts(scope) {
+    const list = [];
+    state.questions.forEach(function (q) {
+      if (!inScope(q, scope)) return;
+      attemptsOf(q.id).forEach(function (a) { list.push({ qid: q.id, attempt: a }); });
+    });
+    return list;
+  }
+  function allAttempts() { return scopedAttempts(null); }
+
+  function overallStats(scopeArg) {
+    const scope = scopeOf(scopeArg);
+    const questions = accessibleQuestions().filter(function (q) { return inScope(q, scope); });
+    let attempts = 0, graded = 0, correct = 0, covered = 0;
+    questions.forEach(function (q) {
+      const st = statsOf(q.id);
+      attempts += st.attempts;
+      graded += st.graded;
+      correct += st.correct;
+      if (st.answered) covered += 1;
+    });
+    return {
+      total: questions.length,
+      attempts: attempts,
+      graded: graded,
+      correct: correct,
+      covered: covered,
+      accuracy: pct(correct, graded),
+      coverage: pct(covered, questions.length),
+      bankIds: scope.bankIds,
+      label: scopeLabel(scope)
+    };
+  }
+
+  function chapterStats(scopeArg) {
+    const scope = scopeOf(scopeArg);
     const out = [];
     state.banks.forEach(function (bank) {
-      if (bankId && bank.id !== bankId) return;
+      if (scope.bankIds.length && scope.bankIds.indexOf(bank.id) === -1) return;
       bank.chapters.forEach(function (chapter) {
+        if (scope.chapterIds.length && scope.chapterIds.indexOf(chapter.id) === -1) return;
         const questions = state.questions.filter(function (q) { return q.bankId === bank.id && q.chapterId === chapter.id; });
-        let attempts = 0, correct = 0, covered = 0, wrong = 0, due = 0;
+        let attempts = 0, graded = 0, correct = 0, covered = 0, wrong = 0, due = 0;
         questions.forEach(function (q) {
           const st = statsOf(q.id);
           attempts += st.attempts;
+          graded += st.graded;
           correct += st.correct;
           if (st.answered) covered += 1;
           if (isWrong(q)) wrong += 1;
@@ -418,75 +631,54 @@
         });
         out.push({
           bankId: bank.id, bankName: bank.short, chapterId: chapter.id, name: chapter.name,
-          total: questions.length, attempts: attempts, correct: correct, covered: covered,
-          wrong: wrong, due: due, accuracy: pct(correct, attempts), coverage: pct(covered, questions.length)
+          total: questions.length, attempts: attempts, graded: graded, correct: correct, covered: covered,
+          wrong: wrong, due: due, accuracy: pct(correct, graded), coverage: pct(covered, questions.length)
         });
       });
     });
     return out;
   }
 
-  function allAttempts() {
-    const list = [];
-    state.questions.forEach(function (q) {
-      attemptsOf(q.id).forEach(function (a) { list.push({ qid: q.id, attempt: a }); });
-    });
-    return list;
-  }
-
-  function overallStats(bankId) {
-    const questions = accessibleQuestions().filter(function (q) { return !bankId || q.bankId === bankId; });
-    let attempts = 0, correct = 0, covered = 0;
-    questions.forEach(function (q) {
-      const st = statsOf(q.id);
-      attempts += st.attempts;
-      correct += st.correct;
-      if (st.answered) covered += 1;
-    });
-    return {
-      total: questions.length,
-      attempts: attempts,
-      correct: correct,
-      covered: covered,
-      accuracy: pct(correct, attempts),
-      coverage: pct(covered, questions.length),
-      bankId: bankId || null
-    };
-  }
-
-  function dailyStats(days) {
+  function dailyStats(days, scopeArg) {
+    const scope = scopeOf(scopeArg);
+    const items = scopedAttempts(scope);
     const out = [];
     for (let i = days - 1; i >= 0; i -= 1) {
       const date = shift(-i);
-      const items = allAttempts().filter(function (x) { return x.attempt.date === date; });
-      const correct = items.filter(function (x) { return x.attempt.correct; }).length;
+      const dayItems = items.filter(function (x) { return x.attempt.date === date; });
+      const graded = dayItems.filter(function (x) { return x.attempt.graded !== false && typeof x.attempt.correct === "boolean"; });
+      const correct = graded.filter(function (x) { return x.attempt.correct; }).length;
       out.push({
         date: date,
-        count: items.length,
+        count: dayItems.length,
+        graded: graded.length,
         correct: correct,
-        accuracy: pct(correct, items.length),
-        minutes: Math.round(items.reduce(function (sum, x) { return sum + (x.attempt.elapsed || 0); }, 0) / 60)
+        accuracy: pct(correct, graded.length),
+        minutes: Math.round(dayItems.reduce(function (sum, x) { return sum + (x.attempt.elapsed || 0); }, 0) / 60)
       });
     }
     return out;
   }
 
-  function activityToday() {
-    const items = allAttempts().filter(function (x) { return x.attempt.date === TODAY; });
-    const correct = items.filter(function (x) { return x.attempt.correct; }).length;
+  function activityToday(scopeArg) {
+    const items = scopedAttempts(scopeArg).filter(function (x) { return x.attempt.date === TODAY; });
+    const graded = items.filter(function (x) { return x.attempt.graded !== false && typeof x.attempt.correct === "boolean"; });
+    const correct = graded.filter(function (x) { return x.attempt.correct; }).length;
     return {
       count: items.length,
+      graded: graded.length,
       correct: correct,
-      accuracy: pct(correct, items.length),
+      accuracy: pct(correct, graded.length),
       minutes: Math.max(0, Math.round(items.reduce(function (sum, x) { return sum + (x.attempt.elapsed || 0); }, 0) / 60))
     };
   }
 
-  function streakDays() {
+  function streakDays(scopeArg) {
+    const items = scopedAttempts(scopeArg);
     let streak = 0;
     for (let i = 0; i < 60; i += 1) {
       const date = shift(-i);
-      const has = allAttempts().some(function (x) { return x.attempt.date === date; });
+      const has = items.some(function (x) { return x.attempt.date === date; });
       if (has) streak += 1;
       else if (i === 0) continue;
       else break;
@@ -494,13 +686,41 @@
     return streak;
   }
 
-  function recommendedPlan(budgetMinutes, bankId, opts) {
+  function practiceStats(scopeArg) {
+    const scope = scopeOf(scopeArg);
+    const list = [];
+    state.questions.forEach(function (q) {
+      if (!inScope(q, scope)) return;
+      attemptsOf(q.id).forEach(function (a) {
+        if (a.mode === "recite" || a.mode === "temp") return;
+        list.push(a);
+      });
+    });
+    const graded = list.filter(function (a) { return a.graded !== false && typeof a.correct === "boolean"; });
+    return {
+      attempts: list.length,
+      graded: graded.length,
+      correct: graded.filter(function (a) { return a.correct; }).length,
+      seconds: list.reduce(function (s, a) { return s + (a.elapsed || 0); }, 0)
+    };
+  }
+
+  function planActualSeconds() {
+    const practice = state.practiceHistory.reduce(function (sum, s) {
+      return sum + (s.planTaskId ? (s.durationSec || 0) : 0);
+    }, 0);
+    const mock = state.mockHistory.reduce(function (sum, m) {
+      return sum + (m.planTaskId ? (m.durationSec || 0) : 0);
+    }, 0);
+    return practice + mock;
+  }
+
+  function recommendedPlan(budgetMinutes, scopeArg, opts) {
     opts = opts || {};
     const sets = reviewSets();
-    const scope = bankId || focusBankId();
-    function inScope(q) { return !scope || q.bankId === scope; }
+    const scope = scopeOf(scopeArg || focusScope());
     const budget = budgetMinutes || (state.plan && state.plan.budget) || 60;
-    const spentToday = Math.round(allAttempts().filter(function (x) {
+    const spentToday = Math.round(scopedAttempts(scope).filter(function (x) {
       return x.attempt.date === TODAY;
     }).reduce(function (sum, x) { return sum + (x.attempt.elapsed || 0); }, 0) / 60);
     const remaining = Math.max(0, budget - spentToday);
@@ -519,12 +739,12 @@
       chosen.push({ qid: q.id, reason: reason });
       usedMinutes += estimateQuestionMinutes(q.type);
     }
-    const scopedDue = sets.due.filter(inScope);
+    const scopedDue = sets.due.filter(function (q) { return inScope(q, scope); });
     scopedDue.forEach(function (q) { if (room(q)) push(q, "due"); });
     const hiddenDue = Math.max(0, scopedDue.length - chosen.length);
-    sets.wrong.filter(inScope).forEach(function (q) { if (room(q)) push(q, "wrong"); });
-    sets.weak.filter(inScope).forEach(function (q) { if (room(q)) push(q, "weak"); });
-    if (!opts.noNew) accessibleQuestions().filter(inScope).forEach(function (q) {
+    sets.wrong.filter(function (q) { return inScope(q, scope); }).forEach(function (q) { if (room(q)) push(q, "wrong"); });
+    sets.weak.filter(function (q) { return inScope(q, scope); }).forEach(function (q) { if (room(q)) push(q, "weak"); });
+    if (!opts.noNew) accessibleQuestions().filter(function (q) { return inScope(q, scope); }).forEach(function (q) {
       if (room(q) && !everAttempted(q) && !isExcluded(q)) push(q, "new");
     });
     const minutes = chosen.length ? Math.max(1, Math.round(usedMinutes)) : 0;
@@ -541,6 +761,7 @@
       dueAll: sets.due.length,
       otherDue: Math.max(0, sets.due.length - scopedDue.length),
       hiddenDue: hiddenDue,
+      scope: scope,
       counts: {
         due: chosen.filter(function (i) { return i.reason === "due"; }).length,
         wrong: chosen.filter(function (i) { return i.reason === "wrong"; }).length,
@@ -550,9 +771,16 @@
     };
   }
 
+  function orderedQuestions(bankIds) {
+    return state.questions.filter(function (q) {
+      if (bankIds && bankIds.length && bankIds.indexOf(q.bankId) === -1) return false;
+      return true;
+    }).slice().sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
+  }
+
   function seqInfo(bankId) {
     const bank = bankById(bankId) || state.banks[0];
-    const list = state.questions.filter(function (q) { return q.bankId === bank.id && !isExcluded(q); });
+    const list = orderedQuestions(bank ? [bank.id] : null).filter(function (q) { return !isExcluded(q); });
     const st = state.seq[bank.id] || { completed: [], cursor: 0 };
     const inList = new Set(list.map(function (q) { return q.id; }));
     const doneSet = new Set(st.completed.filter(function (id) { return inList.has(id); }));
@@ -582,142 +810,250 @@
     save();
   }
 
-  function nextUncovered(limit, bankId) {
-    return state.questions.filter(function (q) {
-      return !isExcluded(q) && !everAttempted(q) && (!bankId || q.bankId === bankId);
+  function nextUncovered(limit, scopeArg) {
+    const scope = scopeOf(scopeArg);
+    return orderedQuestions().filter(function (q) {
+      return inScope(q, scope) && !isExcluded(q) && !everAttempted(q);
     }).slice(0, limit || 12);
   }
 
-  function makeTask(id, type, title, desc, count, minutes, preset, reason) {
+  /* ------------------------------------------------------------ plan model */
+  function makeTask(spec) {
+    const requested = Math.max(1, spec.requestedCount || (spec.qids ? spec.qids.length : 1));
     return {
-      id: id, type: type, title: title, desc: desc, count: Math.max(1, count),
-      minutes: Math.max(1, Math.round(minutes)), preset: preset,
-      status: "todo", sessionId: null, reason: reason || "",
+      id: spec.id,
+      type: spec.type,
+      title: spec.title,
+      desc: spec.desc,
+      preset: spec.preset,
+      scope: spec.scope ? scopeOf(spec.scope) : null,
+      scopeType: spec.scopeType || (spec.qids ? "qids" : "set"),
+      qids: spec.qids ? spec.qids.slice(0, requested) : null,
+      requestedCount: requested,
+      count: requested,
+      minutes: Math.max(1, Math.round(spec.minutes || 1)),
+      date: spec.date,
+      phase: spec.phase || "",
+      reason: spec.reason || "",
+      overBudget: Boolean(spec.overBudget),
+      status: "todo",
+      sessionId: null,
+      completedQids: [],
+      sessions: [],
       progress: { count: 0, seconds: 0, sessions: [] }
     };
   }
 
-  function planPhase(index, total) {
-    if (index >= total - 1) return "考前";
-    const ratio = index / Math.max(1, total - 1);
-    if (total > 16) {
-      if (ratio < 0.45) return "基础";
-      if (ratio < 0.82) return "强化";
-      return "冲刺";
-    }
-    if (ratio < 0.35) return "基础";
-    if (ratio < 0.72) return "强化";
-    return "冲刺";
-  }
+  /* P0-1：阶段只由“计划日期与考试日期的距离”决定，一条规则覆盖六个阶段。 */
   function phaseForDate(date) {
     const goal = state.goal;
-    const left = dayDiff(goal.date);
-    if (date === goal.date) return "考试日";
-    if (left < 0) return "考后";
-    if (left === 1) return "考前";
-    if (left <= 7) return "冲刺";
-    if (left <= 21) return "强化";
+    if (!goal || !goal.date) return "基础";
+    const d = dateDiff(date, goal.date);
+    if (d > 0) return "考后";
+    if (d === 0) return "考试日";
+    if (d === -1) return "考前";
+    if (d >= -7) return "冲刺";
+    if (d >= -21) return "强化";
     return "基础";
   }
 
-  function buildPlanDays() {
-    const goal = state.goal;
-    const bankId = goal.bankId;
+  function planBudget() { return (state.plan && state.plan.budget) || 60; }
+  function planHorizonEnd() {
+    if (!goalActive()) return null;
+    const left = dayDiff(state.goal.date);
+    if (left < 0) return shift(0);
+    return left >= 27 ? shift(27) : state.goal.date;
+  }
+
+  function candidateSets(scope) {
     const sets = reviewSets();
-    function scoped(list) { return list.filter(function (q) { return q.bankId === bankId; }); }
-    const stats = overallStats(bankId);
-    const uncovered = Math.max(0, stats.total - stats.covered);
-    const dueCount = scoped(sets.due).length;
-    const wrongCount = scoped(sets.wrong).length;
-    const weakCount = scoped(sets.weak).length;
-    const goalDiff = dayDiff(goal.date);
-    const horizon = goalDiff < 0 ? 1 : Math.min(goalDiff + 1, 28);
+    return {
+      due: sets.due.filter(function (q) { return inScope(q, scope); }),
+      wrong: sets.wrong.filter(function (q) { return inScope(q, scope); }),
+      weak: sets.weak.filter(function (q) { return inScope(q, scope); }),
+      uncovered: orderedQuestions(scope.bankIds).filter(function (q) {
+        return inScope(q, scope) && !isExcluded(q) && !everAttempted(q);
+      }),
+      total: scopeQuestions(scope).length
+    };
+  }
+
+  function buildDayTasks(date, phase, index, sets, ctx) {
+    const budget = planBudget();
+    let remaining = budget;
+    const tasks = [];
+    const used = new Set();
     const qpm = estimateQuestionMinutes();
-    const budget = (state.plan && state.plan.budget) || 60;
-    function minutesOf(count, preset) {
-      if (!preset) return Math.max(6, Math.round(count * qpm));
-      return Math.max(6, Math.round(count * estimateQuestionMinutes(preset === "judge" ? "judge" : preset === "multiple" ? "multiple" : "single")));
-    }
-    const days = [];
-    for (let i = 0; i < horizon; i += 1) {
-      const date = shift(i);
-      const phase = phaseForDate(date);
-      const tasks = [];
-      if (phase === "考试日") {
-        const n = Math.min(8, Math.max(3, wrongCount));
-        tasks.push(makeTask("t-" + date + "-exam", "状态维持", "考前过一遍错题与笔记", "只看已做过的错题和笔记，不再开新题或长模考", n, 10, "wrong", "maintain"));
-      } else if (phase === "冲刺") {
-        const mockGap = i % 3 === 0 || i === horizon - 2;
-        if (mockGap) tasks.push(makeTask("t-" + date + "-mock", "独立模考", "模拟卷 · 20 题", "按真实限时独立作答，交卷后只补最弱章节", 20, 20, "mock", "mock"));
-        if (wrongCount) { const n = Math.min(16, wrongCount); tasks.push(makeTask("t-" + date + "-wrong", "错题巩固", "错题巩固 · " + n + " 题", "把仍在错的题练到连续两次独立答对", n, minutesOf(n), "wrong", "wrong")); }
-        if (dueCount) { const n = Math.min(16, dueCount); tasks.push(makeTask("t-" + date + "-due", "到期复习", "到期复习 · " + n + " 题", "先清到期，再决定是否加练", n, minutesOf(n), "due", "due")); }
-      } else if (phase === "强化") {
-        if (wrongCount) { const n = Math.min(14, wrongCount); tasks.push(makeTask("t-" + date + "-wrong", "错题巩固", "错题巩固 · " + n + " 题", "用错题范围做短练，不重复整套模考", n, minutesOf(n), "wrong", "wrong")); }
-        if (weakCount) { const n = Math.min(10, weakCount); tasks.push(makeTask("t-" + date + "-weak", "薄弱突破", "薄弱突破 · " + n + " 题", "只练你主动标记的题", n, minutesOf(n), "weak", "weak")); }
-        if (dueCount) { const n = Math.min(18, dueCount); tasks.push(makeTask("t-" + date + "-due", "到期复习", "到期复习 · " + n + " 题", "保持到期队列清空", n, minutesOf(n), "due", "due")); }
-        if (uncovered) { const n = Math.min(10, uncovered); tasks.push(makeTask("t-" + date + "-new", "顺序通刷", "顺序通刷 · 新题 " + n + " 题", "按题库顺序扩大覆盖，不跳章", n, minutesOf(n), "sequential", "coverage")); }
-        if (i % 6 === 5) tasks.push(makeTask("t-" + date + "-mock", "独立模考", "阶段测评 · 20 题", "用一次完整模考检验阶段效果", 20, 20, "mock", "mock"));
-      } else {
-        if (uncovered) { const n = Math.min(12, uncovered); tasks.push(makeTask("t-" + date + "-new", "顺序通刷", "顺序通刷 · 新题 " + n + " 题", "先把题库过一遍，再决定重点", n, minutesOf(n), "sequential", "coverage")); }
-        if (dueCount) { const n = Math.min(16, dueCount); tasks.push(makeTask("t-" + date + "-due", "到期复习", "到期复习 · " + n + " 题", "到期题优先，避免积压", n, minutesOf(n), "due", "due")); }
-        if (weakCount) { const n = Math.min(8, weakCount); tasks.push(makeTask("t-" + date + "-weak", "薄弱突破", "薄弱突破 · " + n + " 题", "主动标记的题优先处理", n, minutesOf(n), "weak", "weak")); }
-        if (!tasks.length) tasks.push(makeTask("t-" + date + "-new", "顺序通刷", "顺序通刷 · 新题 10 题", "从本题库第一道未做题开始", 10, minutesOf(10), "sequential", "coverage"));
+    const scope = ctx.scope;
+
+    function take(list, max) {
+      const out = [];
+      for (let i = 0; i < list.length && out.length < max; i += 1) {
+        const q = list[i];
+        if (used.has(q.id)) continue;
+        out.push(q);
       }
-      if (phase !== "考试日") {
-        let used = tasks.reduce(function (sum, task) { return sum + task.minutes; }, 0);
-        const extras = [];
-        if (wrongCount) extras.push({ type: "错题巩固", preset: "wrong", desc: "用剩余预算巩固当前错题", pool: wrongCount });
-        if (uncovered && phase !== "冲刺") extras.push({ type: "顺序通刷", preset: "sequential", desc: "继续按题库顺序扩大覆盖", pool: uncovered });
-        if (weakCount) extras.push({ type: "薄弱突破", preset: "weak", desc: "处理主动标记的薄弱题", pool: weakCount });
-        let extraIndex = 0;
-        while (used < budget - 8 && extraIndex < extras.length) {
-          const extra = extras[extraIndex];
-          const usedPresets = tasks.map(function (t) { return t.preset + "|" + t.type; });
-          if (usedPresets.indexOf(extra.preset + "|" + extra.type) !== -1) { extraIndex += 1; continue; }
-          const remaining = budget - used;
-          const count = Math.min(12, extra.pool, Math.max(4, Math.floor(remaining / qpm)));
-          if (count < 4) { extraIndex += 1; continue; }
-          tasks.push(makeTask("t-" + date + "-extra" + extraIndex, extra.type, extra.type + " · 加练 " + count + " 题", extra.desc, count, minutesOf(count), extra.preset, extra.preset));
-          used += minutesOf(count);
-          extraIndex += 1;
+      return out;
+    }
+    function addTask(spec) {
+      const task = makeTask(Object.assign({
+        id: "t-" + date + "-" + spec.kind,
+        date: date,
+        phase: phase,
+        scope: scope
+      }, spec));
+      tasks.push(task);
+      (task.qids || []).forEach(function (id) { used.add(id); });
+      return task;
+    }
+
+    const specs = [];
+    if (phase === "考试日") {
+      const pool = sets.wrong.length ? sets.wrong : sets.weak;
+      if (pool.length) {
+        specs.push({
+          kind: "exam", type: "状态维持", preset: "wrong", reason: "maintain",
+          title: "考前过一遍错题与笔记",
+          desc: "只看已做过的错题和笔记，不再开新题或长模考",
+          pool: pool, max: 8, minutesPer: 0.5, core: true
+        });
+      }
+    } else if (phase === "冲刺") {
+      const mockPossible = sets.total >= 20;
+      if (mockPossible && (index % 3 === 0 || index === ctx.lastIndex - 1)) {
+        specs.push({
+          kind: "mock", type: "基础模拟", preset: "mock", reason: "mock",
+          title: "基础模拟 · 20 题", desc: "按真实限时独立作答，交卷后只补最弱章节",
+          pool: [], max: 20, requestedCount: 20, minutes: 20, indivisible: true, core: true
+        });
+      }
+      if (sets.wrong.length) specs.push({ kind: "wrong", type: "错题巩固", preset: "wrong", reason: "wrong", title: "错题巩固", desc: "把仍在错的题练到连续两次独立答对", pool: sets.wrong, max: 16, core: true });
+      if (sets.due.length) specs.push({ kind: "due", type: "到期复习", preset: "due", reason: "due", title: "到期复习", desc: "先清到期，再决定是否加练", pool: sets.due, max: 16, core: true });
+    } else if (phase === "强化") {
+      if (sets.wrong.length) specs.push({ kind: "wrong", type: "错题巩固", preset: "wrong", reason: "wrong", title: "错题巩固", desc: "用错题范围做短练，不重复整套模考", pool: sets.wrong, max: 14, core: true });
+      if (sets.weak.length) specs.push({ kind: "weak", type: "薄弱突破", preset: "weak", reason: "weak", title: "薄弱突破", desc: "只练你主动标记的题", pool: sets.weak, max: 10, core: true });
+      if (sets.due.length) specs.push({ kind: "due", type: "到期复习", preset: "due", reason: "due", title: "到期复习", desc: "保持到期队列清空", pool: sets.due, max: 18, core: true });
+      if (sets.uncovered.length) specs.push({ kind: "new", type: "顺序通刷", preset: "sequential", reason: "coverage", title: "顺序通刷", desc: "按题库顺序扩大覆盖，不跳章", pool: sets.uncovered, max: 10 });
+      if (sets.total >= 20 && index % 6 === 5) specs.push({ kind: "mock", type: "阶段测评", preset: "mock", reason: "mock", title: "阶段测评 · 20 题", desc: "用一次完整模考检验阶段效果", pool: [], max: 20, requestedCount: 20, minutes: 20, indivisible: true });
+    } else {
+      if (sets.uncovered.length) specs.push({ kind: "new", type: "顺序通刷", preset: "sequential", reason: "coverage", title: "顺序通刷", desc: "先把题库过一遍，再决定重点", pool: sets.uncovered, max: 12, core: true });
+      if (sets.due.length) specs.push({ kind: "due", type: "到期复习", preset: "due", reason: "due", title: "到期复习", desc: "到期题优先，避免积压", pool: sets.due, max: 16 });
+      if (sets.weak.length) specs.push({ kind: "weak", type: "薄弱突破", preset: "weak", reason: "weak", title: "薄弱突破", desc: "主动标记的题优先处理", pool: sets.weak, max: 8 });
+    }
+
+    specs.forEach(function (spec) {
+      const pool = spec.pool || [];
+      if (spec.indivisible) {
+        if (remaining >= spec.minutes) {
+          const task = addTask({
+            kind: spec.kind, type: spec.type, preset: spec.preset, reason: spec.reason,
+            title: spec.title, desc: spec.desc, requestedCount: spec.requestedCount,
+            minutes: spec.minutes, scopeType: "mock"
+          });
+          task.qids = null;
+          remaining -= spec.minutes;
+        } else if (!tasks.length) {
+          const task = addTask({
+            kind: spec.kind, type: spec.type, preset: spec.preset, reason: spec.reason,
+            title: spec.title, desc: spec.desc, requestedCount: spec.requestedCount,
+            minutes: spec.minutes, overBudget: true, scopeType: "mock"
+          });
+          task.qids = null;
+          remaining = 0;
+        }
+        return;
+      }
+      const per = spec.minutesPer || qpm;
+      const byBudget = Math.floor((remaining + 0.001) / per);
+      let count = Math.min(spec.max, pool.length, Math.max(0, byBudget));
+      let over = false;
+      if (count < 1) {
+        if (!spec.core || tasks.length) return;
+        count = Math.min(spec.max, pool.length, 1);
+        over = count * per > remaining + 0.001;
+      }
+      if (count < 1) return;
+      let picked = take(pool, count);
+      if (!picked.length) return;
+      /* 可拆任务按剩余预算收缩：估算时长不得超过剩余分钟；
+         只有“第一件核心任务连一题都放不下”时才明确标为超出预算。 */
+      let minutes = Math.max(1, Math.round(picked.length * per));
+      if (minutes > remaining + 0.001) {
+        const fit = Math.floor((remaining + 0.001) / per);
+        if (fit >= 1) {
+          picked = picked.slice(0, fit);
+          minutes = Math.max(1, Math.round(picked.length * per));
+        } else if (!spec.core || tasks.length) {
+          return;
+        } else {
+          over = true;
         }
       }
-      tasks.forEach(function (task) { task.phase = phase; task.date = date; });
-      days.push({ date: date, tasks: tasks, phase: phase });
-    }
-    return days;
+      const task = addTask({
+        kind: spec.kind, type: spec.type, preset: spec.preset, reason: spec.reason,
+        title: spec.title + " · " + picked.length + " 题", desc: spec.desc,
+        qids: picked.map(function (q) { return q.id; }), requestedCount: picked.length,
+        minutes: minutes, overBudget: over || minutes > remaining + 0.001
+      });
+      remaining = Math.max(0, remaining - minutes);
+      if (task.overBudget) remaining = 0;
+    });
+    return tasks;
+  }
+
+  function buildPlanDays() {
+    const scope = goalScope() || focusScope();
+    const sets = candidateSets(scope);
+    const end = planHorizonEnd() || shift(0);
+    const dates = [];
+    for (let d = TODAY; d <= end; d = shiftBy(d, 1)) dates.push(d);
+    const ctx = { scope: scope, lastIndex: dates.length };
+    return dates.map(function (date, index) {
+      const phase = phaseForDate(date);
+      return { date: date, phase: phase, tasks: buildDayTasks(date, phase, index, sets, ctx) };
+    });
+  }
+
+  function shiftBy(date, n) {
+    const d = new Date(date + "T12:00:00");
+    d.setDate(d.getDate() + n);
+    return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
   }
 
   function ensurePlan() {
     if (!state.plan) return;
     if (state.plan.paused) return;
+    if (!goalActive()) return;
     if (!state.plan.days || !state.plan.days.length) {
       state.plan.start = TODAY;
       state.plan.days = buildPlanDays();
       save();
       return;
     }
-    if (state.plan.start !== TODAY) {
-      const prior = {};
-      allTasks().forEach(function (task) {
-        if (task.status !== "todo" || (task.progress && task.progress.count)) prior[task.id] = task;
-      });
-      const past = state.plan.days.filter(function (day) { return day.date < TODAY; }).slice(-21);
-      const fresh = buildPlanDays();
-      fresh.forEach(function (day) {
-        day.tasks.forEach(function (task) {
-          const old = prior[task.id];
-          if (old) {
-            task.status = old.status;
-            task.sessionId = old.sessionId || null;
-            task.progress = old.progress || task.progress;
-          }
-        });
-      });
-      state.plan.start = TODAY;
-      state.plan.days = past.concat(fresh);
-      save();
+    const end = planHorizonEnd();
+    const last = state.plan.days[state.plan.days.length - 1].date;
+    if (!end || last >= end) {
+      prunePlan();
+      return;
     }
+    // P1-1：日期推进只追加新的一天，不重写已有的未来任务。
+    const scope = goalScope() || focusScope();
+    const sets = candidateSets(scope);
+    const dates = [];
+    for (let d = shiftBy(last, 1); d <= end; d = shiftBy(d, 1)) dates.push(d);
+    const ctx = { scope: scope, lastIndex: dates.length };
+    dates.forEach(function (date, index) {
+      const phase = phaseForDate(date);
+      state.plan.days.push({ date: date, phase: phase, tasks: buildDayTasks(date, phase, index, sets, ctx) });
+    });
+    prunePlan();
+    save();
+  }
+
+  function prunePlan() {
+    if (!state.plan || !state.plan.days) return;
+    const floor = shift(-21);
+    state.plan.days = state.plan.days.filter(function (d) { return d.date >= floor; });
   }
 
   function activePlan() {
@@ -727,6 +1063,7 @@
   }
 
   function togglePlan() {
+    if (!goalActive()) return null;
     if (state.plan && state.plan.paused) {
       state.plan.paused = false;
       ensurePlan();
@@ -738,7 +1075,7 @@
       save();
       return false;
     }
-    state.plan = { start: TODAY, budget: 60, paused: false, days: buildPlanDays() };
+    state.plan = { start: TODAY, budget: ui.planBudget || 60, paused: false, days: buildPlanDays() };
     save();
     return true;
   }
@@ -758,47 +1095,99 @@
     return day ? day.tasks : [];
   }
 
-  function completeTask(taskId, sessionId, outcome) {
-    const task = findTask(taskId);
-    if (!task) return;
-    outcome = outcome || {};
-    const count = Math.max(0, outcome.count || 0);
-    const seconds = Math.max(0, outcome.seconds || 0);
-    task.progress = task.progress || { count: 0, seconds: 0, sessions: [] };
-    if (sessionId && task.progress.sessions.indexOf(sessionId) !== -1) return;
-    task.progress.count += count;
-    task.progress.seconds += seconds;
-    if (sessionId) task.progress.sessions.push(sessionId);
-    task.sessionId = sessionId || task.sessionId || null;
-    if (!count) return;
-    task.status = task.progress.count >= task.count ? "done" : "partial";
-    save();
+  function taskScope(task) {
+    if (task.qids && task.qids.length) return { bankIds: [], chapterIds: [], qids: task.qids };
+    return task.scope || { bankIds: [], chapterIds: [], qids: null };
   }
 
-  function applyLearningToPlan(info) {
-    if (!state.plan || state.plan.paused || !info || !info.recorded) return null;
-    if (info.bankId && state.goal && info.bankId !== state.goal.bankId) return null;
-    const today = taskForDate(TODAY).filter(function (task) { return task.status !== "done" && task.status !== "skipped"; });
-    if (!today.length) return null;
-    if (info.taskId) {
-      const linked = today.find(function (task) { return task.id === info.taskId; });
-      if (linked) {
-        completeTask(linked.id, info.sessionId, { count: info.count || 0, seconds: info.seconds || 0 });
-        return linked;
-      }
+  function taskRemaining(task) {
+    if (!task) return 0;
+    return Math.max(0, task.requestedCount - (task.completedQids || []).length);
+  }
+
+  function taskCandidates(task) {
+    if (!task) return [];
+    if (task.qids && task.qids.length) {
+      const done = new Set(task.completedQids || []);
+      return task.qids.filter(function (id) { return !done.has(id); }).map(qById).filter(Boolean);
     }
+    const scope = taskScope(task);
+    const done = new Set(task.completedQids || []);
+    if (task.reason === "due") return reviewSets().due.filter(function (q) { return inScope(q, scope) && !done.has(q.id); });
+    if (task.reason === "wrong") return reviewSets().wrong.filter(function (q) { return inScope(q, scope) && !done.has(q.id); });
+    if (task.reason === "weak") return reviewSets().weak.filter(function (q) { return inScope(q, scope) && !done.has(q.id); });
+    if (task.reason === "coverage") return nextUncovered(999, scope).filter(function (q) { return !done.has(q.id); });
+    return scopeQuestions(scope).filter(function (q) { return !done.has(q.id); });
+  }
+
+  /* 任务抵扣：证据是“实际完成题号”，同一题在同一任务只计一次，跨会话不超额。 */
+  function creditTask(task, sessionId, evidence, seconds) {
+    if (!task) return { status: "none", reason: "missing", credited: 0, completed: 0, requested: 0 };
+    if (sessionId && (task.sessions || []).indexOf(sessionId) !== -1) {
+      return { status: task.status, reason: "already", task: task, credited: 0, completed: (task.completedQids || []).length, requested: task.requestedCount };
+    }
+    if (task.status === "done" && !(task.completedQids || []).length) {
+      return { status: "done", reason: "manual", task: task, credited: 0, completed: task.requestedCount, requested: task.requestedCount };
+    }
+    const scope = taskScope(task);
+    const known = new Set(task.completedQids || []);
+    const fresh = (evidence || []).filter(function (qid) {
+      return qById(qid) && !known.has(qid) && inScope(qById(qid), scope);
+    });
+    fresh.forEach(function (qid) { known.add(qid); });
+    task.completedQids = Array.from(known);
+    if (sessionId) {
+      task.sessions = task.sessions || [];
+      if (task.sessions.indexOf(sessionId) === -1) task.sessions.push(sessionId);
+      task.sessionId = sessionId;
+      task.progress = task.progress || { count: 0, seconds: 0, sessions: [] };
+      task.progress.sessions = task.sessions.slice();
+      task.progress.seconds += Math.max(0, seconds || 0);
+    }
+    task.progress.count = task.completedQids.length;
+    const completed = task.completedQids.length;
+    task.status = completed >= task.requestedCount ? "done" : completed > 0 ? "partial" : task.status;
+    save();
+    return {
+      status: task.status,
+      reason: fresh.length ? "credited" : "no-evidence",
+      task: task,
+      credited: fresh.length,
+      completed: completed,
+      requested: task.requestedCount
+    };
+  }
+
+  /* P0-5：带任务 ID 的会话只绑定该任务，与“今天”无关；只有无任务 ID 时才按日期 + 范围自动匹配。 */
+  function applyLearningToPlan(info) {
+    if (!state.plan || state.plan.paused) return { status: "none", reason: "no-plan" };
+    info = info || {};
+    const evidence = (info.qids || []).filter(function (qid) { return qById(qid); });
+    if (info.taskId) {
+      const task = findTask(info.taskId);
+      if (!task) return { status: "none", reason: "missing-task" };
+      return creditTask(task, info.sessionId, evidence, info.seconds);
+    }
+    if (!info.recorded) return { status: "none", reason: "not-recorded" };
+    if (!evidence.length) return { status: "none", reason: "no-evidence" };
+    const date = info.date || TODAY;
+    const pool = taskForDate(date).filter(function (t) { return t.status !== "done" && t.status !== "skipped"; });
     const preset = info.preset || "custom";
     const compatible = function (task) {
       if (task.preset === preset) return true;
       if (preset === "today") return ["due", "wrong", "weak", "sequential"].indexOf(task.preset) !== -1;
       if (preset === "report" || preset === "retry" || preset === "retry-same") return task.preset === "wrong";
-      if (preset === "fixed" || preset === "quick" || preset === "blueprint") return task.preset === "mock";
+      if (preset === "fixed" || preset === "basic" || preset === "quick" || preset === "blueprint") return task.preset === "mock";
       return false;
     };
-    const task = today.find(compatible);
-    if (!task) return null;
-    completeTask(task.id, info.sessionId, { count: info.count || 0, seconds: info.seconds || 0 });
-    return task;
+    const scored = pool.map(function (task) {
+      const scope = taskScope(task);
+      const overlap = evidence.filter(function (qid) { return inScope(qById(qid), scope); }).length;
+      return { task: task, overlap: overlap, preset: compatible(task) ? 1 : 0 };
+    }).filter(function (row) { return row.overlap > 0; })
+      .sort(function (a, b) { return (b.preset - a.preset) || (b.overlap - a.overlap); });
+    if (!scored.length) return { status: "none", reason: "no-match" };
+    return creditTask(scored[0].task, info.sessionId, evidence, info.seconds);
   }
 
   function skipTask(taskId) {
@@ -808,22 +1197,26 @@
     save();
   }
 
+  /* P1-1：只有显式“重新安排”才重建未来；已完成 / 部分 / 跳过 / 手动调整全部保留。 */
   function resetPlanFuture() {
     if (!state.plan) return;
+    if (!goalActive()) return;
     const prior = {};
     allTasks().forEach(function (task) {
-      if (task.date >= TODAY && (task.status !== "todo" || (task.progress && task.progress.count))) prior[task.id] = task;
+      if (task.date >= TODAY) prior[task.id] = task;
     });
     const past = (state.plan.days || []).filter(function (day) { return day.date < TODAY; });
     const fresh = buildPlanDays();
     fresh.forEach(function (day) {
       day.tasks.forEach(function (task) {
         const old = prior[task.id];
-        if (old) {
-          task.status = old.status;
-          task.sessionId = old.sessionId || null;
-          task.progress = old.progress || task.progress;
-        }
+        if (!old) return;
+        task.status = old.status;
+        task.sessionId = old.sessionId || null;
+        task.completedQids = (old.completedQids || []).slice();
+        task.sessions = (old.sessions || []).slice();
+        task.progress = old.progress || task.progress;
+        task.manual = old.manual || false;
       });
     });
     state.plan.days = past.concat(fresh);
@@ -834,19 +1227,37 @@
   function setGoal(patch) {
     const goal = state.goal;
     patch = patch || {};
-    const bankChanged = Boolean(patch.bankId && patch.bankId !== goal.bankId && bankById(patch.bankId));
-    if (bankChanged) {
-      goal.bankId = patch.bankId;
-      const bank = bankById(patch.bankId);
-      goal.name = bank.name + " · 特种作业操作证";
+    if (patch.bankIds) {
+      const ids = patch.bankIds.filter(function (id) { return bankById(id); });
+      if (ids.length) {
+        goal.bankIds = ids;
+        goal.bankId = ids[0];
+        goal.scopeType = "banks";
+        goal.name = ids.map(function (id) { return bankById(id).name; }).join(" · ");
+        if (ids.length > 1) goal.name += " · 联合目标";
+      }
     }
     if (patch.date) goal.date = patch.date;
     if (patch.pass) goal.pass = Math.max(1, Math.min(100, Number(patch.pass)));
     if (patch.target) goal.target = Math.max(goal.pass, Math.min(100, Number(patch.target)));
-    if (patch.enabled !== undefined) goal.enabled = Boolean(patch.enabled);
-    if (state.plan) {
+    if (patch.enabled !== undefined) goal.enabled = Boolean(patch.enabled) && goalBankIds().length > 0;
+    if (state.plan && goalActive()) {
       const past = (state.plan.days || []).filter(function (day) { return day.date < TODAY; });
-      state.plan.days = past.concat(buildPlanDays());
+      const prior = {};
+      allTasks().forEach(function (task) { if (task.date >= TODAY) prior[task.id] = task; });
+      const fresh = buildPlanDays();
+      fresh.forEach(function (day) {
+        day.tasks.forEach(function (task) {
+          const old = prior[task.id];
+          if (!old) return;
+          task.status = old.status;
+          task.completedQids = (old.completedQids || []).slice();
+          task.sessions = (old.sessions || []).slice();
+          task.sessionId = old.sessionId || null;
+          task.progress = old.progress || task.progress;
+        });
+      });
+      state.plan.days = past.concat(fresh);
       state.plan.start = TODAY;
       state.plan.paused = false;
     }
@@ -854,48 +1265,34 @@
     save();
   }
 
+  /* ------------------------------------------------------------- question identity */
+  function normalizeStem(text) {
+    return String(text || "")
+      .replace(/[\s　]+/g, "")
+      .replace(/[（）()【】\[\]「」『』]/g, "")
+      .replace(/[，。；：、！？,.;:!?"'“”‘’]/g, "")
+      .toLowerCase();
+  }
+  function optionsSignature(options) {
+    return (options || []).map(function (o) { return String(o.text || "").replace(/\s+/g, ""); }).join("|");
+  }
+  /* P0-4：同题干 ≠ 同一道题；联合题干、选项、答案与题库判定。 */
+  function questionIdentity(q) {
+    return [
+      normalizeStem(q.stem),
+      optionsSignature(q.options),
+      (q.answer || []).slice().sort().join(""),
+      q.bankId || ""
+    ].join("||");
+  }
+
+  /* ------------------------------------------------------------------ theme */
   function resolvedMode() {
     if (state.settings.mode === "system") {
       return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
     }
     return state.settings.mode;
   }
-  function openGoalEditor() {
-    const goal = state.goal;
-    showModalContent({
-      title: "考试目标",
-      sub: "更换题库或日期后，推荐和计划会重新安排；已有作答和模考记录不会删除。",
-      size: "narrow",
-      body:
-        '<label class="field"><span class="field-label">目标题库</span><select class="select" id="goalBank">' +
-          state.banks.map(function (b) { return '<option value="' + b.id + '"' + (goal.bankId === b.id ? " selected" : "") + ">" + esc(b.name) + "</option>"; }).join("") +
-        "</select></label>" +
-        '<label class="field"><span class="field-label">考试日期</span><input class="input" type="date" id="goalDate" value="' + esc(goal.date) + '"></label>' +
-        '<div class="setup-grid"><label class="field"><span class="field-label">及格分</span><input class="input" type="number" min="1" max="100" id="goalPass" value="' + goal.pass + '"></label>' +
-        '<label class="field"><span class="field-label">目标分</span><input class="input" type="number" min="1" max="100" id="goalTarget" value="' + goal.target + '"></label></div>' +
-        '<div class="note">' + icon("alert") + "<span>已有练习、错题和模考记录会保留；推荐和计划会按新目标重新安排。</span></div>",
-      footer: '<button class="btn btn-secondary" data-close>取消</button><div class="grow"></div><button class="btn btn-primary" data-act="goal-save">保存目标</button>',
-      onMount: function (node) {
-        node.querySelector("#goalDate").min = shift(0);
-      }
-    });
-  }
-
-  function saveGoalFromModal() {
-    const modal = document.getElementById("modal");
-    if (!modal) return;
-    const bankId = modal.querySelector("#goalBank").value;
-    const date = modal.querySelector("#goalDate").value;
-    const pass = Number(modal.querySelector("#goalPass").value);
-    const target = Number(modal.querySelector("#goalTarget").value);
-    if (!date) { showToast("请选择考试日期"); return; }
-    if (target < pass) { showToast("目标分不能低于及格分"); return; }
-    setGoal({ bankId: bankId, date: date, pass: pass, target: target });
-    closeModal();
-    renderView();
-    showToast("考试目标已更新");
-  }
-
   function applySettings() {
     root.dataset.theme = state.settings.theme;
     root.dataset.mode = resolvedMode();
@@ -930,6 +1327,54 @@
     if (modal.open) modal.close();
   }
 
+  /* --------------------------------------------------------------- goal UI */
+  function openGoalEditor() {
+    const goal = state.goal;
+    const active = goalActive();
+    showModalContent({
+      title: "考试目标",
+      sub: "目标可以关联一个或多个题库；关闭目标后，练习、复习、题库和档案仍然可用，只是不再显示倒计时、及格线和目标分。",
+      size: "narrow",
+      body:
+        '<div class="field"><span class="field-label">目标题库（可多选）</span><div class="goal-banks">' +
+          state.banks.map(function (b) {
+            const checked = goalBankIds().indexOf(b.id) !== -1;
+            return '<label class="goal-bank"><input type="checkbox" name="goalBank" value="' + b.id + '"' + (checked ? " checked" : "") + '><span><b>' + esc(b.short) + '</b><span class="tiny muted">' + esc(b.name) + "</span></span></label>";
+          }).join("") +
+        "</div></div>" +
+        '<label class="switch-row"><span><span class="t">启用考试目标</span><span class="s">关闭后隐藏倒计时、目标分和达线判断</span></span><button class="switch" id="goalEnabled" role="switch" aria-checked="' + active + '" aria-label="启用考试目标"></button></label>' +
+        '<label class="field"><span class="field-label">考试日期</span><input class="input" type="date" id="goalDate" value="' + esc(goal.date) + '"></label>' +
+        '<div class="setup-grid"><label class="field"><span class="field-label">及格分</span><input class="input" type="number" min="1" max="100" id="goalPass" value="' + goal.pass + '"></label>' +
+        '<label class="field"><span class="field-label">目标分</span><input class="input" type="number" min="1" max="100" id="goalTarget" value="' + goal.target + '"></label></div>' +
+        '<div class="note">' + icon("alert") + "<span>已有练习、错题和模考记录都会保留；修改目标后，计划会按新范围重新安排未来任务。</span></div>",
+      footer: '<button class="btn btn-secondary" data-close>取消</button><div class="grow"></div><button class="btn btn-primary" data-act="goal-save">保存目标</button>',
+      onMount: function (node) {
+        node.querySelector("#goalDate").min = shift(0);
+        node.querySelector("#goalEnabled").addEventListener("click", function () {
+          const next = this.getAttribute("aria-checked") !== "true";
+          this.setAttribute("aria-checked", String(next));
+        });
+      }
+    });
+  }
+
+  function saveGoalFromModal() {
+    const modal = document.getElementById("modal");
+    if (!modal) return;
+    const bankIds = Array.prototype.filter.call(modal.querySelectorAll('input[name="goalBank"]:checked'), function (el) { return el.value; }).map(function (el) { return el.value; });
+    const date = modal.querySelector("#goalDate").value;
+    const pass = Number(modal.querySelector("#goalPass").value);
+    const target = Number(modal.querySelector("#goalTarget").value);
+    const enabled = modal.querySelector("#goalEnabled").getAttribute("aria-checked") === "true";
+    if (enabled && !bankIds.length) { showToast("启用目标时至少要选择一个题库"); return; }
+    if (!date) { showToast("请选择考试日期"); return; }
+    if (target < pass) { showToast("目标分不能低于及格分"); return; }
+    setGoal({ bankIds: bankIds.length ? bankIds : goalBankIds(), date: date, pass: pass, target: target, enabled: enabled });
+    closeModal();
+    renderView();
+    showToast(enabled ? "考试目标已更新" : "已关闭考试目标，练习与复习不受影响");
+  }
+
   function openSettings() {
     const themes = [
       { id: "editorial", name: "Editorial", desc: "纸张与墨色", dots: ["#f7f4ec", "#2b2723", "#2c6c68"] },
@@ -962,7 +1407,7 @@
         '<div class="settings-block"><div class="setting-row"><div class="copy"><div class="t">显示练习计时</div><div class="s">关闭后仍会记录实际用时，限时模式除外</div></div><button class="switch" role="switch" data-setting-toggle="timer" aria-checked="' + state.settings.timer + '" aria-label="显示练习计时"></button></div>' +
         '<div class="setting-row"><div class="copy"><div class="t">单选和判断点选后直接判分</div><div class="s">关闭后先选答案，再点提交</div></div><button class="switch" role="switch" data-setting-toggle="instantJudge" aria-checked="' + state.settings.instantJudge + '" aria-label="单选和判断点选后直接判分"></button></div></div>' +
         '<div class="settings-block"><div class="setting-row"><div class="copy"><div class="t">AI 讲解</div><div class="s">暂未开放，刷题、复习和模考不受影响</div></div><button class="btn btn-secondary btn-sm" data-act="ai-info">查看说明</button></div></div>' +
-        '<div class="settings-block"><div class="setting-row"><div class="copy"><div class="t">演示数据</div><div class="s">141 道演示题 · 非真实考试原题</div></div><span class="badge">已标注</span></div>' +
+        '<div class="settings-block"><div class="setting-row"><div class="copy"><div class="t">演示数据</div><div class="s">145 道演示题 · 非真实考试原题</div></div><span class="badge">已标注</span></div>' +
         '<div class="setting-row"><div class="copy"><div class="t">账户</div><div class="s">林澈 · 个人账户</div></div><span class="avatar" aria-hidden="true">林</span></div></div>',
       footer: '<div class="grow">快捷键：Ctrl K 搜索 · Esc 关闭</div><button class="btn btn-primary" data-close>完成</button>',
       onMount: function (node) {
@@ -1150,12 +1595,17 @@
     }).join("");
 
     const goal = state.goal;
-    const latest = state.mockHistory[0];
-    sideGoal.innerHTML =
-      '<div class="goal-name">' + esc(goal.name) + "</div>" +
-      '<div class="goal-line"><span>' + cnDate(goal.date) + " · " + weekday(goal.date) + "</span><span>" + countdown(goal.date) + "</span></div>" +
-      (latest ? '<div class="goal-line"><span>最近模考</span><span style="color:var(--fg);font-weight:600">' + latest.score + " / " + latest.total + "</span></div>" : '<div class="goal-line"><span>模考成绩</span><span>尚无</span></div>') +
-      '<div class="progress-line"><i style="width:' + Math.min(100, latest ? pct(latest.score, goal.target) : 0) + '%"></i></div>';
+    const active = goalActive();
+    const latest = state.mockHistory.find(function (m) {
+      return m.countsForTrend !== false && (!goalBankIds().length || !m.bankId || goalBankIds().indexOf(m.bankId) !== -1);
+    });
+    sideGoal.innerHTML = active
+      ? '<div class="goal-name">' + esc(goal.name) + "</div>" +
+        '<div class="goal-line"><span>' + cnDate(goal.date) + " · " + weekday(goal.date) + "</span><span>" + countdown(goal.date) + "</span></div>" +
+        (latest ? '<div class="goal-line"><span>最近模考</span><span style="color:var(--fg);font-weight:600">' + latest.score + " / " + latest.total + "</span></div>" : '<div class="goal-line"><span>模考成绩</span><span>尚无</span></div>') +
+        '<div class="progress-line"><i style="width:' + Math.min(100, latest ? pct(latest.score, goal.target) : 0) + '%"></i></div>'
+      : '<div class="goal-name">未设置考试目标</div><div class="goal-line"><span>练习、复习与题库不受影响</span></div>' +
+        '<button class="link-btn" data-act="edit-goal" style="margin-top:6px">设置目标</button>';
 
     const crumbMap = {
       home: ["刷题", "首页"], review: ["刷题", "复习"], plan: ["刷题", "学习计划"],
@@ -1212,12 +1662,12 @@
     D: D,
     get TODAY() { return TODAY; },
     KEYS: { current: KEY, legacy: LEGACY },
-    TYPE_LABEL: { single: "单选", multiple: "多选", judge: "判断" },
+    TYPE_LABEL: { single: "单选", multiple: "多选", judge: "判断", subjective: "主观题" },
     PRESET_LABEL: {
       today: "今日推荐", sequential: "顺序通刷", random: "随机刷题", recite: "快速背题",
       due: "到期复习", wrong: "错题攻克", weak: "薄弱突破", timed: "限时练习",
       custom: "自由组题", single: "单题练习", selected: "自选题目", excluded: "查漏补缺",
-      report: "报告失分训练", fixed: "模拟卷 A", quick: "快速测评", retry: "错题再练"
+      report: "报告失分训练", fixed: "基础模拟", basic: "基础模拟", quick: "快速测评", retry: "错题再练"
     },
     state: state,
     ui: ui,
@@ -1225,9 +1675,12 @@
     saveNow: saveNow,
     pad: pad,
     shift: shift,
+    shiftBy: shiftBy,
     cnDate: cnDate,
     weekday: weekday,
-    dayDiff: dayDiff, countdown: countdown,
+    dayDiff: dayDiff,
+    dateDiff: dateDiff,
+    countdown: countdown,
     dayLabel: dayLabel,
     minutesLabel: minutesLabel,
     minutesText: minutesText,
@@ -1236,6 +1689,8 @@
     pct: pct,
     ring: ring,
     shuffle: shuffle,
+    nextId: nextId,
+    nextOrder: nextOrder,
     qById: qById,
     bankById: bankById,
     bankOf: bankOf,
@@ -1252,12 +1707,23 @@
     everAttempted: everAttempted,
     dueLabel: dueLabel,
     reviewSets: reviewSets,
+    filterSet: filterSet,
+    scopeOf: scopeOf,
+    inScope: inScope,
+    scopeQuestions: scopeQuestions,
+    scopeLabel: scopeLabel,
+    sameScope: sameScope,
+    sessionKey: sessionKey,
     recordAttempt: recordAttempt,
+    gradeAttempt: gradeAttempt,
     rateCard: rateCard,
     toggleWeak: toggleWeak,
     estimateQuestionMinutes: estimateQuestionMinutes,
     estimateItemsMinutes: estimateItemsMinutes,
     goalActive: goalActive,
+    goalBankIds: goalBankIds,
+    goalScope: goalScope,
+    focusScope: focusScope,
     focusBankId: focusBankId,
     setGoalEnabled: setGoalEnabled,
     phaseForDate: phaseForDate,
@@ -1267,22 +1733,32 @@
     dailyStats: dailyStats,
     activityToday: activityToday,
     streakDays: streakDays,
+    practiceStats: practiceStats,
+    planActualSeconds: planActualSeconds,
     recommendedPlan: recommendedPlan,
+    orderedQuestions: orderedQuestions,
     seqInfo: seqInfo,
     markSequentialDone: markSequentialDone,
     resetSequential: resetSequential,
     nextUncovered: nextUncovered,
+    makeTask: makeTask,
+    planBudget: planBudget,
     ensurePlan: ensurePlan,
     activePlan: activePlan,
     togglePlan: togglePlan,
     allTasks: allTasks,
     findTask: findTask,
     taskForDate: taskForDate,
-    completeTask: completeTask,
+    taskScope: taskScope,
+    taskRemaining: taskRemaining,
+    taskCandidates: taskCandidates,
+    creditTask: creditTask,
     applyLearningToPlan: applyLearningToPlan,
     skipTask: skipTask,
     resetPlanFuture: resetPlanFuture,
     setGoal: setGoal,
+    normalizeStem: normalizeStem,
+    questionIdentity: questionIdentity,
     refreshToday: refreshToday,
     resolvedMode: resolvedMode,
     applySettings: applySettings,

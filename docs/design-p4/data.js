@@ -12,6 +12,43 @@
   const TODAY = shift(0);
   const SOURCE = "演示题库 · 2026";
 
+  /* 内置示意图使用内联 SVG，不请求外部图片；用于验证图片题与长材料的阅读形态。 */
+  function diagram(kind) {
+    const accent = "#2c6c68";
+    const ink = "#2b2723";
+    const paper = "#f7f4ec";
+    const grid = "#d9d2c2";
+    let body = "";
+    if (kind === "edge") {
+      body =
+        '<rect x="40" y="40" width="560" height="280" fill="' + paper + '" stroke="' + grid + '"/>' +
+        '<rect x="90" y="210" width="460" height="26" fill="' + ink + '"/>' +
+        '<rect x="90" y="236" width="460" height="54" fill="#e6dfcf" stroke="' + grid + '"/>' +
+        '<path d="M110 210V120M510 210V120M110 120h400" stroke="' + accent + '" stroke-width="8" fill="none"/>' +
+        '<path d="M110 160h400M110 190h400" stroke="' + accent + '" stroke-width="4" fill="none" opacity=".55"/>' +
+        '<path d="M90 236v54h460v-54" fill="none" stroke="' + ink + '" stroke-width="3"/>' +
+        '<text x="320" y="100" text-anchor="middle" font-family="sans-serif" font-size="20" fill="' + ink + '">临边作业面 · 防护栏杆</text>' +
+        '<text x="320" y="330" text-anchor="middle" font-family="sans-serif" font-size="17" fill="' + accent + '">上杆高度 ≥ 1.2 m · 挡脚板 ≥ 180 mm</text>';
+    } else if (kind === "hole") {
+      body =
+        '<rect x="40" y="40" width="560" height="280" fill="' + paper + '" stroke="' + grid + '"/>' +
+        '<rect x="70" y="90" width="500" height="190" fill="#e6dfcf" stroke="' + ink + '" stroke-width="3"/>' +
+        '<rect x="240" y="150" width="160" height="90" fill="' + paper + '" stroke="' + accent + '" stroke-width="6"/>' +
+        '<path d="M240 150h160M240 240h160" stroke="' + ink + '" stroke-width="3" stroke-dasharray="8 6"/>' +
+        '<text x="320" y="205" text-anchor="middle" font-family="sans-serif" font-size="19" fill="' + ink + '">洞口</text>' +
+        '<text x="320" y="320" text-anchor="middle" font-family="sans-serif" font-size="17" fill="' + accent + '">盖板须固定 · 能承受预期荷载 · 设警示</text>';
+    } else {
+      body =
+        '<rect x="40" y="40" width="560" height="280" fill="' + paper + '" stroke="' + grid + '"/>' +
+        '<path d="M100 260 320 70 540 260z" fill="#e6dfcf" stroke="' + ink + '" stroke-width="4"/>' +
+        '<circle cx="320" cy="70" r="16" fill="' + accent + '"/>' +
+        '<path d="M320 70v190" stroke="' + accent + '" stroke-width="6" stroke-dasharray="10 8"/>' +
+        '<text x="320" y="300" text-anchor="middle" font-family="sans-serif" font-size="18" fill="' + ink + '">安全绳应高挂低用</text>';
+    }
+    const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360" role="img">' + body + "</svg>";
+    return "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
+  }
+
   const BANKS = [
     {
       id: "b-gaochu",
@@ -193,8 +230,24 @@
     ["q138", "ge-firstaid", "judge", "中等", "化学品溅入眼睛后，应立即用大量清水持续冲洗并就医。", ["正确", "错误"], ["A"], "化学灼伤应就地用大量清水冲洗至少 15 分钟，并尽快就医。"],
     ["q139", "ge-firstaid", "multiple", "中等", "报警时应说明（　）。", ["事故地点", "事故类型与伤情", "联系方式", "个人收入"], ["A", "B", "C"], "报警应说明地点、事故类型、伤情与联系方式，便于救援力量准确出动。"],
     ["q140", "ge-firstaid", "judge", "简单", "事故现场在救援的同时应尽量保护，便于后续调查。", ["正确", "错误"], ["A"], "在不妨碍救援的前提下保护现场，有助于事故调查与原因分析。"],
-    ["q141", "ge-firstaid", "single", "中等", "生产安全事故报告的内容一般不包括（　）。", ["事故发生时间与地点", "事故简要经过", "已经采取的措施", "与事故无关的个人隐私"], ["D"], "事故报告应包括时间、地点、经过、伤亡、措施等，不应涉及无关个人隐私。"]
+    ["q141", "ge-firstaid", "single", "中等", "生产安全事故报告的内容一般不包括（　）。", ["事故发生时间与地点", "事故简要经过", "已经采取的措施", "与事故无关的个人隐私"], ["D"], "事故报告应包括时间、地点、经过、伤亡、措施等，不应涉及无关个人隐私。"],
+
+    ["q142", "gc-edge", "single", "中等", "如图所示，该临边防护缺少的关键部件是（　）。", ["上杆", "中杆与挡脚板", "警示标识", "立杆"], ["B"], "图中只有上杆与立杆，缺少中杆和挡脚板；挡脚板用于防止工具与材料从边缘滑落。"],
+    ["q143", "gc-ppe", "multiple", "较难", "根据上述材料，下列哪些做法符合安全带使用要求（　）。", ["高挂低用", "挂在牢固结构件上", "挂在移动构件上", "使用前检查织带与卡扣"], ["A", "B", "D"], "材料强调挂点牢固、高挂低用与使用前检查；移动构件不能作为挂点。"],
+    ["q144", "gc-emergency", "subjective", "中等", "简述发现有人高处坠落后，现场人员从发现到移交急救的全过程处置要点。", [], [], "参考要点：1）先判断现场是否安全，排除二次坠落与触电风险；2）立即拨打 120 并说明地点、伤情与联系方式；3）不随意搬动伤者，怀疑脊柱或颅脑损伤时保持体位稳定；4）有大出血时先加压止血，呼吸心跳停止时立即心肺复苏；5）设置警戒、保护现场，等待专业救援并交接伤情与已采取措施。"],
+    ["q145", "dy-fire", "single", "中等", "某配电箱内导线接头长期松动，最可能直接导致的后果是（　）。", ["接触电阻增大并局部发热", "线路电压自动升高", "用电负荷自动下降", "漏电保护器自动复位"], ["A"], "接头松动会使接触电阻显著增大。电流通过时产生热量，严重时出现电弧，可能引燃周围可燃物。这类隐患在初期往往没有明显外观变化，只有红外测温或定期紧固才能发现，因此配电箱应按规定周期检查接头紧固情况，并保持箱内清洁、通风与标识清晰。若已经出现焦糊气味、变色或异常温升，应立即断电检查，不得仅做表面处理。"]
   ];
+
+  /* 扩展字段：图片题、长材料题、主观题、稳定顺序。数据与渲染分离，便于正式实现时替换为后端字段。 */
+  const EXTRA = {
+    q142: { images: [{ src: diagram("edge"), alt: "临边作业面防护栏杆示意图：只有上杆和立杆，缺少中杆与挡脚板" }] },
+    q143: {
+      material: "某 220 kV 变电站扩建工程要求高处作业人员使用全身式安全带。班前会上，工作负责人说明当天作业内容包括 8 m 平台组塔、临边材料转运和脚手架拆除。检查发现：作业人员甲的安全带织带有一处明显割伤，未做处理；作业人员乙把挂点选在脚手架的移动横杆上；作业人员丙在 8 m 平台作业，挂点位于腰部以上，并在使用前逐项检查了织带、卡扣和缓冲包。现场风速为 4 级，天气晴，地面设置了警戒区，但警戒区边缘堆放了待转运的钢管。作业过程中，一名材料员为图方便从警戒区外侧穿过，被现场安全员劝离。",
+      images: [{ src: diagram("ppe"), alt: "安全带高挂低用示意图：挂点高于腰部并固定在牢固结构上" }]
+    },
+    q144: { subjective: true, rubric: ["现场安全判断", "呼救与报警", "避免二次损伤", "止血与心肺复苏", "警戒与交接"] },
+    q145: { longExplanation: true }
+  };
 
   function buildQuestions() {
     return RAW.map(function (row) {
@@ -203,7 +256,8 @@
       let bank = "b-general";
       if (chapterId.indexOf("gc-") === 0) bank = "b-gaochu";
       else if (chapterId.indexOf("dy-") === 0) bank = "b-dianya";
-      return {
+      const extra = EXTRA[id] || {};
+      return Object.assign({
         id: id,
         bankId: bank || bankId,
         chapterId: chapterId,
@@ -214,8 +268,9 @@
         answer: answer,
         explanation: explanation || "",
         source: SOURCE,
-        version: 1
-      };
+        version: 1,
+        order: Number(id.slice(1))
+      }, extra);
     });
   }
 
@@ -303,9 +358,12 @@
 
   function snapshotOf(q) {
     const bank = BANKS.find(function (b) { return b.id === q.bankId; });
-    const chapter = bank.chapters.find(function (c) { return c.id === q.chapterId; });
+    const chapter = bank ? bank.chapters.find(function (c) { return c.id === q.chapterId; }) : null;
     return {
       qid: q.id,
+      bankId: q.bankId,
+      bankKey: q.bankId,
+      chapterId: q.chapterId,
       stem: q.stem,
       type: q.type,
       options: q.options.map(function (o) { return { key: o.key, text: o.text }; }),
@@ -313,9 +371,15 @@
       explanation: q.explanation,
       chapter: chapter ? chapter.name : "",
       bank: bank ? bank.short : "",
+      bankName: bank ? bank.name : "",
       source: q.source,
       version: q.version,
-      difficulty: q.difficulty
+      difficulty: q.difficulty,
+      order: q.order,
+      material: q.material || "",
+      images: (q.images || []).map(function (img) { return { src: img.src, alt: img.alt }; }),
+      subjective: Boolean(q.subjective),
+      rubric: (q.rubric || []).slice()
     };
   }
 
@@ -327,6 +391,8 @@
       const chosen = unanswered ? null : correct ? q.answer.slice() : [q.options.filter(function (o) { return !q.answer.includes(o.key); })[0].key];
       return {
         qid: q.id,
+        bankId: q.bankId,
+        chapterId: q.chapterId,
         stem: q.stem,
         type: q.type,
         options: q.options.map(function (o) { return { key: o.key, text: o.text }; }),
@@ -337,8 +403,19 @@
           const chapter = bank.chapters.find(function (c) { return c.id === q.chapterId; });
           return chapter ? chapter.name : "";
         })(),
+        bank: (function () {
+          const bank = BANKS.find(function (b) { return b.id === q.bankId; });
+          return bank ? bank.short : "";
+        })(),
+        source: q.source,
+        version: q.version,
+        difficulty: q.difficulty,
+        material: q.material || "",
+        images: (q.images || []).map(function (img) { return { src: img.src, alt: img.alt }; }),
         chosen: chosen,
-        correct: correct
+        correct: correct,
+        answered: !unanswered,
+        spent: unanswered ? 0 : 40 + index
       };
     });
     const sections = {};
@@ -381,6 +458,9 @@
         date: shift(6),
         pass: 70,
         target: 80,
+        enabled: true,
+        scopeType: "bank",
+        bankIds: ["b-gaochu"],
         bankId: "b-gaochu",
         chapterId: "all",
         rules: "单选 1 分 · 多选精确集合 · 判断 1 分"
@@ -407,7 +487,7 @@
       practiceHistory: [],
       seq: { "b-gaochu": { completed: ["q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9", "q10", "q11", "q12", "q13", "q14", "q15"], cursor: 15 } },
       aiConfigured: false,
-      dataNote: "内置 141 道演示题，覆盖三套题库；不是真实考试原题。"
+      dataNote: "内置 145 道演示题，覆盖三套题库；不是真实考试原题。"
     };
   }
 
