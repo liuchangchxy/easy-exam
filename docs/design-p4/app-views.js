@@ -35,11 +35,10 @@
     return scope.bankIds.map(function (id) { const b = E.bankById(id); return b ? b.short : id; }).join(" + ");
   }
   function latestTrendMock(scope) {
-    const ids = (scope && scope.bankIds) || [];
     return E.state.mockHistory.find(function (m) {
-      if (m.countsForTrend === false) return false;
-      if (!m.bankId) return true;
-      return !ids.length || ids.indexOf(m.bankId) !== -1;
+      if (!m || m.countsForTrend === false || m.representative === false) return false;
+      if (m.kind !== "fixed") return false;
+      return E.mockComparable(m, scope);
     }) || null;
   }
 
@@ -107,7 +106,7 @@
         title: "接着上次的" + (s.mode === "recite" ? "背题" : "练习") + "继续",
         desc: E.esc(s.title) + " · 已完成 " + done + " / " + s.items.length + " 题。进度已经保存，不会从头再来。",
         action: "resume-session", actionId: s.id, primary: "继续练习", secondaryAction: "start-today", secondary: "另起一组今日推荐",
-        meta: s.recorded ? "计入学习记录" : "不计入学习记录"
+        meta: "计入学习记录"
       };
     } else if (!stats.attempts) {
       launch = {
@@ -424,9 +423,10 @@
       '<div class="view-head"><div class="head-copy"><div class="eyebrow">题库</div><h1 class="serif">题库</h1>' +
         '<p>当前 ' + E.state.questions.length + " 道演示题 · 不是真实考试原题 · 可搜索、编辑和导入。</p></div>" +
         '<div class="head-actions"><button class="btn btn-secondary" data-act="quality-check">' + E.icon("shield") + '质量检查</button>' +
+        '<button class="btn btn-secondary" data-act="export-bank">' + E.icon("file") + '导出题库</button>' +
         '<button class="btn btn-secondary" data-act="open-import"' + (canEdit ? "" : ' disabled title="只读角色不能导入"') + ">" + E.icon("upload") + "导入题目</button>" +
         '<button class="btn btn-primary" data-act="new-question"' + (canEdit ? "" : ' disabled title="只读角色不能新建题目"') + ">" + E.icon("plus") + "新建题目</button></div></div>" +
-      (canEdit ? "" : '<div class="inline-warn">' + E.icon("shield") + "<span>当前是本机权限预览的「" + E.esc(roleName) + "」：可以浏览和练习，编辑、导入、成员管理与导出已禁用。正式产品的权限由服务端判定，这里只做交互演示。</span></div>") +
+      (canEdit ? "" : '<div class="inline-warn">' + E.icon("shield") + "<span>当前是本机权限预览的「" + E.esc(roleName) + "」：可以浏览、练习和导出，编辑、导入与成员管理已禁用。正式产品的权限由服务端判定，这里只做交互演示。</span></div>") +
       '<div class="seg" role="tablist" aria-label="题库视图">' + tabs.map(function (t) {
         return '<button role="tab" data-bank-tab="' + t[0] + '" aria-pressed="' + (E.ui.bankTab === t[0]) + '">' + t[1] + "</button>";
       }).join("") + "</div>" + body;

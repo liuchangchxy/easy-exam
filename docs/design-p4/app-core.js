@@ -103,12 +103,23 @@
       if (!m.kind) m.kind = m.countsForTrend === false ? "retry" : "fixed";
       if (!m.kindLabel) m.kindLabel = m.kind === "fixed" ? "基础模拟" : m.kind === "quick" ? "快速测评" : m.kind === "retry" ? "错题再练" : m.kind === "custom" ? "自定义试卷" : "原卷重考";
       if (m.kind === "fixed" && m.kindLabel === "全真模拟") m.kindLabel = "基础模拟";
-      if (typeof m.countsForTrend !== "boolean") m.countsForTrend = m.kind === "fixed" || m.kind === "quick";
+      if (typeof m.countsForTrend !== "boolean") m.countsForTrend = m.kind === "fixed";
+      if (m.kind !== "fixed") m.countsForTrend = false;
+      if (typeof m.representative !== "boolean") m.representative = m.kind === "fixed";
       if (m.planTaskId === undefined) m.planTaskId = null;
       if (m.planCredit === undefined) m.planCredit = null;
       if (m.planId === undefined) m.planId = null;
       if (!Array.isArray(m.bankIds)) m.bankIds = m.bankId ? [m.bankId] : [];
       if (!m.scope) m.scope = { bankIds: m.bankIds.slice(), chapterIds: [], qids: null };
+      /* 已保存的报告必须能独立渲染：旧版或手工写入的记录缺少快照字段时补空，
+         不伪造题目内容，也不让模考页因一条残缺记录整体崩溃。 */
+      if (!Array.isArray(m.items)) m.items = [];
+      if (!Array.isArray(m.sections)) m.sections = [];
+      if (typeof m.answeredCount !== "number") m.answeredCount = m.items.filter(function (i) { return i && i.answered; }).length;
+      if (typeof m.durationSec !== "number") m.durationSec = 0;
+      if (typeof m.total !== "number") m.total = 100;
+      if (!m.title) m.title = m.kindLabel;
+      if (!m.date) m.date = TODAY;
     });
     if (!state.practiceHistory) state.practiceHistory = [];
     state.practiceHistory.forEach(function (h) {
@@ -356,7 +367,7 @@
     const role = currentRole();
     if (action === "practice" || action === "read") return true;
     if (action === "manage-members" || action === "transfer-ownership" || action === "delete-bank") return role === "owner";
-    if (action === "export") return role === "owner" || role === "editor";
+    if (action === "export") return true;
     return role === "owner" || role === "editor";
   }
 
@@ -375,6 +386,11 @@
   function goalScope() {
     if (!goalActive()) return null;
     return { bankIds: goalBankIds(), chapterIds: [], qids: null };
+  }
+  /* 统计 / 推荐 / 计划 / 模考的默认范围：有目标用目标，无目标用全部题库。
+     focusScope() 只服务“当前浏览题库”的局部操作，不能驱动这些默认值。 */
+  function defaultScope() {
+    return goalScope() || { bankIds: [], chapterIds: [], qids: null };
   }
   function focusScope() {
     const gs = goalScope();
@@ -409,12 +425,35 @@
       qids: spec.qids ? spec.qids.slice() : null
     };
   }
+  function chapterDescendantIds(selected) {
+    const ids = new Set(selected || []);
+    const addChildren = function (bank, parentId) {
+      (bank.chapters || []).forEach(function (chapter) {
+        const parent = chapter.parentId || chapter.parent || null;
+        if (parent === parentId && !ids.has(chapter.id)) {
+          ids.add(chapter.id);
+          addChildren(bank, chapter.id);
+        }
+      });
+    };
+    state.banks.forEach(function (bank) {
+      Array.from(ids).forEach(function (id) { addChildren(bank, id); });
+    });
+    return Array.from(ids);
+  }
+  function matchesTypeFilter(q, filter) {
+    if (!q || !filter || filter === "all") return true;
+    const value = String(filter).toLowerCase();
+    if (value === "subjective") return isSubjectiveType(q.type) || Boolean(q.subjective);
+    if (value === "fill" || value === "essay") return subtypeOf(q) === value || q.type === value;
+    return q.type === value;
+  }
   function inScope(q, scope) {
     if (!q) return false;
     const s = scope || {};
     if (s.qids) return s.qids.indexOf(q.id) !== -1;
     if (s.bankIds && s.bankIds.length && s.bankIds.indexOf(q.bankId) === -1) return false;
-    if (s.chapterIds && s.chapterIds.length && s.chapterIds.indexOf(q.chapterId) === -1) return false;
+    if (s.chapterIds && s.chapterIds.length && chapterDescendantIds(s.chapterIds).indexOf(q.chapterId) === -1) return false;
     return true;
   }
   function scopeQuestions(scope) {
@@ -460,7 +499,6 @@
       cfg.type || "all",
       cfg.difficulty || "all",
       cfg.timed ? "timed:" + (cfg.minutes || 0) : "free",
-      cfg.record === false ? "temp" : "record",
       cfg.planId || "",
       cfg.planTaskId || "",
       ids
@@ -493,10 +531,14 @@
   function isExcluded(q) { return Boolean(rec(q.id).excluded); }
   function isWrong(q) { const r = rec(q.id); return Boolean(r.wrong) && !r.excluded; }
   function isWeak(q) { const r = rec(q.id); return Boolean(r.weak) && !r.excluded; }
-  function isDue(q) {
+  /* 到期必须按“目标日期”判断：未来计划日只看在该日之前（含当天）到期的卡，
+     不能把今天的到期状态搬到所有未来日期，也不能让未来到期题提前进入今天。 */
+  function isDueOn(q, date) {
+    const target = date || TODAY;
     const r = rec(q.id);
-    return Boolean(r.card && r.card.due) && r.card.due <= TODAY && !r.excluded;
+    return Boolean(r.card && r.card.due) && r.card.due <= target && !r.excluded;
   }
+  function isDue(q) { return isDueOn(q, TODAY); }
   function accessibleQuestions() { return state.questions.filter(function (q) { return !isExcluded(q); }); }
   function everAttempted(q) { return attemptsOf(q.id).length > 0; }
   function dueLabel(value) {
@@ -514,16 +556,21 @@
       excluded: state.questions.filter(isExcluded)
     };
   }
-  /* §7：基集 ∩ 题库 ∩ 章节 ∩ 题型 ∩ 难度，而不是整库 ∩ 筛选 */
+  /* §7：基集 ∩ 题库 ∩ 章节（含后代） ∩ 标签 ∩ 题型（类型族） ∩ 难度 */
   function filterSet(kind, filters) {
     filters = filters || {};
     const base = (reviewSets()[kind] || []).slice();
     const scope = scopeOf(filters.scope);
+    const wantedTags = Array.isArray(filters.tags)
+      ? filters.tags.filter(Boolean)
+      : (filters.tag && filters.tag !== "all" ? [filters.tag] : []);
+    const chapterIds = filters.chapterId && filters.chapterId !== "all" ? chapterDescendantIds([filters.chapterId]) : null;
     return base.filter(function (q) {
       if (!inScope(q, scope)) return false;
       if (filters.bankId && filters.bankId !== "all" && q.bankId !== filters.bankId) return false;
-      if (filters.chapterId && filters.chapterId !== "all" && q.chapterId !== filters.chapterId) return false;
-      if (filters.type && filters.type !== "all" && q.type !== filters.type) return false;
+      if (chapterIds && chapterIds.indexOf(q.chapterId) === -1) return false;
+      if (wantedTags.length && !wantedTags.every(function (tag) { return (q.tags || []).indexOf(tag) !== -1; })) return false;
+      if (!matchesTypeFilter(q, filters.type)) return false;
       if (filters.difficulty && filters.difficulty !== "all" && q.difficulty !== filters.difficulty) return false;
       return true;
     });
@@ -595,7 +642,9 @@
     meta = meta || {};
     const q = qById(qid);
     const r = rec(qid);
-    const graded = typeof correct === "boolean";
+    const subjective = Boolean(meta.subjective) || (q ? isSubjectiveType(q.type) : false);
+    /* 主观题永远不是自动判分：即使调用方传入布尔值，也只记录“已答未判”。 */
+    const graded = !subjective && typeof correct === "boolean";
     const at = {
       id: nextId("a"),
       at: Date.now(),
@@ -610,7 +659,9 @@
       correct: graded ? Boolean(correct) : null,
       graded: graded,
       evaluator: graded ? "auto" : null,
-      subjective: Boolean(meta.subjective) || (q ? isSubjectiveType(q.type) : false),
+      selfAssessment: null,
+      selfWeak: null,
+      subjective: subjective,
       chosen: (meta.chosen || []).slice(),
       answerText: meta.answerText || "",
       elapsed: Math.max(0, Math.round(meta.elapsed || 0)),
@@ -626,7 +677,8 @@
     return at;
   }
 
-  /* 主观题自评：只改这一条作答，不重复计一次作答；原型不提供人工评判。 */
+  /* 主观题自评：只写独立 selfAssessment，不升格为正式判分，
+     不进入客观正确率、错题集合或 FSRS。原型不提供人工评判。 */
   function gradeAttempt(attemptId, correct, evaluator) {
     let found = null;
     Object.keys(state.records).some(function (qid) {
@@ -636,11 +688,16 @@
     });
     if (!found) return false;
     const at = found.at;
-    if (at.graded && at.evaluator) return false;
-    at.correct = Boolean(correct);
-    at.graded = true;
-    at.evaluator = evaluator || "self";
-    applyOutcome(rec(found.qid), at.correct, at);
+    if (at.graded || at.evaluator) return false;
+    const mastered = Boolean(correct);
+    at.selfAssessment = mastered ? "mastered" : "not_mastered";
+    at.selfWeak = mastered ? null : true;
+    at.correct = null;
+    at.graded = false;
+    at.evaluator = null;
+    const r = rec(found.qid);
+    if (mastered) delete r.selfWeak;
+    else r.selfWeak = true;
     save();
     return true;
   }
@@ -691,11 +748,12 @@
     const canReplay = graded.length > 0 && graded.every(function (a) { return Boolean(a.cardBase); });
     let fsrsReplayed = false;
     if (opts.applyReview && canReplay) {
-      let card = null;
+      /* 严格按时间顺序回放：initialCardBase → attempt1 → card1 → attempt2 → card2。
+         不能对每条作答都从各自的 cardBase 重新起算，否则前面作答的修正不会影响后面的卡。 */
+      let card = graded[0].cardBase;
       graded.forEach(function (a) {
-        const base = a.cardBase;
-        const elapsed = base && base.lastReview ? Math.max(0, -dayDiff(base.lastReview)) : 0;
-        card = nextCard(base, a.correct ? "good" : "again", elapsed);
+        const elapsed = card && card.lastReview ? Math.max(0, -dayDiff(card.lastReview)) : 0;
+        card = nextCard(card, a.correct ? "good" : "again", elapsed);
       });
       r.card = card;
       fsrsReplayed = Boolean(card);
@@ -754,7 +812,8 @@
     });
     const all = Object.keys(typeMean).map(function (k) { return typeMean[k]; });
     const fallback = all.length ? all.reduce(function (s, n) { return s + n; }, 0) / all.length : 75;
-    if (type === "subjective") return 3;
+    if (type === "fill") return typeMean[type] ? Math.min(240, Math.max(20, typeMean[type])) / 60 : 1.5;
+    if (type === "essay" || type === "subjective") return typeMean[type] ? Math.min(240, Math.max(20, typeMean[type])) / 60 : 3;
     if (type && typeMean[type]) return Math.min(240, Math.max(20, typeMean[type])) / 60;
     return Math.min(240, Math.max(20, fallback)) / 60;
   }
@@ -916,7 +975,7 @@
   function recommendedPlan(budgetMinutes, scopeArg, opts) {
     opts = opts || {};
     const sets = reviewSets();
-    const scope = scopeOf(scopeArg || focusScope());
+    const scope = scopeOf(scopeArg || defaultScope());
     const budget = budgetMinutes || (state.plan && state.plan.budget) || 60;
     const spentToday = Math.round(scopedAttempts(scope).filter(function (x) {
       return x.attempt.date === TODAY;
@@ -937,11 +996,12 @@
       chosen.push({ qid: q.id, reason: reason });
       usedMinutes += estimateQuestionMinutes(q.type);
     }
+    /* BR-234 确定性优先级：错题(100+超时加分) > 薄弱(90) > 到期(80) > 新题(50) > 巩固(20)。 */
     const scopedDue = sets.due.filter(function (q) { return inScope(q, scope); });
-    scopedDue.forEach(function (q) { if (room(q)) push(q, "due"); });
-    const hiddenDue = Math.max(0, scopedDue.length - chosen.length);
     sets.wrong.filter(function (q) { return inScope(q, scope); }).forEach(function (q) { if (room(q)) push(q, "wrong"); });
     sets.weak.filter(function (q) { return inScope(q, scope); }).forEach(function (q) { if (room(q)) push(q, "weak"); });
+    scopedDue.forEach(function (q) { if (room(q)) push(q, "due"); });
+    const hiddenDue = Math.max(0, scopedDue.length - chosen.filter(function (i) { return i.reason === "due"; }).length);
     if (!opts.noNew) accessibleQuestions().filter(function (q) { return inScope(q, scope); }).forEach(function (q) {
       if (room(q) && !everAttempted(q) && !isExcluded(q)) push(q, "new");
     });
@@ -1069,10 +1129,13 @@
     return left >= 27 ? shift(27) : state.goal.date;
   }
 
-  function candidateSets(scope) {
+  function candidateSets(scope, date) {
     const sets = reviewSets();
+    const target = date || TODAY;
+    const due = accessibleQuestions().filter(function (q) { return isDueOn(q, target); })
+      .sort(function (a, b) { return String(rec(a.id).card.due).localeCompare(String(rec(b.id).card.due)); });
     return {
-      due: sets.due.filter(function (q) { return inScope(q, scope); }),
+      due: due.filter(function (q) { return inScope(q, scope); }),
       wrong: sets.wrong.filter(function (q) { return inScope(q, scope); }),
       weak: sets.weak.filter(function (q) { return inScope(q, scope); }),
       uncovered: orderedQuestions(scope.bankIds).filter(function (q) {
@@ -1226,8 +1289,7 @@
   }
 
   function buildPlanDays() {
-    const scope = goalScope() || focusScope();
-    const sets = candidateSets(scope);
+    const scope = defaultScope();
     const start = (state.plan && state.plan.start) || TODAY;
     const end = planHorizonEnd() || TODAY;
     const dates = planDates(start, end);
@@ -1240,6 +1302,9 @@
     };
     return dates.map(function (date, index) {
       const phase = phaseForDate(date);
+      /* 到期候选按“该任务日期”判断，未来任务不会提前拿到未来才到期的题，
+         今天已到期的题也不会被静默推到未来。 */
+      const sets = candidateSets(scope, date);
       return { date: date, phase: phase, tasks: buildDayTasks(date, phase, index, sets, ctx) };
     });
   }
@@ -1288,13 +1353,13 @@
       return;
     }
     // P1-1：日期推进只追加新的一天，不重写已有的未来任务。
-    const scope = goalScope() || focusScope();
-    const sets = candidateSets(scope);
+    const scope = defaultScope();
     const start = state.plan.start || state.plan.days[0].date || TODAY;
     const ctx = planAppendContext(scope, start, end);
     planDates(shiftBy(last, 1), end).forEach(function (date) {
       const phase = phaseForDate(date);
       const index = Math.max(0, dateDiff(date, start));
+      const sets = candidateSets(scope, date);
       state.plan.days.push({ date: date, phase: phase, tasks: buildDayTasks(date, phase, index, sets, ctx) });
     });
     prunePlan();
@@ -1375,7 +1440,7 @@
       }).map(qById).filter(Boolean);
     }
     const scope = taskScope(task);
-    if (task.reason === "due") return reviewSets().due.filter(function (q) { return inScope(q, scope) && !done.has(q.id); });
+    if (task.reason === "due") return accessibleQuestions().filter(function (q) { return isDueOn(q, task.date) && inScope(q, scope) && !done.has(q.id); });
     if (task.reason === "wrong") return reviewSets().wrong.filter(function (q) { return inScope(q, scope) && !done.has(q.id); });
     if (task.reason === "weak") return reviewSets().weak.filter(function (q) { return inScope(q, scope) && !done.has(q.id); });
     if (task.reason === "coverage") return nextUncovered(999, scope).filter(function (q) { return !done.has(q.id); });
@@ -1514,15 +1579,19 @@
       if (!preservedByDate[task.date]) preservedByDate[task.date] = [];
       preservedByDate[task.date].push(task);
     });
+    /* 所有保留的未来任务共同占用题号；重建任何一天都不能重新分配这些题，
+       否则 Day+3 保留的 q1 会被重建后的 Day0/1/2 再次拿到。 */
+    const reservedCoverageQids = new Set();
+    preserved.forEach(function (task) {
+      (task.qids || []).forEach(function (id) { reservedCoverageQids.add(id); });
+    });
     const past = (state.plan.days || []).filter(function (day) { return day.date < TODAY; });
     const fresh = buildPlanDays().filter(function (day) { return day.date >= TODAY; });
     fresh.forEach(function (day) {
       const keep = preservedByDate[day.date] || [];
-      const used = new Set();
-      keep.forEach(function (task) { (task.qids || []).forEach(function (id) { used.add(id); }); });
       const rebuilt = day.tasks.map(function (task) {
         if (!task.qids || !task.qids.length) return task;
-        const ids = task.qids.filter(function (id) { return !used.has(id); });
+        const ids = task.qids.filter(function (id) { return !reservedCoverageQids.has(id); });
         if (!ids.length) return null;
         if (ids.length === task.qids.length) return task;
         task.qids = ids;
@@ -2036,10 +2105,14 @@
     isWrong: isWrong,
     isWeak: isWeak,
     isDue: isDue,
+    isDueOn: isDueOn,
+    matchesTypeFilter: matchesTypeFilter,
+    chapterDescendantIds: chapterDescendantIds,
     accessibleQuestions: accessibleQuestions,
     everAttempted: everAttempted,
     dueLabel: dueLabel,
     reviewSets: reviewSets,
+    candidateSets: candidateSets,
     filterSet: filterSet,
     scopeOf: scopeOf,
     inScope: inScope,
@@ -2057,6 +2130,7 @@
     goalActive: goalActive,
     goalBankIds: goalBankIds,
     goalScope: goalScope,
+    defaultScope: defaultScope,
     focusScope: focusScope,
     focusBankId: focusBankId,
     setGoalEnabled: setGoalEnabled,

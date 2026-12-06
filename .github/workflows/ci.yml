@@ -326,3 +326,60 @@ jobs:
           LANGUAGE: zh_CN:zh
         run: |
           node frontend/tests/mobile_interaction_suite.mjs
+
+  p4-product-contract:
+    name: P4 Product Contract Tests
+    runs-on: windows-latest
+    steps:
+      - name: Disable Git Autocrlf
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Checkout Code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+
+      - name: Record PR Head SHA in Job Summary
+        shell: bash
+        run: |
+          HEAD_SHA="${{ github.event.pull_request.head.sha || github.sha }}"
+          BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          echo "### Job Summary: P4 Product Contract Tests" >> $GITHUB_STEP_SUMMARY
+          echo "- **Event**: \`${{ github.event_name }}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- **PR Number**: #${{ github.event.pull_request.number }}" >> $GITHUB_STEP_SUMMARY
+          echo "- **PR Head SHA**: \`${HEAD_SHA}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- **PR Base SHA**: \`${BASE_SHA}\`" >> $GITHUB_STEP_SUMMARY
+          echo "- **Runner**: \`${{ runner.os }} (${{ runner.arch }})\`" >> $GITHUB_STEP_SUMMARY
+          echo "{\"job\": \"p4-product-contract\", \"head_sha\": \"${HEAD_SHA}\", \"pr\": \"${{ github.event.pull_request.number }}\"}" > artifact_metadata.json
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Frontend Dependencies
+        shell: bash
+        run: |
+          npm --prefix frontend ci
+
+      - name: Install Playwright Chromium
+        shell: bash
+        run: |
+          npx --prefix frontend playwright install chromium
+
+      - name: Static P4 Product Contract (no browser)
+        shell: bash
+        run: |
+          node docs/design-p4/tests/p4-contract.mjs
+
+      - name: P4 Browser Suites
+        shell: bash
+        run: |
+          node docs/design-p4/tests/p4-ci.mjs --skip-static

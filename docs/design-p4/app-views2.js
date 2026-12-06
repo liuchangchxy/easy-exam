@@ -40,9 +40,9 @@
     const goal = E.state.goal;
     const activeGoal = E.goalActive();
     const fullStats = measuredStats("fixed", scope);
-    const quickStats = measuredStats("quick", scope);
+    const quickLatest = E.state.mockHistory.find(function (m) { return m.kind === "quick" && mockInScope(m, scope); }) || null;
     const latest = fullStats.latest;
-    const bankCount = E.scopeQuestions(scope).filter(function (q) { return !q.subjective; }).length;
+    const bankCount = E.scopeQuestions(scope).length;
     const wrongCount = E.reviewSets().wrong.filter(function (q) { return E.inScope(q, scope); }).length;
     const remainingByActive = active ? Math.max(0, Math.round((active.deadline - Date.now()) / 1000)) : 0;
     const scopeText = scopeLabelOf(scope);
@@ -65,13 +65,13 @@
           : '<button class="btn btn-primary" data-act="mock-start" data-paper="fixed">' + E.icon("target") + "开始基础模拟</button>") + "</div></div>" +
       (active ? '<div class="attempt-banner"><div class="grow"><div class="t">' + E.esc(active.title) + " 进行中</div><div class=\"s\">" +
         (remainingByActive <= 0 ? '<span class="warn">已到截止时间，重新进入会收卷</span>' : "剩余 " + E.minutesLabel(remainingByActive) + " · 截止后不能继续作答") +
-        " · 已答 " + active.items.filter(function (i) { return i.chosen && i.chosen.length; }).length + " / " + active.items.length + "</div></div>" +
+        " · 已答 " + active.items.filter(function (i) { return (i.subjective || E.isSubjectiveType(i.type)) ? (i.answerText || "").trim() : i.chosen && i.chosen.length; }).length + " / " + active.items.length + "</div></div>" +
         '<button class="btn btn-secondary btn-sm" data-act="resume-mock">继续</button>' +
         '<button class="btn btn-ghost btn-sm" data-act="abandon-mock">放弃本次</button></div>' : "") +
       '<section class="stat-strip" style="margin-top:18px">' +
         '<div class="stat"><span class="stat-label">最近基础模拟</span><span class="stat-value">' + (latest ? latest.score : "—") + (latest ? '<span class="unit"> / 100</span>' : "") + '</span><span class="tiny muted">' + (latest ? E.cnDate(latest.date) + " · " + E.minutesText(latest.durationSec) : "还没有完整基础模拟") + "</span></div>" +
         '<div class="stat"><span class="stat-label">基础模拟趋势平均</span><span class="stat-value">' + (fullStats.avg == null ? "—" : fullStats.avg) + '</span><span class="tiny muted">' + (fullStats.count ? fullStats.count + " 次 · 波动 " + fullStats.spread + " 分 · 不含快速测评和重考" : "至少完成 1 次基础模拟") + "</span></div>" +
-        '<div class="stat"><span class="stat-label">快速测评</span><span class="stat-value">' + (quickStats.latest ? quickStats.latest.score : "—") + (quickStats.latest ? '<span class="unit"> / 100</span>' : "") + '</span><span class="tiny muted">' + (quickStats.latest ? E.cnDate(quickStats.latest.date) + " · 单独记录，不并入趋势" : "10 题抽样，只作近况参考") + "</span></div>" +
+        '<div class="stat"><span class="stat-label">快速测评</span><span class="stat-value">' + (quickLatest ? quickLatest.score : "—") + (quickLatest ? '<span class="unit"> / 100</span>' : "") + '</span><span class="tiny muted">' + (quickLatest ? E.cnDate(quickLatest.date) + " · 单独记录，不并入趋势" : "10 题抽样，只作近况参考") + "</span></div>" +
         '<div class="stat"><span class="stat-label">' + (activeGoal ? "及格 / 目标" : "考试目标") + '</span><span class="stat-value">' + (activeGoal ? goal.pass + '<span class="unit"> / ' + goal.target + "</span>" : "未设置") + '</span><span class="tiny muted">' + (activeGoal ? E.esc(goal.rules || "") + " · " : "模考不需要目标也可以进行 · ") + "范围 " + E.esc(scopeText) + " · 可用 " + bankCount + " 题</span></div>" +
       "</section>" +
       '<div class="mock-grid">' + papers.map(function (p) {
@@ -87,7 +87,7 @@
       }).join("") + "</div>" +
       '<div class="mock-lower"><section class="panel"><div class="section-head"><div><div class="section-title">历史成绩</div><div class="section-note">每次报告都按交卷时的题目保存，不受后来改题影响。</div></div><span class="tiny muted">' + E.state.mockHistory.length + " 次</span></div>" +
         (E.state.mockHistory.length ? '<div class="history-table">' + E.state.mockHistory.map(function (m) {
-          return '<div class="history-row"><button class="h-t" data-act="report" data-id="' + m.id + '" style="text-align:left"><span class="t" style="display:block">' + E.esc(m.title) + '</span><span class="d" style="display:block">' + E.cnDate(m.date) + " · 作答 " + m.answeredCount + "/" + m.items.length + " · " + E.minutesText(m.durationSec) + (m.countsForTrend === false ? " · 不计入趋势" : "") + (m.planTaskId ? " · 关联计划任务" : "") + '</span></button>' +
+          return '<div class="history-row"><button class="h-t" data-act="report" data-id="' + m.id + '" style="text-align:left"><span class="t" style="display:block">' + E.esc(m.title) + '</span><span class="d" style="display:block">' + E.cnDate(m.date) + " · 作答 " + (m.answeredCount || 0) + "/" + ((m.items || []).length) + " · " + E.minutesText(m.durationSec) + (m.countsForTrend === false ? " · 不计入趋势" : "") + (m.planTaskId ? " · 关联计划任务" : "") + '</span></button>' +
             '<span class="h-score">' + m.score + '<span> / ' + m.total + "</span></span>" +
             '<span class="h-ok"><span class="badge ' + (activeGoal ? (m.score >= m.pass ? "badge-ok" : "badge-bad") : "badge") + '">' + (activeGoal ? (m.score >= m.pass ? "已达线" : "未达线") : "未设目标") + "</span></span>" +
             '<span class="h-date">' + (m.kindLabel || "模考") + "</span></div>";
@@ -98,6 +98,7 @@
           '<div class="rule-row"><span class="badge">单选</span><span>1 分，错选不得分</span></div>' +
           '<div class="rule-row"><span class="badge">多选</span><span>与标准答案不完全一致不得分</span></div>' +
           '<div class="rule-row"><span class="badge">判断</span><span>1 分，答案唯一</span></div>' +
+          '<div class="rule-row"><span class="badge">主观</span><span>已答未判分，不计客观得分与正确率</span></div>' +
           '<div class="rule-row"><span class="badge">未答</span><span>0 分，报告里单独列出</span></div>' +
         "</div>" +
         '<div class="note">' + E.icon("clock") + "<span>倒计时按真实时间走：离开页面、刷新或切到后台都不会暂停。再打开时如果已过期，会自动交卷。</span></div>" +
@@ -122,10 +123,17 @@
     const activeGoal = E.goalActive();
     const measured = measuredStats("fixed", record.bankIds && record.bankIds.length ? { bankIds: record.bankIds } : currentScope());
     const reached = record.score >= record.pass;
-    const lost = items.filter(function (i) { return !i.correct; });
-    const wrongOnly = lost.filter(function (i) { return i.chosen && i.chosen.length; });
-    const unanswered = items.filter(function (i) { return !i.chosen || !i.chosen.length; });
-    const sectionsSorted = record.sections.slice().sort(function (a, b) { return (a.correct / a.count) - (b.correct / b.count); });
+    const objectiveItems = items.filter(function (i) { return !i.subjective; });
+    const subjectiveItems = items.filter(function (i) { return i.subjective; });
+    const answeredOf = function (i) { return i.answered !== undefined ? i.answered : Boolean(i.chosen && i.chosen.length); };
+    const lost = objectiveItems.filter(function (i) { return !i.correct; });
+    const wrongOnly = lost.filter(function (i) { return answeredOf(i); });
+    const unanswered = objectiveItems.filter(function (i) { return !answeredOf(i); });
+    const ungradedAnswered = subjectiveItems.filter(answeredOf);
+    const unansweredSubjective = subjectiveItems.filter(function (i) { return !answeredOf(i); });
+    const objectiveScore = record.objectiveScore !== undefined ? record.objectiveScore : objectiveItems.filter(function (i) { return i.correct; }).length;
+    const objectiveTotal = record.objectiveTotal !== undefined ? record.objectiveTotal : objectiveItems.length;
+    const sectionsSorted = record.sections.slice().sort(function (a, b) { return (a.correct / Math.max(1, a.objective || a.count)) - (b.correct / Math.max(1, b.objective || b.count)); });
     const weakest = sectionsSorted[0];
     const gapToTarget = Math.max(0, record.target - record.score);
     const conclusion = !activeGoal
@@ -162,21 +170,28 @@
 
     const rows = items.map(function (item, i) {
       const open = E.ui.reportOpen && E.ui.reportOpen.has(item.qid + "-" + i);
+      const isSubjective = Boolean(item.subjective);
+      const answered = answeredOf(item);
+      const verdict = isSubjective ? (answered ? "已答未判" : "未答") : item.correct ? "正确" : answered ? "错误" : "未答";
+      const points = isSubjective ? "未判分" : item.correct ? "得 1 分" : "得 0 分";
       return '<div class="q-review-item' + (open ? " is-open" : "") + '"><button class="q-review-row" data-act="report-item" data-key="' + item.qid + "-" + i + '">' +
         '<span class="num">' + E.pad(i + 1) + "</span>" +
         '<span class="body"><span class="s">' + E.esc(item.stem) + '</span><span class="ans">' +
-          '<span>你的答案 <b>' + (item.chosen && item.chosen.length ? item.chosen.join("") : "未答") + "</b></span>" +
-          '<span>正确答案 <b>' + item.answer.join("") + "</b></span>" +
-          '<span class="' + (item.correct ? "ok" : "bad") + '">' + (item.correct ? "得 1 分" : "得 0 分") + "</span>" +
+          '<span>你的答案 <b>' + (isSubjective ? E.esc(item.answerText || "未答") : item.chosen && item.chosen.length ? item.chosen.join("") : "未答") + "</b></span>" +
+          '<span>正确答案 <b>' + (isSubjective ? "主观题不自动判分" : item.answer.join("")) + "</b></span>" +
+          '<span class="' + (isSubjective ? "" : item.correct ? "ok" : "bad") + '">' + points + "</span>" +
           '<span>' + E.esc(item.chapter) + "</span></span></span>" +
-        '<span class="badge ' + (item.correct ? "badge-ok" : "badge-bad") + '">' + (item.correct ? "正确" : item.chosen && item.chosen.length ? "错误" : "未答") + "</span></button>" +
+        '<span class="badge ' + (isSubjective ? (answered ? "badge-warn" : "") : item.correct ? "badge-ok" : "badge-bad") + '">' + verdict + "</span></button>" +
         '<div class="q-review-detail">' +
           (item.material ? '<div class="material-body">' + E.esc(item.material) + "</div>" : "") +
           (item.images && item.images.length ? E.figureMarkup(item.images) : "") +
-          '<div class="options">' + item.options.map(function (o) {
-            return '<div class="opt' + (item.answer.indexOf(o.key) !== -1 ? " is-correct" : "") + (item.chosen && item.chosen.indexOf(o.key) !== -1 && item.answer.indexOf(o.key) === -1 ? " is-picked-bad" : "") + '"><b>' + o.key + ".</b> " + E.esc(o.text) +
-              (item.answer.indexOf(o.key) !== -1 ? " · 正确" : item.chosen && item.chosen.indexOf(o.key) !== -1 ? " · 你选了" : "") + "</div>";
-          }).join("") + '</div><div class="explain">' + (item.explanation ? E.esc(item.explanation) : '<span class="warn">这道题当时没有解析。</span>') + "</div>" +
+          (isSubjective
+            ? '<div class="explain"><b>你的作答</b><br>' + (item.answerText ? E.esc(item.answerText) : '<span class="warn">未作答</span>') + "</div>"
+            : '<div class="options">' + item.options.map(function (o) {
+              return '<div class="opt' + (item.answer.indexOf(o.key) !== -1 ? " is-correct" : "") + (item.chosen && item.chosen.indexOf(o.key) !== -1 && item.answer.indexOf(o.key) === -1 ? " is-picked-bad" : "") + '"><b>' + o.key + ".</b> " + E.esc(o.text) +
+                (item.answer.indexOf(o.key) !== -1 ? " · 正确" : item.chosen && item.chosen.indexOf(o.key) !== -1 ? " · 你选了" : "") + "</div>";
+            }).join("") + "</div>") +
+          '<div class="explain">' + (item.explanation ? E.esc(item.explanation) : '<span class="warn">这道题当时没有解析。</span>') + "</div>" +
           '<div class="tiny muted" style="margin-top:8px">' + E.esc(item.bank) + " · " + E.esc(item.chapter) + " · " + (item.version ? "第 " + item.version + " 版" : "当时版本") + " · " + E.cnDate(record.date) + "</div></div></div>";
     }).join("");
 
@@ -186,7 +201,9 @@
         '<button class="btn btn-primary" data-act="report-fix" data-id="' + record.id + '">练习失分题 · ' + lost.length + " 题</button></div></div>" +
       '<section class="panel report-conclusion"><div class="grow"><div class="section-title">这次说明什么，下一步做什么</div><p>' + conclusion + '</p>' +
         '<div class="row wrap" style="gap:8px;margin-top:8px">' +
-          '<span class="badge">错答 ' + wrongOnly.length + '</span><span class="badge">未答 ' + unanswered.length + '</span>' +
+          '<span class="badge">错答 ' + wrongOnly.length + '</span><span class="badge">未答客观 ' + unanswered.length + '</span>' +
+          (ungradedAnswered.length ? '<span class="badge">主观已答未判 ' + ungradedAnswered.length + '</span>' : "") +
+          (unansweredSubjective.length ? '<span class="badge">主观未答 ' + unansweredSubjective.length + '</span>' : "") +
           '<span class="badge">最弱章节 · ' + E.esc(weakest ? weakest.name : "无") + '</span>' +
           (activeGoal ? '<span class="badge ' + (record.score >= record.target ? "badge-ok" : "badge-warn") + '">' + (gapToTarget ? "距目标 " + gapToTarget + " 分" : "已达目标") + "</span>" : '<span class="badge">未设考试目标</span>') +
           '<span class="badge">' + (record.recorded ? "已写入学习记录" : "未改动学习记录") + "</span>" +
@@ -199,20 +216,22 @@
         '<div class="row wrap">' + (activeGoal ? '<span class="badge ' + (reached ? "badge-ok" : "badge-bad") + '">' + (reached ? "已达到及格线" : "未达到及格线") + '</span><span class="badge">' + (record.score >= record.target ? "达到目标线" : "目标 " + record.target + " 分") + "</span>" : '<span class="badge">未设置考试目标 · 不判断达线</span>') +
           '<span class="badge">' + E.esc(record.kindLabel || "模考") + "</span>" + (trend ? "" : '<span class="badge badge-warn">不计入趋势</span>') + "</div>" +
         '<div class="report-score">' + record.score + "<span> / " + record.total + "</span></div>" +
-        '<div class="sub"><span>及格 ' + record.pass + "</span><span>·</span><span>目标 " + record.target + "</span><span>·</span><span>正确 " + record.correctCount + " / 已答 " + record.answeredCount + "</span><span>·</span><span>未答 " + record.unanswered + "</span></div>" +
-        '<div class="tiny muted">分数按 100 分制折算；逐题得分为原始分。</div>' +
+        '<div class="sub"><span>客观得分 ' + objectiveScore + " / " + objectiveTotal + '</span><span>·</span><span>总题数 ' + items.length + '</span><span>·</span><span>主观已答未判 ' + ungradedAnswered.length + '</span><span>·</span><span>客观未答 ' + unanswered.length + "</span></div>" +
+        '<div class="tiny muted">分数按客观题满分折算；主观题不计入客观得分与正确率，报告中单列「已答未判分」。</div>' +
+        '<div class="tiny muted">及格 ' + record.pass + " · 目标 " + record.target + " · 记录 " + (record.recorded ? "已写入学习记录" : "未改动学习记录") + "</div>" +
       "</div><div class=\"rh-right\">" + E.ring(record.score, 92, 5) +
         '<div class="meta-line">用时 ' + E.minutesText(record.durationSec) + '</div><div class="meta-line">' + (record.recorded ? "已写入日常学习记录" : "未改动日常学习记录") + "</div>" +
         (record.planTaskId ? '<div class="meta-line">' + (credit && credit.status === "done" ? "计划任务已完成" : credit && credit.status === "partial" ? "计划任务已记部分进度" : "关联计划任务未抵扣") + "</div>" : "") +
       "</div></section>" +
       '<div class="report-grid"><section class="panel"><div class="section-head"><div><div class="section-title">章节失分</div><div class="section-note">按交卷时的题目统计。</div></div></div>' +
         '<div class="section-score-list">' + record.sections.map(function (sec) {
-          const p = E.pct(sec.correct, sec.count);
-          return '<div class="section-score"><div class="top"><span>' + E.esc(sec.name) + '</span><span class="n">' + sec.correct + " / " + sec.count + " · " + p + '%</span></div><div class="bar"><i style="width:' + p + '%"></i><i class="lost" style="width:' + (100 - p) + '%"></i></div></div>';
+          const objective = sec.objective !== undefined ? sec.objective : sec.count;
+          const p = E.pct(sec.correct, objective);
+          return '<div class="section-score"><div class="top"><span>' + E.esc(sec.name) + '</span><span class="n">' + sec.correct + " / " + objective + " 客观 · " + p + '%' + (sec.ungraded ? " · 未判 " + sec.ungraded : "") + '</span></div><div class="bar"><i style="width:' + p + '%"></i><i class="lost" style="width:' + (100 - p) + '%"></i></div></div>';
         }).join("") + "</div></section>" +
         '<aside class="panel"><div class="section-head"><div><div class="section-title">准备程度</div><div class="section-note">基础模拟与快速测评分开统计；重考和错题再练不并入趋势。</div></div></div><div class="report-notes">' +
           '<div class="report-note">' + E.icon("chart") + "<span>" + E.esc(readiness) + "</span></div>" +
-          '<div class="report-note">' + E.icon("target") + "<span>最弱章节：" + E.esc(weakest ? weakest.name : "无") + "（" + (weakest ? E.pct(weakest.correct, weakest.count) : 0) + "%）。下一轮先练这一范围，不必整套重考。</span></div>" +
+          '<div class="report-note">' + E.icon("target") + "<span>最弱章节：" + E.esc(weakest ? weakest.name : "无") + "（" + (weakest ? E.pct(weakest.correct, weakest.objective !== undefined ? weakest.objective : weakest.count) : 0) + "%）。下一轮先练这一范围，不必整套重考。</span></div>" +
           '<div class="report-note">' + E.icon("clock") + "<span>用时 " + E.minutesText(record.durationSec) + "，限时 " + Math.round((record.limitSec || record.durationSec) / 60) + " 分钟；" + (record.durationSec > (record.limitSec || 1200) ? "本次超时。" : "时间在限时内。") + "</span></div>" +
           '<div class="report-note">' + E.icon("alert") + "<span>同范围基础模拟共 " + measured.count + " 次，平均 " + (measured.avg == null ? "—" : measured.avg) + " 分，波动 " + measured.spread + " 分；快速测评不计入这里。</span></div>" +
           (record.planTaskId ? '<div class="report-note">' + E.icon("calendar") + "<span>" + E.esc(creditNote) + "</span></div>" : "") +
@@ -276,7 +295,7 @@
               '<button class="btn btn-secondary btn-sm" data-act="' + d.act + '"' + (d.bank ? ' data-bank="' + d.bank + '" data-chapter="' + d.chapter + '"' : "") + ">去练</button></div></div>";
           }).join("") + "</div></section>" +
         '<section class="stat-strip" style="margin-bottom:20px">' +
-          '<div class="stat"><span class="stat-label">独立作答</span><span class="stat-value">' + practice.attempts + '<span class="unit"> 次</span></span><span class="tiny muted">不含背题和临时测试</span></div>' +
+          '<div class="stat"><span class="stat-label">独立作答</span><span class="stat-value">' + practice.attempts + '<span class="unit"> 次</span></span><span class="tiny muted">不含背题；主观题单独计为已答未判</span></div>' +
           '<div class="stat"><span class="stat-label">' + (activeGoal ? "目标范围正确率" : "全部题库正确率") + '</span><span class="stat-value">' + E.pct(practice.correct, practice.graded) + '<span class="unit">%</span></span><span class="tiny muted">' + practice.correct + " / " + practice.graded + " 次已判" + (practice.attempts - practice.graded ? " · 待判 " + (practice.attempts - practice.graded) : "") + "</span></div>" +
           '<div class="stat"><span class="stat-label">' + (activeGoal ? "目标范围覆盖" : "题库覆盖") + '</span><span class="stat-value">' + stats.covered + '<span class="unit"> / ' + stats.total + '</span></span><span class="tiny muted">' + stats.coverage + "% 已作答 · 排除 " + (E.state.questions.filter(function (q) { return E.inScope(q, scope); }).length - stats.total) + " 题</span></div>" +
           '<div class="stat"><span class="stat-label">真实用时</span><span class="stat-value">' + Math.round(practice.seconds / 60) + '<span class="unit"> 分</span></span><span class="tiny muted">按每题实际用时累计</span></div>' +
@@ -287,7 +306,7 @@
             return '<div class="trend-col" title="' + d.date + " · " + d.count + " 次 · 正确率 " + d.accuracy + '%"><div class="trend-bar' + (d.count ? "" : " is-empty") + '" style="height:' + h + '%"><span>' + (d.count ? d.accuracy : "") + "</span></div><div class=\"trend-x\">" + E.cnDate(d.date).replace("月", "/").replace("日", "") + "</div></div>";
           }).join("") + "</div>" +
           '<div class="chart-legend"><span class="key"><i></i>当天作答次数</span><span class="key">柱顶数字：正确率 %</span><span class="grow"></span><span class="tiny muted">没有作答的日期留空</span></div></section>' +
-        '<div class="history-block"><div class="section-head"><div><div class="section-title">练习历史</div><div class="section-note">包含实际用时；临时测试不计入。</div></div></div>' +
+        '<div class="history-block"><div class="section-head"><div><div class="section-title">练习历史</div><div class="section-note">包含实际用时；每次普通练习都会写入学习记录。</div></div></div>' +
           '<div class="simple-history">' + (E.state.practiceHistory.length ? E.state.practiceHistory.slice(0, 8).map(function (s) {
             return '<button class="simple-line" data-act="practice-history" data-id="' + s.id + '"><span class="t">' + E.esc(s.title) + (s.status === "incomplete" ? ' <span class="badge badge-warn">未完成</span>' : "") + '</span><span class="d">' + E.cnDate(s.date) + '</span><span class="r">' + s.correct + "/" + (s.graded || s.total) + " · " + E.minutesText(s.durationSec) + "</span></button>";
           }).join("") : '<div class="bank-empty">还没有已完成的练习。</div>') + "</div></div>" +
@@ -447,7 +466,7 @@
 
   function measuredRecent(scopeArg) {
     return E.state.mockHistory.find(function (m) {
-      return m.countsForTrend !== false && mockInScope(m, scopeArg || currentScope());
+      return m.countsForTrend !== false && m.kind === "fixed" && mockInScope(m, scopeArg || currentScope());
     }) || null;
   }
 

@@ -6,7 +6,17 @@
 
 > **定位**：P4 是视觉、交互和领域规则的设计基线，不是正式产品已完成、已验收或可以自动融合的证明。
 > 正式产品已有能力以 [`CAPABILITY-INHERITANCE.md`](CAPABILITY-INHERITANCE.md) 为准；**P4 没画 ≠ 正式能力消失**。
-> 领域对象与规则以 [`DOMAIN-CONTRACT.md`](DOMAIN-CONTRACT.md) 为准；两者冲突时，正式产品规格与领域契约优先于原型演示行为。
+> 领域对象与规则以 [`DOMAIN-CONTRACT.md`](DOMAIN-CONTRACT.md) 为准；四份规格之间的冲突以 [`CORE-INVARIANTS.md`](CORE-INVARIANTS.md) 为最高裁决。
+
+权威顺序（冲突时前者优先）：
+
+1. [`CORE-INVARIANTS.md`](CORE-INVARIANTS.md) — 13 条不可协商的核心不变量
+2. [`PRODUCT-SPEC.md`](PRODUCT-SPEC.md) §17 — 本轮明确裁决
+3. [`DOMAIN-CONTRACT.md`](DOMAIN-CONTRACT.md)
+4. [`CAPABILITY-INHERITANCE.md`](CAPABILITY-INHERITANCE.md)
+5. 正式 `docs/product-spec/` → 主分支实现 → P4 原型行为 → 测试
+
+测试只用于验证以上规则，不是规则的来源；测试全绿不等于产品正确，也不等于冻结审查通过。
 
 ## 预览入口
 
@@ -36,7 +46,9 @@ tests/                   真实浏览器断言（领域规则 / 端到端流程 
 validation-shots/        真实浏览器验收截图（桌面 / 平板 / 移动 / 四配色）
 PRODUCT-SPEC.md          产品定义与开发规格（设计依据）
 DOMAIN-CONTRACT.md       领域对象、身份、快照、状态与不变量
+CORE-INVARIANTS.md       13 条核心不变量，四份规格冲突时的最高裁决
 CAPABILITY-INHERITANCE.md 正式能力 KEEP / ADAPT / REPLACE / REMOVE 清单与融合优先级
+tests/p4-contract-rules.json  七条机器可读的产品合同值（供静态一致性测试使用）
 ```
 
 ## P4 是什么 / 不是什么
@@ -77,7 +89,7 @@ CAPABILITY-INHERITANCE.md 正式能力 KEEP / ADAPT / REPLACE / REMOVE 清单与
 ### 模考与成绩
 
 - 模考分「基础模拟 / 快速测评 / 自定义试卷 / 错题再练 / 蓝图组卷 / 固定试卷」六类。蓝图组卷和固定试卷需要正式蓝图或成套试卷数据，当前明确置灰并说明原因，不生成假试卷。
-- 保存成绩、写入日常学习记录、完成计划任务是三件独立的事：默认只保存成绩；是否写入学习记录由开考开关决定；只要本卷关联了计划任务，就按实际作答抵扣，和开关无关。
+- 保存成绩、写入日常学习记录、完成计划任务是三件独立的事：模考默认**计入**学习记录，开考开关默认 ON；关闭后只保存成绩报告，不更新错题与复习安排。只要本卷关联了计划任务，就按实际作答抵扣，和这个开关无关。
 - 每份成绩保存冻结范围（`scope`）、`planId`、`planTaskId`，报告按开考时的范围解释。
 - 模考趋势只比较**完全相同**的题库范围：A↔A、A+B↔A+B 可比；A+B↔A、A↔A+B 不可比。不能用「有交集」判断两场考试可比。
 - 成绩报告显示真实的抵扣结果（完成 / 部分 / 未写入 / 任务不存在 / 旧计划已归档 / 无匹配），不会因为存在 `planTaskId` 就声称「已联动完成计划任务」。
@@ -103,7 +115,7 @@ CAPABILITY-INHERITANCE.md 正式能力 KEEP / ADAPT / REPLACE / REMOVE 清单与
 
 - 标签是正式能力：题目可编辑标签，题库工作区有标签筛选，题干搜索也会匹配标签；演示数据中包含安全带、临边防护、电气火灾等标签。
 - 跨题库同名章节显示为「高处作业 · 法规与责任」「低压电工 · 法规与责任」这类带题库前缀的形式；多题库范围下不会只显示同名章节而无法区分。
-- 成员列表只展示本机演示数据，不提供看起来能改、实际无效的角色下拉框。正式产品角色为 ADMIN（所有者）/ EDITOR（编辑者）/ MEMBER（成员只读），由服务端判定。
+- 成员列表只展示本机演示数据，不提供看起来能改、实际无效的角色下拉框。正式产品角色为 ADMIN（所有者）/ EDITOR（编辑者）/ MEMBER（成员），由服务端判定；MEMBER 可读、可练习、可复习、可模考、**可导出**，但不能编辑内容、导入、管理成员、删除题库或转移所有权。导出是读操作，任何有访问权的角色都能导出。
 - 「本机权限预览」可以切换所有者 / 编辑者 / 成员（只读），并立即禁用或放行编辑、导入、版本恢复与成员管理入口；它只影响当前界面，不修改演示成员，也不冒充正式权限。只读预览下题库页会显示明确说明。
 
 ### 题目版本与重判
@@ -128,7 +140,7 @@ CAPABILITY-INHERITANCE.md 正式能力 KEEP / ADAPT / REPLACE / REMOVE 清单与
 | 视图 | 内容 |
 | --- | --- |
 | 刷题首页 | 状态驱动的主行动、关键事实、顺序 / 错题 / 背题 / 自定义入口、预算与今日安排、无目标空状态 |
-| 练习配置 | 今日 / 到期 / 错题 / 薄弱 / 顺序 / 背题 / 自定义；多题库范围、章节、题型（含主观题）、难度、题量、顺序、反馈与记录开关 |
+| 练习配置 | 今日 / 到期 / 错题 / 薄弱 / 顺序 / 背题 / 自定义；多题库范围、章节、题型（含主观题）、难度、题量、顺序与反馈（普通练习始终记录，没有记录开关） |
 | 答题阅读器 | 连续作答、固定操作区、即时 / 延迟反馈、材料与配图、主观题作答与自评、阅读偏好、答题卡、薄弱、笔记、错因、排除、编辑 |
 | 复习 | 到期、错题、薄弱、已排除四个独立集合；基集 ∩ 题库 / 章节 / 题型 / 难度筛选；展开、多选批量处理、单题再练 |
 | 题库工作区 | 三栏桌面布局与移动列表 / 详情切换；搜索、筛选、编辑版本、导入工作区、草稿、质量检查、成员 |
@@ -189,11 +201,14 @@ CAPABILITY-INHERITANCE.md 正式能力 KEEP / ADAPT / REPLACE / REMOVE 清单与
 
 | 测试 | 命令 | 结果 |
 | --- | --- | --- |
+| 11 条静态合同一致性（CORE / SPEC / DOMAIN / CAPABILITY / 运行时代码 / `p4-contract-rules.json`，无需浏览器） | `node docs/design-p4/tests/p4-contract.mjs` | 11 / 11 通过 |
 | 35 条跨状态断言（计划 / 范围 / 历史 / 导入 / 模考 / 新交互） | `node docs/design-p4/tests/p4-assertions.mjs` | 35 / 35 通过 |
-| 34 条收口回归（Plan 1–9 / QuestionVersion 10–16 / Time 17–19 / Scope·Mock 20–21 / Permission·Capability 22–30 / UI 31–34） | `node docs/design-p4/tests/p4-closure.mjs` | 34 / 34 通过 |
-| 端到端流程（计划任务练习抵扣、模考记录开关与计划抵扣独立、放弃练习保留、全题库会话归属、练习快照、导入确认） | `node docs/design-p4/tests/p4-flows.mjs` | 17 / 17 通过 |
-| UI 冒烟（全部视图渲染、目标多选、组题多题库、主观题、材料题、导入章节、计划剩余题量、无目标首页、运行时异常） | `node docs/design-p4/tests/p4-ui-smoke.mjs` | 21 / 21 通过 |
+| 48 条收口回归（Plan 1–9 / QuestionVersion 10–16 / Time 17–19 / Scope·Mock 20–21 / Permission·Capability 22–34 / Freeze blockers 35–50） | `node docs/design-p4/tests/p4-closure.mjs` | 48 / 48 通过 |
+| 端到端流程 + 六条真实旅程 A–F（无目标全库、主观题三态、练习冲突、未来到期、MEMBER 导出、正式趋势只取 fixed A） | `node docs/design-p4/tests/p4-flows.mjs` | 34 / 34 通过 |
+| UI 冒烟（全部视图渲染、目标多选、组题多题库、主观题自评、材料题、导入章节、计划剩余题量、无目标首页、Mock 默认记录、Mock 主观题、MEMBER 导出、运行时异常） | `node docs/design-p4/tests/p4-ui-smoke.mjs` | 26 / 26 通过 |
 | 关键界面截图 | `node docs/design-p4/tests/p4-capture-precision.mjs` | 10 张（桌面 + 移动） |
+
+浏览器套件需要 Chrome/Edge 以 `--remote-debugging-port=9222` 启动，并在仓库根目录运行静态服务（默认 `http://127.0.0.1:8766`）；`p4-contract.mjs` 不需要浏览器。CI 中由独立的 **P4 Product Contract Tests** 作业运行这五个套件。
 
 这些测试只覆盖上述断言里的规则和页面状态，**不等于**视觉质量、真实设备触控、中文内容正确性或正式产品验收通过；它们也不能证明所有业务路径都已覆盖。测试全绿不等于独立冻结审查已经完成。
 

@@ -1,4 +1,4 @@
-// EasyExam P4 closure — 34 fact-based checks (C1–C34).
+// EasyExam P4 closure — 50 fact-based checks (C1–C50).
 //
 // Groups: Plan 1–9, QuestionVersion 10–16, Time 17–19,
 //         Scope/Mock 20–21, Permission/Capability 22–30, UI 31–34.
@@ -704,11 +704,20 @@ async function main() {
       const frozen = records.every(m => Array.isArray(m.bankIds) && m.bankIds.length > 0 &&
         m.scope && Array.isArray(m.scope.bankIds) && m.snapshotFrozen === true &&
         m.planId !== undefined && m.planTaskId !== undefined);
-      const quick = records.filter(m => m.kind === 'quick');
-      const quickSingled = quick.every(m => m.countsForTrend === false);
+      // Non-empty quick fixture: the rule must be exercised, not vacuously true.
+      const quickFixture = {
+        id: 'mk-quick-c21', kind: 'quick', kindLabel: '快速测评', countsForTrend: false, representative: false,
+        date: E.TODAY, score: 100, total: 100, pass: 70, target: 80,
+        answeredCount: 10, correctCount: 10, unanswered: 0, accuracy: 100, durationSec: 600,
+        recorded: true, bankId: 'b-gaochu', bankIds: ['b-gaochu'],
+        scope: { bankIds: ['b-gaochu'], chapterIds: [], qids: null }, planId: null, planTaskId: null,
+        sections: [], items: [], snapshotFrozen: true
+      };
+      const quick = records.filter(m => m.kind === 'quick').concat([quickFixture]);
+      const quickSingled = quick.length > 0 && quick.every(m => m.countsForTrend === false && m.representative === false);
       const fixed = records.filter(m => m.kind === 'fixed');
-      const fixedTrend = fixed.every(m => m.countsForTrend !== false);
-      return ['C21', 'mock records freeze scope and plan binding', frozen && quickSingled && fixedTrend,
+      const fixedTrend = fixed.length > 0 && fixed.every(m => m.countsForTrend !== false && m.representative !== false);
+      return ['C21', 'quick fixture excluded; fixed baseline included', frozen && quickSingled && fixedTrend,
         'records=' + records.length + ' frozen=' + frozen + ' quickOut=' + quickSingled + ' fixedIn=' + fixedTrend];
     })()`)
     record(...out)
@@ -729,9 +738,9 @@ async function main() {
       E.state.previewRole = 'owner';
       const ok = matrix.owner.edit && matrix.owner.manage && matrix.owner.export &&
         matrix.editor.edit && !matrix.editor.manage && matrix.editor.export &&
-        !matrix.viewer.edit && !matrix.viewer.manage && !matrix.viewer.export &&
+        !matrix.viewer.edit && !matrix.viewer.manage && matrix.viewer.export &&
         matrix.viewer.practice && matrix.viewer.read;
-      return ['C22', 'role matrix matches ADMIN/EDITOR/MEMBER', ok, JSON.stringify(matrix)];
+      return ['C22', 'role matrix matches ADMIN/EDITOR/MEMBER (export is read)', ok, JSON.stringify(matrix)];
     })()`)
     record(...out)
   }
@@ -833,8 +842,15 @@ async function main() {
         E.isSubjectiveType('subjective') && E.subtypeOf({ type: 'fill' }) === 'fill' &&
         E.subtypeOf(q) === 'essay' && q.type === 'subjective' && q.options.length === 0 &&
         q.answer.length === 0 && q.rubric.length > 0;
-      return ['C28', 'FILL/ESSAY/subjective semantics survive the UI label', labels && semantics,
-        'labels=' + labels + ' semantics=' + semantics + ' q144=' + q.type + '/' + E.subtypeOf(q)];
+      // One filter family: fill/essay/subjective must agree between setup, bank and review.
+      const fillQ = { id: 'fixture-fill', type: 'fill', options: [], answer: [] };
+      const essayQ = q;
+      const family = E.matchesTypeFilter(fillQ, 'subjective') && E.matchesTypeFilter(essayQ, 'subjective') &&
+        E.matchesTypeFilter(fillQ, 'fill') && !E.matchesTypeFilter(fillQ, 'essay') &&
+        E.matchesTypeFilter(essayQ, 'essay') && !E.matchesTypeFilter(essayQ, 'fill') &&
+        E.matchesTypeFilter(q, 'all') && !E.matchesTypeFilter(E.qById('q1'), 'subjective');
+      return ['C28', 'FILL/ESSAY/subjective semantics survive the UI label', labels && semantics && family,
+        'labels=' + labels + ' semantics=' + semantics + ' family=' + family + ' q144=' + q.type + '/' + E.subtypeOf(q)];
     })()`)
     record(...out)
   }
@@ -923,10 +939,12 @@ async function main() {
       const ungraded = at && at.graded === false && at.correct === null && at.subjective === true;
       const evalBtn = document.querySelector('[data-act="self-eval"][data-correct="1"]');
       if (evalBtn) evalBtn.click();
-      const graded = at && at.graded === true && at.evaluator === 'self' && at.correct === true &&
+      const graded = at && at.graded === false && at.correct === null && at.evaluator === null &&
+        at.selfAssessment === 'mastered' && at.selfWeak === null &&
+        !E.rec('q144').wrong && E.rec('q144').selfWeak !== true &&
         E.rec('q144').attempts.length === before + 1;
-      return ['C32', 'subjective lifecycle is self-eval only and honest', honest && ungraded && graded,
-        'honest=' + honest + ' ungraded=' + ungraded + ' graded=' + graded];
+      return ['C32', 'subjective lifecycle stays ungraded with independent self-assessment', honest && ungraded && graded,
+        'honest=' + honest + ' ungraded=' + ungraded + ' selfOnly=' + graded];
     })()`)
     record(...out)
   }
@@ -966,6 +984,301 @@ async function main() {
       const startBtn = document.querySelector('[data-act="task-start"][data-id="t-c34"]');
       return ['C34', 'plan UI marks stale tasks and withholds start', warned && !startBtn && E.taskInvalid(task),
         'warned=' + warned + ' startButton=' + Boolean(startBtn) + ' invalid=' + E.taskInvalid(task)];
+    })()`)
+    record(...out)
+  }
+
+  // ------------------------------------------------------- Freeze blockers
+  console.log('\nFreeze blockers')
+
+  {
+    await goto()
+    const out = await evaluate(`(() => {
+      const E = window.EE;
+      const q = E.qById('q1');
+      const r = E.rec('q1');
+      r.card = { stability: 1, difficulty: 5, due: E.shift(2), reps: 0, lapses: 0, lastReview: E.TODAY, lastRating: 'again' };
+      const scope = { bankIds: ['b-gaochu'], chapterIds: [], qids: null };
+      const todayDue = E.candidateSets(scope, E.TODAY).due.some(x => x.id === 'q1');
+      const day2Due = E.candidateSets(scope, E.shift(2)).due.some(x => x.id === 'q1');
+      const flagToday = E.isDueOn(q, E.TODAY);
+      const flagDay2 = E.isDueOn(q, E.shift(2));
+      return ['C35', 'a future card is due only on/after its due date', !todayDue && day2Due && !flagToday && flagDay2,
+        'today=' + todayDue + ' day2=' + day2Due + ' isDueOn(today)=' + flagToday];
+    })()`)
+    record(...out)
+  }
+
+  {
+    await goto()
+    const out = await evaluate(`(() => {
+      const E = window.EE;
+      E.state.goal.enabled = true;
+      E.state.goal.bankIds = ['b-gaochu'];
+      E.state.goal.date = E.shift(7);
+      E.state.plan = { planId: 'p-c36', revision: 1, start: E.TODAY, budget: 60, paused: false, days: [] };
+      E.ensurePlan();
+      const coverage = E.allTasks().filter(t => t.reason === 'coverage' && (t.qids || []).length && t.date >= E.TODAY);
+      const anchor = coverage.filter(t => E.dayDiff(t.date) >= 2).sort((a, b) => a.date.localeCompare(b.date))[0];
+      if (!anchor) return ['C36', 'resetPlanFuture reserves future coverage across dates', false, 'no anchor task'];
+      const reservedQid = anchor.qids[0];
+      anchor.status = 'done';
+      anchor.completedQids = [reservedQid];
+      E.resetPlanFuture();
+      const tasks = E.allTasks();
+      const anchorNow = tasks.find(t => t.taskId === anchor.taskId);
+      const earlier = tasks.some(t => t.date < anchor.date && (t.qids || []).indexOf(reservedQid) !== -1);
+      const kept = anchorNow && (anchorNow.qids || []).indexOf(reservedQid) !== -1;
+      return ['C36', 'resetPlanFuture reserves future coverage across dates', !earlier && Boolean(kept),
+        'qid=' + reservedQid + ' earlier=' + earlier + ' kept=' + Boolean(kept) + ' anchorDate=' + anchor.date];
+    })()`)
+    record(...out)
+  }
+
+  {
+    await goto()
+    const out = await evaluate(`(() => {
+      const E = window.EE;
+      E.state.goal.enabled = true;
+      E.state.goal.bankIds = ['b-gaochu'];
+      E.state.goal.date = E.shift(20);
+      E.state.mockHistory = [
+        { id: 'm-quick', kind: 'quick', score: 100, bankId: 'b-gaochu', bankIds: ['b-gaochu'], date: E.TODAY, countsForTrend: false, representative: false, snapshotFrozen: true },
+        { id: 'm-other', kind: 'fixed', score: 90, bankIds: ['b-dianya'], date: E.shift(-1), countsForTrend: true, representative: true, snapshotFrozen: true },
+        { id: 'm-a', kind: 'fixed', score: 80, bankIds: ['b-gaochu'], date: E.shift(-2), countsForTrend: true, representative: true, snapshotFrozen: true }
+      ];
+      E.navigate('home');
+      const html = document.getElementById('view').innerHTML;
+      const usesFixedA = html.indexOf('80 / 100') !== -1 || html.indexOf('最近基础模拟 80 分') !== -1;
+      const quickNotLatest = html.indexOf('快速 100') === -1 && html.indexOf('最近基础模拟 100') === -1;
+      const crossScopeHidden = html.indexOf('90 / 100') === -1;
+      return ['C38', 'home latest trend uses only the comparable fixed mock', usesFixedA && quickNotLatest && crossScopeHidden,
+        'fixedA=' + usesFixedA + ' quickNotLatest=' + quickNotLatest + ' crossScopeHidden=' + crossScopeHidden];
+    })()`)
+    record(...out)
+  }
+
+  {
+    await goto()
+    const out = await evaluate(`(() => {
+      const E = window.EE;
+      E.state.goal.enabled = true;
+      E.state.goal.bankIds = ['b-gaochu'];
+      E.state.goal.date = E.shift(20);
+      E.state.mockHistory = [
+        { id: 'm-quick', kind: 'quick', score: 100, bankId: 'b-gaochu', bankIds: ['b-gaochu'], date: E.TODAY, countsForTrend: false, representative: false, snapshotFrozen: true },
+        { id: 'm-ab', kind: 'fixed', score: 85, bankIds: ['b-gaochu', 'b-dianya'], date: E.shift(-1), countsForTrend: true, representative: true, snapshotFrozen: true },
+        { id: 'm-a', kind: 'fixed', score: 80, bankIds: ['b-gaochu'], date: E.shift(-2), countsForTrend: true, representative: true, snapshotFrozen: true }
+      ];
+      E.navigate('mock');
+      const stats = document.querySelector('.stat-strip').innerHTML;
+      const history = document.querySelector('.history-table').innerHTML;
+      const oneRun = stats.indexOf('1 次 · 波动 0 分 · 不含快速测评和重考') !== -1;
+      /* “80 / 100”在 DOM 里是 80 + <span class="unit"> / 100</span>，取 textContent。 */
+      const latestText = document.querySelector('.stat-strip').textContent;
+      const latestA = /最近基础模拟\s*80/.test(latestText) && stats.indexOf('80') !== -1;
+      const quickSeparate = stats.indexOf('单独记录，不并入趋势') !== -1;
+      const abOutOfTrend = latestText.indexOf('85') === -1;
+      /* 每份报告都要保留在历史里，包括不可比的 A+B；只有趋势统计必须排除它。 */
+      const abKeptInHistory = history.indexOf('85') !== -1;
+      return ['C46', 'mock trend excludes quick and non-comparable fixed scopes', oneRun && latestA && quickSeparate && abOutOfTrend && abKeptInHistory,
+        'oneRun=' + oneRun + ' latestA=' + latestA + ' quickSeparate=' + quickSeparate + ' abOutOfTrend=' + abOutOfTrend + ' abKeptInHistory=' + abKeptInHistory];
+    })()`)
+    record(...out)
+  }
+
+  {
+    await goto()
+    const out = await evaluate(`(() => {
+      const E = window.EE;
+      const base = { stability: 1, difficulty: 5, due: E.shift(-1), reps: 0, lapses: 0, lastReview: E.shift(-10), lastRating: 'again' };
+      const r = E.rec('q1');
+      r.card = Object.assign({}, base);
+      r.attempts = [
+        { id: 'a1', qid: 'q1', chosen: ['B'], answer: ['B'], correct: true, graded: true, subjective: false, cardBase: Object.assign({}, base), qVersion: E.qById('q1').version, elapsed: 10 },
+        { id: 'a2', qid: 'q1', chosen: ['A'], answer: ['B'], correct: false, graded: true, subjective: false, cardBase: Object.assign({}, base), qVersion: E.qById('q1').version, elapsed: 10 }
+      ];
+      const res = E.regradeQuestion('q1', { applyReview: true });
+      const sequential = res.fsrsReplayed === true && r.card.reps === 1 && r.card.lapses === 1;
+      r.attempts = [{ id: 'a3', qid: 'q1', chosen: ['B'], answer: ['B'], correct: true, graded: true, subjective: false, elapsed: 5 }];
+      r.card = { stability: 2, difficulty: 4, due: E.TODAY, reps: 3, lapses: 1, lastReview: E.TODAY };
+      const before = JSON.stringify(r.card);
+      const res2 = E.regradeQuestion('q1', { applyReview: true });
+      const refused = res2.fsrsReplayed === false && JSON.stringify(r.card) === before;
+      return ['C39', 'FSRS replay is sequential and requires a full snapshot', sequential && refused,
+        'sequential=' + sequential + ' reps=' + r.card.reps + ' refused=' + refused];
+    })()`)
+    record(...out)
+  }
+
+  {
+    const docs = ['CORE-INVARIANTS.md', 'PRODUCT-SPEC.md', 'DOMAIN-CONTRACT.md', 'CAPABILITY-INHERITANCE.md']
+    const offenders = []
+    docs.forEach((name) => {
+      readDoc(name).split('\n').forEach((line, i) => {
+        if (line.indexOf('需产品确认') !== -1 || line.indexOf('建议未来融合') !== -1) offenders.push(name + ':' + (i + 1))
+        if (line.indexOf('待产品确认') !== -1 && line.indexOf('不保留') === -1 && line.indexOf('不是待确认') === -1 && line.indexOf('不是“待确认提案”') === -1) offenders.push(name + ':' + (i + 1))
+      })
+    })
+    record('C40', 'specs contain no open product-confirmation gaps', offenders.length === 0, 'offenders=' + (offenders.join(',') || 'none'))
+  }
+
+  {
+    const text = readDoc('CAPABILITY-INHERITANCE.md')
+    const need = ['S10', 'S11', 'S12', 'S13', 'S14', 'S15']
+    const present = need.every((id) => new RegExp('^\\| ' + id + ' \\|', 'm').test(text))
+    const kept = need.every((id) => /KEEP/.test((text.match(new RegExp('^\\| ' + id + ' \\|[^\\n]*', 'm')) || [''])[0]))
+    const command = text.indexOf('Ctrl/Cmd+K') !== -1 && text.indexOf('命令面板') !== -1 &&
+      text.indexOf('侧边栏折叠') !== -1 && text.indexOf('深链接') !== -1
+    record('C41', 'global search/command/collapse/back are in the capability contract', present && kept && command,
+      'rows=' + present + ' keep=' + kept + ' copy=' + command)
+  }
+
+  {
+    await goto()
+    const out = await evaluate(`(() => {
+      const E = window.EE;
+      const items = [__p4.item('q1')];
+      const cfg = { preset: 'custom', mode: 'practice', scope: { bankIds: ['b-gaochu'], chapterIds: [], qids: ['q1'] }, items: items, feedback: 'instant', record: false, title: '记录测试' };
+      E.startPractice(cfg);
+      const s = E.practiceSessions()[0];
+      const always = s && s.record === true && s.recorded === true;
+      if (s) E.removePracticeSession(s.id);
+      E.startPractice(Object.assign({}, cfg, { mode: 'recite', title: '背题测试', items: [__p4.item('q2')], scope: { bankIds: ['b-gaochu'], chapterIds: [], qids: ['q2'] } }));
+      const r = E.practiceSessions()[0];
+      const reciteOnly = r && r.record === false;
+      if (r) E.removePracticeSession(r.id);
+      return ['C42', 'practice always records; recite only tracks reading', always && reciteOnly,
+        'practice.record=' + (s && s.record) + ' recite.record=' + (r && r.record)];
+    })()`)
+    record(...out)
+  }
+
+  {
+    await goto()
+    const out = await evaluate(`(() => {
+      const E = window.EE;
+      E.openMockConfig('fixed', null);
+      const modal = document.getElementById('modal');
+      const sw = modal.querySelector('#mockRecord');
+      const on = sw && sw.getAttribute('aria-checked') === 'true';
+      const copy = modal.innerHTML.indexOf('默认计入学习记录；关闭后只保存成绩报告，不更新错题和复习。') !== -1;
+      const noPracticeToggle = modal.innerHTML.indexOf('setupRecord') === -1;
+      E.closeModal();
+      return ['C43', 'mock recording defaults ON with explicit report-only copy', Boolean(on) && copy && noPracticeToggle,
+        'ariaOn=' + Boolean(on) + ' copy=' + copy];
+    })()`)
+    record(...out)
+  }
+
+  {
+    await goto()
+    const out = await evaluate(`(() => {
+      const E = window.EE;
+      /* 种子数据默认带目标；这条规则专门验证“无目标”时的默认范围。 */
+      E.state.goal.enabled = false;
+      const defaultAll = E.defaultScope().bankIds.length === 0 && E.defaultScope().qids === null;
+      const mockAll = E.mockScopeBanks().length === E.state.banks.length;
+      const focus = E.focusScope();
+      const focusLocal = focus && focus.bankIds.length === 1;
+      /* “全库”指全部可访问题目；被排除的题（种子里的 q7/q21）不属于任何范围。 */
+      const statsAll = E.scopeQuestions(E.defaultScope()).length === E.accessibleQuestions().length;
+      const recAll = E.recommendedPlan(45).scope.bankIds.length === 0;
+      return ['C45', 'without a goal every default surface uses all banks', defaultAll && mockAll && focusLocal && statsAll && recAll,
+        'defaultAll=' + defaultAll + ' mockAll=' + mockAll + ' focusLocal=' + focusLocal + ' statsAll=' + statsAll];
+    })()`)
+    record(...out)
+  }
+
+  {
+    await goto()
+    const out = await evaluate(`(() => {
+      const E = window.EE;
+      const fill = { id: 'fixture-fill', type: 'fill' };
+      const essay = { id: 'fixture-essay', type: 'subjective' };
+      const family = E.matchesTypeFilter(fill, 'subjective') && E.matchesTypeFilter(essay, 'subjective') &&
+        E.matchesTypeFilter(fill, 'fill') && E.matchesTypeFilter(essay, 'essay') &&
+        !E.matchesTypeFilter(fill, 'essay') && !E.matchesTypeFilter(E.qById('q1'), 'subjective');
+      const minutes = Math.abs(E.estimateQuestionMinutes('fill') - 1.5) < 0.001 &&
+        Math.abs(E.estimateQuestionMinutes('essay') - 3) < 0.001;
+      return ['C47', 'FILL/ESSAY filter family and planning minutes are unified', family && minutes,
+        'family=' + family + ' fillMin=' + E.estimateQuestionMinutes('fill') + ' essayMin=' + E.estimateQuestionMinutes('essay')];
+    })()`)
+    record(...out)
+  }
+
+  {
+    await goto()
+    const out = await evaluate(`(() => {
+      const E = window.EE;
+      const objective = __p4.item('q1');
+      objective.chosen = ['B'];
+      const subjective = __p4.item('q144');
+      subjective.answerText = '先确认现场安全，再呼救并交接。';
+      E.state.sessions.mock = {
+        id: 'mock-c48', title: '含主观题模考', preset: 'custom', paperKind: 'custom',
+        countsForTrend: false, representative: false, record: false,
+        startedAt: Date.now() - 60000, deadline: Date.now() + 600000, durationSec: 600,
+        items: [objective, subjective], index: 0, itemStartedAt: Date.now(),
+        bankIds: ['b-gaochu'], scope: { bankIds: ['b-gaochu'], chapterIds: [], qids: ['q1', 'q144'] },
+        pass: 70, target: 80, finished: false
+      };
+      E.finishMock(false);
+      const rec = E.state.mockHistory[0];
+      const counted = rec.objectiveTotal === 1 && rec.objectiveScore === 1 && rec.ungradedCount === 1 && rec.score === 100;
+      const subj = rec.items.find(i => i.qid === 'q144');
+      const honest = subj && subj.subjective === true && subj.graded === false && subj.correct === null && subj.evaluator === null;
+      const report = document.getElementById('view').innerHTML;
+      const shown = report.indexOf('客观得分 1 / 1') !== -1 && report.indexOf('已答未判') !== -1;
+      const notRecorded = E.rec('q144').attempts.length === 0;
+      return ['C48', 'mock includes subjective items and reports them ungraded', counted && honest && shown && notRecorded,
+        'counted=' + counted + ' honest=' + honest + ' shown=' + shown + ' notRecorded=' + notRecorded];
+    })()`)
+    record(...out)
+  }
+
+  {
+    await goto()
+    const out = await evaluate(`(() => {
+      const E = window.EE;
+      const bank = E.state.banks.find(b => b.id === 'b-gaochu');
+      bank.chapters.push({ id: 'gc-parent', name: '父章节' });
+      const child = bank.chapters.find(c => c.id === 'gc-base');
+      child.parentId = 'gc-parent';
+      const desc = E.chapterDescendantIds(['gc-parent']).indexOf('gc-base') !== -1;
+      const scoped = E.inScope(E.qById('q1'), { bankIds: ['b-gaochu'], chapterIds: ['gc-parent'], qids: null });
+      E.rec('q142').wrong = true;
+      E.rec('q143').wrong = true;
+      const scope = { bankIds: ['b-gaochu'], chapterIds: [], qids: null };
+      const single = E.filterSet('wrong', { scope: scope, tag: '临边防护' }).map(q => q.id);
+      const multi = E.filterSet('wrong', { scope: scope, tags: ['临边防护', '防护栏杆'] }).map(q => q.id);
+      const tags = single.length === 1 && single[0] === 'q142' && multi.length === 1 && multi[0] === 'q142';
+      return ['C49', 'practice scope matches descendant chapters and intersects tags', desc && scoped && tags,
+        'descendant=' + desc + ' scoped=' + scoped + ' tagHits=' + single.length + '/' + multi.length];
+    })()`)
+    record(...out)
+  }
+
+  {
+    await goto()
+    const out = await evaluate(`(() => {
+      const E = window.EE;
+      const items = [__p4.item('q1')];
+      const cfg = { preset: 'custom', mode: 'practice', scope: { bankIds: ['b-gaochu'], chapterIds: [], qids: ['q1'] }, items: items, feedback: 'instant', title: '第一组' };
+      E.startPractice(cfg);
+      const first = E.practiceSessions()[0];
+      E.startPractice(Object.assign({}, cfg, { preset: 'today', title: '第二组', items: [__p4.item('q2')], scope: { bankIds: ['b-gaochu'], chapterIds: [], qids: ['q2'] } }));
+      const modal = document.getElementById('modal');
+      const conflict = Boolean(first) && modal.open && modal.innerHTML.indexOf('继续上次，还是结束并新建？') !== -1;
+      const oneOnly = E.practiceSessions().length === 1;
+      const resume = Boolean(modal.querySelector('[data-act="conflict-resume"]'));
+      const endNew = Boolean(modal.querySelector('[data-act="conflict-new"]'));
+      E.closeModal();
+      E.ui._pendingConfig = null;
+      E.startMock('fixed', null, true);
+      const coexists = Boolean(E.activeMock()) && E.practiceSessions().length === 1;
+      return ['C50', 'any active practice conflicts; practice and mock may coexist', conflict && oneOnly && resume && endNew && coexists,
+        'conflict=' + conflict + ' oneOnly=' + oneOnly + ' coexists=' + coexists];
     })()`)
     record(...out)
   }

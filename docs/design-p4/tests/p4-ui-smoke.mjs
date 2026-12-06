@@ -132,7 +132,20 @@ async function main() {
   })()`)
   check('subjective submit offers self-eval', subjSubmit.evalBtns === 2, `self-eval=${subjSubmit.evalBtns}`)
   check('subjective rubric shown', subjSubmit.hasRubric)
+
+  // Self-assessment must not upgrade the attempt to a formal grade.
+  const selfOnly = await evaluate(`(() => {
+    const E = window.EE;
+    const at = E.rec('q144').attempts[E.rec('q144').attempts.length - 1];
+    const b = document.querySelector('[data-act="self-eval"][data-correct="1"]');
+    if (b) b.click();
+    const after = E.rec('q144').attempts[E.rec('q144').attempts.length - 1];
+    return { graded: after.graded, correct: after.correct, evaluator: after.evaluator, selfAssessment: after.selfAssessment };
+  })()`)
+  check('self-assessment stays ungraded', selfOnly.graded === false && selfOnly.correct === null && selfOnly.evaluator === null && selfOnly.selfAssessment === 'mastered', JSON.stringify(selfOnly))
   await evaluate(`(() => { const E = window.EE; const b=document.querySelector('[data-act="self-eval"][data-correct="1"]'); if(b) b.click(); return true; })()`)
+  // The single-practice invariant intercepts a second practice, so end q144 first.
+  await evaluate(`(() => { const E = window.EE; const s = E.currentSession(); if (s) { E.state.sessions.practice = E.state.sessions.practice.filter(x=>x.id!==s.id); E.ui.runnerSessionId=null; E.ui.summarySession=null; } E.renderRunner(); return true; })()`)
 
   // Material + image question.
   const rich = await evaluate(`(() => {
@@ -188,6 +201,59 @@ async function main() {
     return { hasCountdown: /还剩|今天考试|明天考试/.test(t), hasNoGoal: /未设置考试目标|未设置目标|未设目标/.test(t), text: t.slice(0,120) };
   })()`)
   check('no-goal home has no fake countdown', noGoal.hasCountdown === false && noGoal.hasNoGoal, noGoal.text.replace(/\n/g, ' ').slice(0, 80))
+
+  // Setup modal: no practice "record" switch; mock config defaults to ON.
+  const setupToggle = await evaluate(`(() => {
+    const E = window.EE;
+    E.openSetup('custom');
+    const setupRecord = Boolean(document.getElementById('setupRecord'));
+    const setupText = document.getElementById('modal').innerText;
+    E.closeModal();
+    E.openMockConfig('fixed');
+    const sw = document.getElementById('mockRecord');
+    const aria = sw ? sw.getAttribute('aria-checked') : null;
+    const copy = document.getElementById('modal').innerText;
+    E.closeModal();
+    return { setupRecord, setupText: setupText.slice(0, 60), aria, copyOk: copy.indexOf('默认计入学习记录；关闭后只保存成绩报告，不更新错题和复习。') !== -1 };
+  })()`)
+  check('practice setup has no record switch', setupToggle.setupRecord === false)
+  check('mock record defaults ON with explicit copy', setupToggle.aria === 'true' && setupToggle.copyOk, `aria=${setupToggle.aria}`)
+
+  // Mock runner renders a subjective textarea instead of options.
+  const mockSubjective = await evaluate(`(() => {
+    const E = window.EE;
+    const snap = (qid) => Object.assign(EasyExamData.snapshotOf(E.qById(qid)), { chosen: [], flagged: false, spent: 0 });
+    E.state.sessions.mock = {
+      id: 'mock-ui-subj', kind: 'mock', title: '含主观题模考', preset: 'custom', paperKind: 'custom', mode: 'mock',
+      countsForTrend: false, representative: false, record: false,
+      startedAt: Date.now() - 30000, deadline: Date.now() + 300000, durationSec: 300,
+      items: [snap('q1'), snap('q144')], index: 1, itemStartedAt: Date.now(),
+      bankIds: ['b-gaochu'], scope: { bankIds: ['b-gaochu'], chapterIds: [], qids: ['q1', 'q144'] },
+      pass: 70, target: 80, finished: false
+    };
+    E.ui.runnerSessionId = 'mock-ui-subj';
+    E.renderRunner();
+    const area = document.getElementById('mockSubjective');
+    const opts = document.querySelectorAll('#runner .option').length;
+    const text = document.getElementById('runner').innerText;
+    return { ok: true, area: Boolean(area), opts, ungradedNote: text.indexOf('未判分') !== -1 || text.indexOf('已答未判') !== -1 };
+  })()`)
+  check('mock supports subjective questions as ungraded text', mockSubjective.ok && mockSubjective.area && mockSubjective.opts === 0, JSON.stringify(mockSubjective))
+  await evaluate(`(() => { const E = window.EE; E.state.sessions.mock = null; E.ui.runnerSessionId = null; E.renderView(); return true; })()`)
+
+  // MEMBER preview can export; the button is present and enabled.
+  const memberExport = await evaluate(`(() => {
+    const E = window.EE;
+    E.state.previewRole = 'viewer';
+    E.ui.bankId = 'b-gaochu';
+    E.navigate('bank');
+    const btn = document.querySelector('[data-act="export-bank"]');
+    const warn = document.getElementById('view').innerText;
+    const out = { present: Boolean(btn), enabled: Boolean(btn && !btn.disabled), saysExport: warn.indexOf('导出') !== -1 };
+    E.state.previewRole = 'owner';
+    return out;
+  })()`)
+  check('MEMBER preview exposes an enabled export action', memberExport.present && memberExport.enabled, JSON.stringify(memberExport))
 
   check('no runtime exceptions', errors.length === 0, errors.slice(0, 3).join(' | '))
   ws.close()

@@ -25,6 +25,8 @@
       graded: false,
       answerText: "",
       selfEval: null,
+      selfAssessment: null,
+      selfWeak: null,
       elapsed: 0,
       visitAccum: 0,
       flagged: false,
@@ -61,6 +63,7 @@
       graded: Boolean(s.graded),
       answerText: s.answerText || "",
       selfEval: s.selfEval || null,
+      selfAssessment: s.selfAssessment || null,
       elapsed: s.elapsed || 0,
       visitAccum: (s.elapsed || 0) * 1000,
       flagged: Boolean(s.flagged),
@@ -176,25 +179,26 @@
     return E.sessionKey(cfg);
   }
 
-  function conflictFor(cfg) {
-    const key = sessionKeyOf(cfg);
-    return E.practiceSessions().find(function (s) {
-      return s.scopeKey === key;
-    });
+  /* CR-14：同模式已有活跃会话就冲突，不看 range/sessionKey 是否相同。
+     Practice 与 Mock 属于不同模式，可以并存。 */
+  function conflictFor() {
+    return E.practiceSessions()[0] || null;
   }
 
   function startPractice(cfg) {
     if (!cfg.items || !cfg.items.length) { E.showToast("当前范围没有可用题目"); return; }
-    const existing = cfg.force ? null : conflictFor(cfg);
-    if (existing) {
+    const existing = conflictFor(cfg);
+    /* 强制新建也必须先结束旧练习，否则“同一时间只有一个活跃练习”会被内部调用打破。 */
+    if (existing && cfg.force) commitIncomplete(existing.id);
+    if (existing && !cfg.force) {
       E.showModalContent({
-        title: "继续上次，还是重新开始？",
-        sub: "同一范围、同一作答方式还有未完成进度。",
+        title: "继续上次，还是结束并新建？",
+        sub: "已有一组未完成的练习。同一时间只保留一个活跃练习。",
         size: "narrow",
         body: '<div class="conflict-box"><div class="t">' + E.esc(E.PRESET_LABEL[existing.preset] || "练习") + " · " + existing.index + " / " + existing.items.length + " 题</div>" +
-          '<div class="s">' + (existing.recorded ? "计入学习记录" : "本次不计入学习记录") + " · 已提交 " + existing.items.filter(function (i) { return i.submitted; }).length + " 题</div></div>",
+          '<div class="s">' + (existing.mode === "recite" ? "背题进度只记录阅读" : "计入学习记录") + " · 已提交 " + existing.items.filter(function (i) { return i.submitted; }).length + " 题</div></div>",
         footer: '<button class="btn btn-ghost" data-close>取消</button><div class="grow"></div>' +
-          '<button class="btn btn-secondary" data-act="conflict-new" data-id="' + existing.id + '">放弃旧进度，重新开始</button>' +
+          '<button class="btn btn-secondary" data-act="conflict-new" data-id="' + existing.id + '">结束旧练习并新建</button>' +
           '<button class="btn btn-primary" data-act="conflict-resume" data-id="' + existing.id + '">继续上次</button>'
       });
       E.ui._pendingConfig = cfg;
@@ -202,6 +206,7 @@
       return;
     }
     const scope = cfg.scope || { bankIds: cfg.bankIds || [], chapterIds: [], qids: cfg.qids || null };
+    const recite = (cfg.mode || "practice") === "recite";
     const s = {
       id: E.nextId("ps"),
       kind: "practice",
@@ -221,8 +226,8 @@
       feedback: cfg.feedback || "instant",
       timed: Boolean(cfg.timed),
       limitSec: cfg.timed ? (cfg.minutes || 15) * 60 : 0,
-      record: cfg.record !== false,
-      recorded: cfg.record !== false,
+      record: !recite,
+      recorded: !recite,
       planId: cfg.planId || (cfg.planTaskId && E.findTask(cfg.planTaskId) ? E.findTask(cfg.planTaskId).planId : null) || null,
       planTaskId: cfg.planTaskId || null,
       planCredit: null,
@@ -231,7 +236,7 @@
     s.scopeKey = sessionKeyOf({
       preset: s.preset, mode: s.mode, feedback: s.feedback, scope: s.scope,
       type: cfg.type, difficulty: cfg.difficulty, timed: s.timed, minutes: cfg.minutes,
-      record: s.record, planId: s.planId, planTaskId: s.planTaskId, items: s.items
+      planId: s.planId, planTaskId: s.planTaskId, items: s.items
     });
     E.state.sessions.practice.push(s);
     E.ui.summarySession = null;
@@ -257,9 +262,9 @@
     const submitted = s.items.filter(function (i) { return i.submitted; }).length;
     E.showModalContent({
       title: "放弃这次练习？",
-      sub: s.recorded ? "已提交的作答会保留为一条未完成练习记录。" : "这次不计入学习记录，可以放心放弃。",
+      sub: s.mode === "recite" ? "阅读进度会被丢弃。" : "已提交的作答会保留为一条未完成练习记录。",
       size: "narrow",
-      body: '<div class="tiny muted">' + (s.recorded && submitted
+      body: '<div class="tiny muted">' + (s.mode !== "recite" && submitted
         ? "已经提交的 " + submitted + " 题会保留在学习记录和练习历史里，标记为「未完成」；未提交的选择会丢弃。"
         : "只会清掉这次没做完的进度。") + "</div>",
       footer: '<button class="btn btn-secondary" data-close>继续保留</button><div class="grow"></div><button class="btn btn-danger" data-act="confirm-discard" data-id="' + id + '">放弃会话</button>'
@@ -338,12 +343,12 @@
 
     const subjectiveFeedback = submitted && item.subjective
       ? '<section class="feedback"><div class="feedback-head">' +
-          '<span class="verdict ' + (item.graded ? (item.correct ? "ok" : "bad") : "pending") + '">' + (item.graded ? (item.correct ? "自评：答对" : "自评：答错") : "已答未判") + "</span>" +
-          '<span class="tiny muted">' + (item.graded ? "按你的自评记录学习结果" : "尚未判分，不计正确率") + "</span></div>" +
+          '<span class="verdict ' + (!item.selfAssessment ? "pending" : (item.selfAssessment === "mastered" ? "ok" : "bad")) + '">' + (!item.selfAssessment ? "已答未判" : (item.selfAssessment === "mastered" ? "自评：掌握" : "自评：未掌握")) + "</span>" +
+          '<span class="tiny muted">' + (!item.selfAssessment ? "尚未判分，不计正确率" : "仅记录自评，不改变正式判分与客观正确率") + "</span></div>" +
           '<div class="feedback-body"><div class="explain-label">参考答案</div><div class="explain-text">' + (item.explanation ? E.esc(item.explanation) : '<span class="warn">本题暂无参考答案。</span>') + "</div>" +
           (item.rubric && item.rubric.length ? '<div class="rubric">评分要点：' + item.rubric.map(function (r) { return '<span class="badge">' + E.esc(r) + "</span>"; }).join("") + "</div>" : "") +
           '<div class="source"><span>' + E.esc(item.source) + "</span><span>第 " + item.version + " 版</span><span>" + E.esc(item.bank) + "</span></div></div>" +
-          (!item.graded ? '<div class="self-eval"><span class="tiny muted">对照参考答案自评：</span>' +
+          (!item.selfAssessment ? '<div class="self-eval"><span class="tiny muted">对照参考答案自评：</span>' +
             '<button class="btn btn-secondary btn-sm" data-act="self-eval" data-correct="1">我答对了</button>' +
             '<button class="btn btn-secondary btn-sm" data-act="self-eval" data-correct="0">我答错了</button></div>' : "") +
         "</section>"
@@ -386,7 +391,7 @@
         '<span class="badge">' + E.TYPE_LABEL[item.type] + '</span><span class="badge">' + E.esc(item.difficulty) + '</span><span class="badge">' + E.esc(item.chapter) + "</span>" +
         (item.images && item.images.length ? '<span class="badge">含图</span>' : "") +
         (item.material ? '<span class="badge">长材料</span>' : "") +
-        '<span class="qno">' + (s.feedback === "delayed" ? "延迟反馈" : "即时反馈") + " · " + (s.record ? "计入学习记录" : "临时测试 · 不计入") + "</span></div>" +
+        '<span class="qno">' + (s.feedback === "delayed" ? "延迟反馈" : "即时反馈") + " · " + (s.mode === "recite" ? "背题 · 只记阅读进度" : "计入学习记录") + "</span></div>" +
         '<h1 class="q-stem">' + E.esc(item.stem) + "</h1>" +
         '<div class="q-sub"><span>' + E.esc(item.bank) + '</span><span>' + E.esc(item.source) + '</span><span>第 ' + item.version + " 版</span>" +
           (item.type === "multiple" ? '<span class="warn">多选需精确匹配，少选/多选均不得分</span>' : "") + "</div>" +
@@ -526,14 +531,15 @@
     if (!s) return;
     const item = s.items[s.index];
     if (!item || !item.subjective || !item.submitted) return;
-    if (item.graded) { E.showToast("本题已经自评过，不能重复判分"); return; }
-    item.graded = true;
-    item.correct = Boolean(correct);
-    item.selfEval = correct ? "correct" : "wrong";
+    if (item.selfAssessment) { E.showToast("本题已经自评过，不能重复自评"); return; }
+    item.selfAssessment = correct ? "mastered" : "not_mastered";
+    item.selfEval = correct ? "mastered" : "not_mastered";
     if (s.record && item.attemptId) E.gradeAttempt(item.attemptId, Boolean(correct), "self");
     E.saveNow();
     renderRunner();
-    E.showToast(correct ? "已按答对记录；本题不会进入错题集合" : "已按答错记录，并加入错题复习");
+    E.showToast(correct
+      ? "已记录自评：掌握；这不是正式判分，不计入客观正确率"
+      : "已记录自评：未掌握；这不是正式错题，不直接推进复习安排");
   }
 
   function nextPractice() {
@@ -659,7 +665,9 @@
           answerText: i.answerText || "",
           correct: typeof i.correct === "boolean" ? i.correct : null,
           graded: Boolean(i.graded),
-          evaluator: i.evaluator || (i.subjective ? (i.graded ? "self" : null) : "auto"),
+          evaluator: i.subjective ? null : (i.evaluator || "auto"),
+          selfAssessment: i.selfAssessment || null,
+          selfWeak: Boolean(i.selfWeak),
           submitted: Boolean(i.submitted),
           skipped: Boolean(i.skipped),
           flagged: Boolean(i.flagged),
@@ -830,14 +838,56 @@
     renderRunner();
   }
 
+  /* 导出是读操作：任何有访问权的角色（含 MEMBER / viewer 预览）都可导出当前题库。 */
+  function exportBank() {
+    if (!E.can("export")) { E.showToast("当前角色不能导出"); return; }
+    const bank = E.bankById(E.ui.bankId) || E.state.banks[0];
+    if (!bank) { E.showToast("没有可导出的题库"); return; }
+    const questions = E.state.questions.filter(function (q) { return q.bankId === bank.id; }).map(function (q) {
+      return {
+        id: q.id,
+        chapterId: q.chapterId,
+        chapter: (E.chapterOf(q) || {}).name || "",
+        type: q.type,
+        subtype: E.subtypeOf(q),
+        difficulty: q.difficulty,
+        stem: q.stem,
+        options: (q.options || []).map(function (o) { return { key: o.key, text: o.text }; }),
+        answer: (q.answer || []).slice(),
+        explanation: q.explanation || "",
+        tags: (q.tags || []).slice(),
+        version: q.version,
+        source: q.source || ""
+      };
+    });
+    const payload = {
+      bank: { id: bank.id, name: bank.name, short: bank.short, description: bank.description },
+      exportedAt: new Date().toISOString(),
+      questions: questions
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = bank.short + "-题库.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(function () { URL.revokeObjectURL(url); }, 0);
+    E.showToast("已导出「" + bank.short + "」" + questions.length + " 道题");
+  }
+
   /* ----------------------------------------------------------------- mock UI */
   function mockScopeBanks() {
-    const ids = E.goalActive() ? E.goalBankIds() : E.focusScope().bankIds;
+    let ids = E.defaultScope().bankIds;
+    /* 无目标时 defaultScope() 的空 bankIds 表示“全部题库”，不是“没有题库”。 */
+    if (!ids || !ids.length) ids = E.state.banks.map(function (b) { return b.id; });
     return ids.filter(function (id) { return E.bankById(id); });
   }
   function mockPool(bankIds) {
     return E.state.questions.filter(function (q) {
-      return bankIds.indexOf(q.bankId) !== -1 && !E.isExcluded(q) && !q.subjective;
+      /* 模考可以包含主观题；它们按“已答未判分”单独计数，不能永久排除整个题型族。 */
+      return bankIds.indexOf(q.bankId) !== -1 && !E.isExcluded(q);
     });
   }
   function pickPaper(bankIds, count) {
@@ -919,7 +969,7 @@
         title: "题目数量不足",
         sub: "当前范围：" + scopeText + "。",
         size: "narrow",
-        body: '<div class="tiny muted">当前范围可用 ' + available + " 题（不含主观题与已排除题），本次需要 " + count + " 题。请先补充题目，或改为快速测评。</div>",
+        body: '<div class="tiny muted">当前范围可用 ' + available + " 题（不含已排除题），本次需要 " + count + " 题。请先补充题目，或改为快速测评。</div>",
         footer: '<button class="btn btn-primary" data-close>知道了</button>'
       });
       return;
@@ -946,7 +996,7 @@
           '<label class="field"><span class="field-label">限时（分钟）</span><input class="input" id="mockCustomMinutes" type="number" min="5" max="180" step="5" value="' + minutes + '"><span class="hint">5–180 分钟，按真实时间倒计时</span></label>' +
           "</div>" +
           '<div class="note" style="margin-top:12px">' + E.icon("alert") + "<span>自定义试卷用于按自己的节奏检验，成绩单独记录，不计入基础模拟趋势；是否写入日常学习记录由下方开关决定。</span></div>" +
-          '<div class="field" style="margin-top:14px"><label class="switch-row"><span><span class="t">同时写入日常学习记录</span><span class="s">默认关闭：只生成成绩报告，不改动错题与复习安排；计划任务是否完成与这个开关无关</span></span><button class="switch" id="mockRecord" role="switch" aria-checked="false" aria-label="同时写入日常学习记录"></button></label></div>',
+          '<div class="field" style="margin-top:14px"><label class="switch-row"><span><span class="t">计入学习记录</span><span class="s">默认计入学习记录；关闭后只保存成绩报告，不更新错题和复习。计划任务抵扣与这个开关无关。</span></span><button class="switch" id="mockRecord" role="switch" aria-checked="true" aria-label="计入学习记录"></button></label></div>',
         footer: '<div class="grow tiny muted">题量与时长开考后不可更改</div>' +
           '<button class="btn btn-secondary" data-close>取消</button>' +
           '<button class="btn btn-primary" data-act="mock-confirm-start" data-paper="custom">开始考试</button>',
@@ -966,7 +1016,7 @@
       size: "narrow",
       body: '<div class="scope-summary"><span>题库 <b>' + E.esc(scopeText) + "</b></span><span>题量 <b>" + count + "</b></span><span>限时 <b>" + minutes + " 分钟</b></span>" +
         (E.goalActive() ? "<span>及格 <b>" + goal.pass + "</b></span>" : "") + "</div>" +
-        '<div class="field" style="margin-top:14px"><label class="switch-row"><span><span class="t">同时写入日常学习记录</span><span class="s">默认关闭：本次只生成成绩报告，不改动错题与复习安排；计划任务是否完成与这个开关无关</span></span><button class="switch" id="mockRecord" role="switch" aria-checked="false" aria-label="同时写入日常学习记录"></button></label></div>' +
+        '<div class="field" style="margin-top:14px"><label class="switch-row"><span><span class="t">计入学习记录</span><span class="s">默认计入学习记录；关闭后只保存成绩报告，不更新错题和复习。计划任务抵扣与这个开关无关。</span></span><button class="switch" id="mockRecord" role="switch" aria-checked="true" aria-label="计入学习记录"></button></label></div>' +
         '<div class="note">' + E.icon("clock") + "<span>开始后倒计时立即生效；刷新或退出后再次进入，剩余时间按真实时间计算。</span></div>",
       footer: '<div class="grow tiny muted">' + (planTaskId ? "完成本卷会按实际作答抵扣计划任务" : "这次成绩会计入报告；基础模拟进入趋势") + "</div>" +
         '<button class="btn btn-secondary" data-close>取消</button>' +
@@ -1032,7 +1082,7 @@
       pass: goal.pass,
       target: goal.target,
       record: Boolean(record),
-      countsForTrend: kind === "fixed" || kind === "quick",
+      countsForTrend: kind === "fixed",
       representative: kind === "fixed",
       planId: planTask ? planTask.planId : null,
       planTaskId: planTaskId || null,
@@ -1061,7 +1111,7 @@
       scope: rec.scope || { bankIds: (rec.bankIds || []).slice(), chapterIds: [], qids: items.map(function (i) { return i.qid; }) },
       startedAt: Date.now(), itemStartedAt: Date.now(), deadline: Date.now() + limitSec * 1000,
       durationSec: limitSec, pass: rec.pass, target: rec.target,
-      record: false, countsForTrend: false, representative: false,
+      record: true, countsForTrend: false, representative: false,
       planId: null, planTaskId: null, planCredit: null, sourceId: rec.id, finished: false
     };
     E.state.sessions.mock = s;
@@ -1095,24 +1145,35 @@
 
   function renderMockRunner(s) {
     const item = s.items[s.index];
-    const answered = s.items.filter(function (i) { return i.chosen && i.chosen.length; }).length;
+    const subjective = Boolean(item.subjective) || E.isSubjectiveType(item.type);
+    const answeredFor = function (it) {
+      if (!it) return false;
+      if (it.subjective || E.isSubjectiveType(it.type)) return Boolean((it.answerText || "").trim());
+      return Boolean(it.chosen && it.chosen.length);
+    };
+    const answered = s.items.filter(answeredFor).length;
     const flagged = s.items.filter(function (i) { return i.flagged; }).length;
-    const options = item.options.map(function (o) {
+    const options = subjective ? "" : item.options.map(function (o) {
       const checked = (item.chosen || []).indexOf(o.key) !== -1;
       return '<button class="option" data-act="mock-option" data-key="' + o.key + '" aria-checked="' + checked + '">' +
         '<span class="key">' + o.key + "</span><span>" + E.esc(o.text) + "</span></button>";
     }).join("");
+    const subjectiveBox = subjective
+      ? '<div class="subjective-box"><label class="field-label" for="mockSubjective">你的作答</label>' +
+        '<textarea class="input subjective-input" id="mockSubjective" rows="8" placeholder="写出你的答案。交卷后本题记为「已答未判分」，不计入客观得分。">' + E.esc(item.answerText || "") + "</textarea>" +
+        '<div class="tiny muted">主观题在模考中不自动判分，也不计入客观得分与正确率；报告会单列已答未判分。</div></div>'
+      : "";
     const card = s.items.map(function (it, i) {
       let cls = "card-jump";
       if (i === s.index) cls += " is-now";
-      else if (it.chosen && it.chosen.length) cls += " is-ans";
+      else if (answeredFor(it)) cls += " is-ans";
       if (it.flagged) cls += " is-flag";
-      return '<button class="' + cls + '" data-act="mock-card" data-index="' + i + '" aria-label="第 ' + (i + 1) + ' 题' + (it.chosen && it.chosen.length ? "，已答" : "，未答") + (it.flagged ? "，已标记" : "") + '">' + (i + 1) + "</button>";
+      return '<button class="' + cls + '" data-act="mock-card" data-index="' + i + '" aria-label="第 ' + (i + 1) + ' 题' + (answeredFor(it) ? "，已答" : "，未答") + (it.flagged ? "，已标记" : "") + '">' + (i + 1) + "</button>";
     }).join("");
     runner.innerHTML =
       '<header class="runner-head"><button class="exit" data-act="mock-exit">' + E.icon("chevron-left", "icon-sm") + "退出</button>" +
         '<div class="runner-progress"><span class="count"><b>' + E.esc(s.title) + "</b></span>" +
-          '<div class="seg-progress">' + s.items.map(function (it, i) { return '<i class="' + (it.chosen && it.chosen.length ? "is-done" : i === s.index ? "is-now" : "") + '"></i>'; }).join("") + "</div>" +
+          '<div class="seg-progress">' + s.items.map(function (it, i) { return '<i class="' + (answeredFor(it) ? "is-done" : i === s.index ? "is-now" : "") + '"></i>'; }).join("") + "</div>" +
           '<span class="count tiny">已答 ' + answered + " / " + s.items.length + "</span></div>" +
         '<div class="r-tools"><span class="badge">' + kindLabel(s.paperKind || "fixed") + '</span><span class="timer-pill" id="runnerTimer">' + timerText(s) + "</span></div></header>" +
       '<div class="runner-body"><div class="mock-runner-grid"><div class="runner-inner">' +
@@ -1120,17 +1181,17 @@
         '<h1 class="q-stem">' + E.esc(item.stem) + "</h1>" +
         '<div class="q-sub"><span>' + E.esc(item.bank) + '</span><span>第 ' + item.version + ' 版</span>' + (item.type === "multiple" ? '<span class="warn">多选须与标准答案完全一致</span>' : "") + "</div>" +
         materialBlock(item) + imagesBlock(item) +
-        '<div class="q-options">' + options + "</div></div>" +
+        (subjective ? subjectiveBox : '<div class="q-options">' + options + "</div>") + "</div>" +
         '<aside class="mock-card-panel"><div class="section-title">答题卡</div>' +
           '<div class="tiny muted">已答 ' + answered + " · 未答 " + (s.items.length - answered) + " · 标记 " + flagged + "</div>" +
           '<div class="card-grid">' + card + "</div>" +
           '<div class="card-legend"><span class="key"><i style="background:var(--accent)"></i>当前</span><span class="key"><i style="background:var(--surface3)"></i>未答</span><span class="key"><i style="background:var(--surface2)"></i>已答</span><span class="key"><i style="background:var(--flag);border-radius:50%"></i>标记</span></div>' +
           '<button class="btn btn-primary" data-act="mock-submit" style="width:100%;margin-top:16px">交卷</button>' +
-          '<div class="tiny muted" style="margin-top:8px">未答题按 0 分计，不算答错。</div>' +
+          '<div class="tiny muted" style="margin-top:8px">未答客观题按 0 分计；主观题已答未判分，单独统计。</div>' +
         "</aside></div></div>" +
       '<footer class="runner-foot"><div class="runner-foot-inner">' +
         '<button class="btn btn-ghost btn-sm" data-act="mock-prev"' + (s.index === 0 ? " disabled" : "") + ">" + E.icon("arrow-left", "icon-sm") + "上一题</button>" +
-        '<span class="hint"><span class="kbd">1–4</span> 选项 <span class="kbd">← →</span> 切题 <span class="kbd">F</span> 标记</span>' +
+        '<span class="hint">' + (subjective ? '<span class="kbd">Enter</span> 换行' : '<span class="kbd">1–4</span> 选项') + ' <span class="kbd">← →</span> 切题 <span class="kbd">F</span> 标记</span>' +
         '<span class="spacer"></span><div class="f-actions">' +
           '<button class="tool-chip mock-card-toggle" data-act="mock-card-toggle" title="答题卡" aria-label="答题卡">' + E.icon("list") + "答题卡</button>" +
           '<button class="tool-chip" data-act="mock-flag" aria-pressed="' + item.flagged + '" title="标记" aria-label="标记">' + E.icon("flag") + (item.flagged ? "已标记" : "标记") + "</button>" +
@@ -1168,14 +1229,17 @@
   function submitMock() {
     const s = E.activeMock();
     if (!s || !ensureMockTime(s)) return;
-    const answered = s.items.filter(function (i) { return i.chosen && i.chosen.length; }).length;
+    const answered = s.items.filter(function (i) {
+      if (i.subjective || E.isSubjectiveType(i.type)) return Boolean((i.answerText || "").trim());
+      return i.chosen && i.chosen.length;
+    }).length;
     const unanswered = s.items.length - answered;
     E.showModalContent({
       title: "确认交卷？",
       sub: "交卷后将立即生成报告，无法再修改答案。",
       size: "narrow",
       body: '<div class="scope-summary"><span>已答 <b>' + answered + "</b></span><span>未答 <b>" + unanswered + "</b></span><span>标记 <b>" + s.items.filter(function (i) { return i.flagged; }).length + "</b></span><span>剩余 <b>" + Math.max(0, Math.round((s.deadline - Date.now()) / 60000)) + " 分</b></span></div>" +
-        (unanswered ? '<div class="inline-warn" style="margin-top:12px">' + E.icon("alert") + "<span>有 " + unanswered + " 题未答，将按 0 分计入，并在报告中单列。</span></div>" : ""),
+        (unanswered ? '<div class="inline-warn" style="margin-top:12px">' + E.icon("alert") + "<span>有 " + unanswered + " 题未答；未答客观题按 0 分计入，客观主观题会单列未答。</span></div>" : ""),
       footer: '<button class="btn btn-secondary" data-close>继续作答</button><div class="grow"></div><button class="btn btn-primary" data-act="mock-submit-confirm">确认交卷</button>'
     });
   }
@@ -1191,31 +1255,41 @@
     const currentItem = s.items[s.index];
     if (currentItem && s.itemStartedAt) currentItem.spent = (currentItem.spent || 0) + Math.max(0, Math.round((Date.now() - s.itemStartedAt) / 1000));
     const items = s.items.map(function (item) {
-      const answered = Boolean(item.chosen && item.chosen.length);
-      const correct = answered && sameSet(item.chosen, item.answer);
+      const subjective = Boolean(item.subjective) || E.isSubjectiveType(item.type);
+      const answered = subjective ? Boolean((item.answerText || "").trim()) : Boolean(item.chosen && item.chosen.length);
+      const correct = subjective ? null : Boolean(answered && sameSet(item.chosen, item.answer));
       return {
         qid: item.qid,
         bankId: item.bankId,
         chapterId: item.chapterId,
-        stem: item.stem, type: item.type,
+        stem: item.stem, type: item.type, subtype: item.subtype || null,
         options: item.options.map(function (o) { return { key: o.key, text: o.text }; }),
         answer: item.answer.slice(), explanation: item.explanation,
         chapter: item.chapter, chapterLabel: item.chapterLabel || item.chapter,
         bank: item.bank, source: item.source,
         version: item.version, difficulty: item.difficulty,
         material: item.material || "", images: item.images || [],
-        chosen: (item.chosen || []).slice(), correct: correct,
+        chosen: (item.chosen || []).slice(), answerText: item.answerText || "",
+        subjective: subjective,
+        graded: !subjective,
+        evaluator: subjective ? null : "auto",
+        correct: correct,
         answered: answered, spent: item.spent || 0
       };
     });
-    const correctCount = items.filter(function (i) { return i.correct; }).length;
+    const objectiveItems = items.filter(function (i) { return !i.subjective; });
+    const objectiveCorrect = objectiveItems.filter(function (i) { return i.correct; }).length;
+    const objectiveAnswered = objectiveItems.filter(function (i) { return i.answered; }).length;
+    const ungradedCount = items.filter(function (i) { return i.subjective && i.answered; }).length;
     const answeredCount = items.filter(function (i) { return i.answered; }).length;
     const sectionsMap = {};
     items.forEach(function (item) {
       const label = item.chapterLabel || item.chapter;
-      if (!sectionsMap[label]) sectionsMap[label] = { name: label, count: 0, correct: 0 };
+      if (!sectionsMap[label]) sectionsMap[label] = { name: label, count: 0, objective: 0, correct: 0, ungraded: 0 };
       sectionsMap[label].count += 1;
+      if (!item.subjective) sectionsMap[label].objective += 1;
       if (item.correct) sectionsMap[label].correct += 1;
+      if (item.subjective && item.answered) sectionsMap[label].ungraded += 1;
     });
     const kind = s.paperKind || paperKind(s.preset);
     const record = {
@@ -1227,14 +1301,18 @@
       representative: Boolean(s.representative),
       sourceId: s.sourceId || null,
       date: todayString(s.startedAt),
-      score: Math.round((correctCount / items.length) * 100),
+      score: objectiveItems.length ? Math.round((objectiveCorrect / objectiveItems.length) * 100) : 0,
       total: 100,
+      objectiveScore: objectiveCorrect,
+      objectiveTotal: objectiveItems.length,
+      ungradedCount: ungradedCount,
       pass: s.pass,
       target: s.target,
       answeredCount: answeredCount,
-      correctCount: correctCount,
+      objectiveAnswered: objectiveAnswered,
+      correctCount: objectiveCorrect,
       unanswered: items.length - answeredCount,
-      accuracy: answeredCount ? Math.round((correctCount / answeredCount) * 100) : 0,
+      accuracy: objectiveAnswered ? Math.round((objectiveCorrect / objectiveAnswered) * 100) : 0,
       durationSec: durationSec,
       limitSec: limit,
       finishMode: auto ? "到时自动收卷" : "手动交卷",
@@ -1253,8 +1331,10 @@
     E.state.sessions.mock = null;
     if (s.record) {
       items.filter(function (item) { return item.answered; }).forEach(function (item) {
-        E.recordAttempt(item.qid, item.correct, {
+        E.recordAttempt(item.qid, item.subjective ? null : item.correct, {
           chosen: item.chosen,
+          answerText: item.answerText || "",
+          subjective: item.subjective,
           elapsed: item.spent || Math.round(durationSec / Math.max(1, answeredCount)),
           mode: "mock",
           sessionId: record.id
@@ -1345,17 +1425,17 @@
     runner.innerHTML =
       '<header class="runner-head"><span class="count" style="font-family:var(--f-mono);font-size:12px;color:var(--muted)">' + (isRecite ? "快速背题 · 阅读总结" : "练习完成") + "</span>" +
         '<div class="runner-progress"><span class="count">' + E.esc(s.title) + "</span></div>" +
-        '<div class="r-tools"><span class="badge ' + (s.record ? "badge-ok" : "badge-warn") + '">' + (isRecite ? "仅阅读记录" : s.record ? "已计入学习记录" : "临时测试 · 未记录") + "</span></div></header>" +
+        '<div class="r-tools"><span class="badge ' + (isRecite ? "badge-warn" : "badge-ok") + '">' + (isRecite ? "仅阅读记录" : "已计入学习记录") + "</span></div></header>" +
       '<div class="runner-body"><div class="summary-wrap"><div class="summary-hero">' +
         '<div class="eyebrow">' + (isRecite ? "阅读完成" : "本次练习") + "</div>" +
         "<h2>" + (isRecite ? "已读 " + readCount + " 题" : submitted.length ? "完成 " + submitted.length + " 题，答对 " + correct + " 题" + (ungraded.length ? "，" + ungraded.length + " 题待判" : "") : "本次没有提交作答") + "</h2>" +
-        '<p>' + (isRecite ? "快速背题只记录读到哪，不计入正确率，也不进入复习。" : s.record ? "本次作答已记入学习记录；答错和标记薄弱的题会进入复习。" : "这是临时测试：作答、错题和复习安排都不会改变。") + "</p></div>" +
+        '<p>' + (isRecite ? "快速背题只记录读到哪，不计入正确率，也不进入复习。" : "本次作答已记入学习记录；答错和标记薄弱的题会进入复习。") + "</p></div>" +
         (isRecite ? '<div class="segmented-summary"><div class="summary-cell"><b>' + readCount + "</b><span>已读题目</span></div><div class=\"summary-cell\"><b>" + (s.items.length - readCount) + "</b><span>未读</span></div><div class=\"summary-cell\"><b>" + E.minutesText(duration) + "</b><span>阅读用时</span></div></div>"
           : '<div class="segmented-summary"><div class="summary-cell"><b>' + submitted.length + " / " + s.items.length + "</b><span>已提交 / 总题</span></div>" +
             '<div class="summary-cell"><b>' + (graded.length ? Math.round((correct / graded.length) * 100) : 0) + "%</b><span>已判正确率</span></div>" +
             (ungraded.length ? '<div class="summary-cell"><b>' + ungraded.length + "</b><span>已答未判</span></div>" : '<div class="summary-cell"><b>' + skipped + "</b><span>跳过</span></div>") +
             '<div class="summary-cell"><b>' + E.minutesText(duration) + "</b><span>真实用时</span></div></div>") +
-        '<div class="row wrap" style="justify-content:space-between"><span class="tiny muted">' + (creditText(s) ? creditText(s) + " · " : "") + (s.record ? "题目按开始时的版本保存，之后改题不影响这次结果</span>" : "本次不计入学习记录，题目仍按开始时的版本判分</span>") +
+        '<div class="row wrap" style="justify-content:space-between"><span class="tiny muted">' + (creditText(s) ? creditText(s) + " · " : "") + "题目按开始时的版本保存，之后改题不影响这次结果</span>" +
           '<span class="row">' +
           (isRecite
             ? '<button class="btn btn-secondary" data-act="summary-to-practice">改为独立作答这组题</button>'
@@ -1378,18 +1458,17 @@
   /* ------------------------------------------------------------------- setup */
   function setupScopeBanks(cfg) {
     if (cfg.bankIds && cfg.bankIds.length) return cfg.bankIds;
-    return E.goalActive() ? E.goalBankIds() : E.focusScope().bankIds;
+    return E.defaultScope().bankIds;
   }
 
   function defaultPresetConfig(preset, opts) {
     opts = opts || {};
-    let bankIds = opts.bankIds ? opts.bankIds.slice() : (E.goalActive() ? E.goalBankIds() : E.focusScope().bankIds);
+    let bankIds = opts.bankIds ? opts.bankIds.slice() : E.defaultScope().bankIds;
     let qids = null;
     let count = 10;
     let order = "recommended";
     let mode = "practice";
     let feedback = "instant";
-    let record = true;
     if (preset === "today") {
       const phaseLock = E.goalActive() && E.dayDiff(E.state.goal.date) >= 0 && E.dayDiff(E.state.goal.date) <= 7;
       const rec = E.recommendedPlan(E.ui.homeBudget || (E.state.plan ? E.state.plan.budget : 45), { bankIds: bankIds }, { noNew: phaseLock });
@@ -1422,12 +1501,12 @@
       type: "all",
       difficulty: "all",
       chapterId: "all",
+      tag: "all",
       order: order,
       mode: mode,
       feedback: feedback,
       timed: false,
       minutes: 15,
-      record: record,
       planId: opts.planId || null,
       planTaskId: opts.planTaskId || null,
       taskId: opts.taskId || null,
@@ -1460,10 +1539,11 @@
           '<div class="setup-banks" role="group" aria-label="题库范围">' + bankChecks + "</div>" +
           '<div class="setup-grid" style="margin-top:12px">' +
             '<label class="field"><span class="field-label">章节</span><select class="select" id="setupChapter"><option value="all">全部章节</option></select></label>' +
+            '<label class="field"><span class="field-label">标签</span><select class="select" id="setupTag"><option value="all">全部标签</option></select></label>' +
             '<label class="field"><span class="field-label">题型</span><select class="select" id="setupType"><option value="all">全部题型</option><option value="single">单选</option><option value="multiple">多选</option><option value="judge">判断</option><option value="subjective">主观题</option></select></label>' +
             '<label class="field"><span class="field-label">难度</span><select class="select" id="setupDifficulty"><option value="all">全部难度</option><option value="简单">简单</option><option value="中等">中等</option><option value="较难">较难</option></select></label>' +
             '<label class="field"><span class="field-label">数量</span><select class="select" id="setupCount">' + Array.from(new Set([5, 10, 15, 20, 30, Math.max(1, Math.min(50, cfg.count))])).sort(function (a, b) { return a - b; }).map(function (n) { return '<option value="' + n + '"' + (n === cfg.count ? " selected" : "") + ">" + n + " 题</option>"; }).join("") + "</select></label>" +
-            '<label class="field"><span class="field-label">顺序</span><select class="select" id="setupOrder"><option value="recommended">到期 → 错题 → 薄弱 → 新题</option><option value="sequential">题库稳定顺序</option><option value="random">随机</option></select></label>' +
+            '<label class="field"><span class="field-label">顺序</span><select class="select" id="setupOrder"><option value="recommended">错题 → 薄弱 → 到期 → 新题</option><option value="sequential">题库稳定顺序</option><option value="random">随机</option></select></label>' +
           "</div></div>" +
         '<div class="setup-section"><div class="sec-label"><span>作答方式</span><span>单选和判断可直接点选</span></div>' +
           '<div class="setup-grid">' +
@@ -1472,7 +1552,6 @@
           "</div>" +
           '<label class="switch-row"><span><span class="t">限时练习</span><span class="s">只计算实际作答时间，退出会暂停</span></span><button class="switch" id="setupTimed" role="switch" aria-checked="false" aria-label="限时练习"></button></label>' +
           '<div class="row" id="setupMinutesRow" hidden><span class="tiny muted">限时</span><select class="select" id="setupMinutes" style="width:120px"><option value="10">10 分钟</option><option value="15" selected>15 分钟</option><option value="20">20 分钟</option><option value="30">30 分钟</option></select></div>' +
-          '<label class="switch-row"><span><span class="t">计入学习记录</span><span class="s">关闭后为临时测试：不记错题、不进入复习、不计正确率</span></span><button class="switch" id="setupRecord" role="switch" aria-checked="true" aria-label="计入学习记录"></button></label>' +
         "</div>" +
         '<div class="scope-summary" id="setupSummary"></div>' +
         '<div class="tiny muted" style="margin-top:8px">调整范围后会重新选题；复习类预设始终只在对应集合内选。</div>',
@@ -1498,48 +1577,61 @@
           }).join("");
           chapterSel.value = list.some(function (item) { return item.chapter.id === prev; }) ? prev : "all";
         }
+        function refreshTags() {
+          const ids = selectedBanks();
+          const tagSel = node.querySelector("#setupTag");
+          const prev = tagSel.value;
+          const tags = [];
+          E.state.questions.forEach(function (q) {
+            if (ids.length && ids.indexOf(q.bankId) === -1) return;
+            (q.tags || []).forEach(function (tag) { if (tags.indexOf(tag) === -1) tags.push(tag); });
+          });
+          tags.sort();
+          tagSel.innerHTML = '<option value="all">全部标签</option>' + tags.map(function (tag) {
+            return '<option value="' + E.esc(tag) + '">' + E.esc(tag) + "</option>";
+          }).join("");
+          tagSel.value = tags.indexOf(prev) !== -1 ? prev : "all";
+        }
         function readControls(dirty) {
           const c = cfgNow();
           c.bankIds = selectedBanks();
           c.chapterId = node.querySelector("#setupChapter").value;
+          c.tag = node.querySelector("#setupTag").value;
           c.type = node.querySelector("#setupType").value;
           c.difficulty = node.querySelector("#setupDifficulty").value;
           c.count = Number(node.querySelector("#setupCount").value);
           c.order = node.querySelector("#setupOrder").value;
           c.timed = node.querySelector("#setupTimed").getAttribute("aria-checked") === "true";
           c.minutes = Number(node.querySelector("#setupMinutes").value);
-          c.record = node.querySelector("#setupRecord").getAttribute("aria-checked") === "true";
           if (dirty) { c.locked = false; c.qids = null; }
           paintSummary();
+        }
+        function matchFilters(q) {
+          const c = cfgNow();
+          if (q.chapterId && c.chapterId && c.chapterId !== "all" && E.chapterDescendantIds([c.chapterId]).indexOf(q.chapterId) === -1) return false;
+          if (!E.matchesTypeFilter(q, c.type)) return false;
+          if (c.tag && c.tag !== "all" && (q.tags || []).indexOf(c.tag) === -1) return false;
+          if (c.difficulty && c.difficulty !== "all" && q.difficulty !== c.difficulty) return false;
+          return true;
         }
         function baseList() {
           const c = cfgNow();
           const scope = { bankIds: c.bankIds };
           if (c.preset === "due" || c.preset === "wrong" || c.preset === "weak") {
-            return E.filterSet(c.preset, { scope: scope, chapterId: c.chapterId, type: c.type, difficulty: c.difficulty });
+            return E.filterSet(c.preset, { scope: scope, chapterId: c.chapterId, tag: c.tag, type: c.type, difficulty: c.difficulty });
           }
           if (c.preset === "today") {
             const rec = E.recommendedPlan(E.ui.homeBudget || (E.state.plan ? E.state.plan.budget : 45), scope, {});
-            return rec.qids.map(function (id) { return E.qById(id); }).filter(Boolean).filter(function (q) {
-              return (c.chapterId === "all" || q.chapterId === c.chapterId) &&
-                (c.type === "all" || q.type === c.type) &&
-                (c.difficulty === "all" || q.difficulty === c.difficulty);
-            });
+            return rec.qids.map(function (id) { return E.qById(id); }).filter(Boolean).filter(matchFilters);
           }
           if (c.preset === "sequential") {
             const done = new Set((E.state.seq[c.bankIds[0]] || {}).completed || []);
             return E.orderedQuestions(c.bankIds).filter(function (q) {
-              return !E.isExcluded(q) && !done.has(q.id) &&
-                (c.chapterId === "all" || q.chapterId === c.chapterId) &&
-                (c.type === "all" || q.type === c.type) &&
-                (c.difficulty === "all" || q.difficulty === c.difficulty);
+              return !E.isExcluded(q) && !done.has(q.id) && matchFilters(q);
             });
           }
           return E.orderedQuestions(c.bankIds).filter(function (q) {
-            return !E.isExcluded(q) &&
-              (c.chapterId === "all" || q.chapterId === c.chapterId) &&
-              (c.type === "all" || q.type === c.type) &&
-              (c.difficulty === "all" || q.difficulty === c.difficulty);
+            return !E.isExcluded(q) && matchFilters(q);
           });
         }
         function ordered(list) {
@@ -1548,8 +1640,8 @@
           if (c.order === "sequential") return copy.sort(function (a, b) { return (a.order || 0) - (b.order || 0); });
           if (c.order === "random") return E.shuffle(copy);
           return copy.sort(function (a, b) {
-            const ra = E.isDue(a) ? 0 : E.isWrong(a) ? 1 : E.isWeak(a) ? 2 : E.everAttempted(a) ? 4 : 3;
-            const rb = E.isDue(b) ? 0 : E.isWrong(b) ? 1 : E.isWeak(b) ? 2 : E.everAttempted(b) ? 4 : 3;
+            const rank = function (q) { return E.isWrong(q) ? 0 : E.isWeak(q) ? 1 : E.isDue(q) ? 2 : E.everAttempted(q) ? 4 : 3; };
+            const ra = rank(a), rb = rank(b);
             if (ra !== rb) return ra - rb;
             return (a.order || 0) - (b.order || 0);
           });
@@ -1579,8 +1671,8 @@
           node.querySelector("#setupSummary").innerHTML =
             "<span>共 <b>" + items.length + "</b> 题</span><span>到期 <b>" + reasons.due + "</b></span><span>错题 <b>" + reasons.wrong + "</b></span>" +
             "<span>薄弱 <b>" + reasons.weak + "</b></span><span>新题 <b>" + reasons.new + "</b></span>" +
-            "<span>" + (c.record ? "计入学习记录" : "临时测试 · 不记录") + "</span>" +
-            "<span>" + (c.mode === "recite" ? "仅阅读" : c.feedback === "instant" ? "即时反馈" : "延迟反馈") + "</span>";
+            "<span>" + (c.mode === "recite" ? "仅阅读 · 不记录正确率" : "计入学习记录") + "</span>" +
+            "<span>" + (c.mode === "recite" ? "快速背题" : c.feedback === "instant" ? "即时反馈" : "延迟反馈") + "</span>";
           const poolSize = baseList().length;
           node.querySelector("#setupPoolNote").textContent = "范围内共 " + poolSize + " 题" + (c.preset === "due" || c.preset === "wrong" || c.preset === "weak" ? "（集合 ∩ 筛选）" : "");
           node.querySelector("#setupModeNote").textContent = c.mode === "recite" ? "快速背题只记录读到哪，不计入正确率。" : "开始后题目内容固定，之后改题库不影响本次判分。";
@@ -1610,24 +1702,19 @@
           this.setAttribute("aria-checked", String(next));
           readControls(false);
         });
-        node.querySelector("#setupRecord").addEventListener("click", function () {
-          const next = this.getAttribute("aria-checked") !== "true";
-          this.setAttribute("aria-checked", String(next));
-          readControls(false);
-        });
         node.querySelectorAll('input[name="setupBank"]').forEach(function (box) {
-          box.addEventListener("change", function () { refreshChapters(); readControls(true); });
+          box.addEventListener("change", function () { refreshChapters(); refreshTags(); readControls(true); });
         });
-        ["#setupChapter", "#setupType", "#setupDifficulty", "#setupOrder"].forEach(function (sel) {
+        ["#setupChapter", "#setupTag", "#setupType", "#setupDifficulty", "#setupOrder"].forEach(function (sel) {
           node.querySelector(sel).addEventListener("change", function () { readControls(true); });
         });
         ["#setupCount", "#setupMinutes"].forEach(function (sel) {
           node.querySelector(sel).addEventListener("change", function () { readControls(false); });
         });
         refreshChapters();
+        refreshTags();
         node.querySelector("#setupCount").value = String(cfg.count);
         node.querySelector("#setupTimed").setAttribute("aria-checked", String(cfg.timed));
-        node.querySelector("#setupRecord").setAttribute("aria-checked", String(cfg.record));
         paintSummary();
         E.ui._setup.paint = paintSummary;
         E.ui._setup.selection = selection;
@@ -1683,10 +1770,9 @@
       feedback: cfg.feedback,
       timed: cfg.timed,
       minutes: cfg.minutes,
-      record: cfg.record,
       type: cfg.type,
       difficulty: cfg.difficulty,
-      title: (E.PRESET_LABEL[cfg.preset] || "练习") + " · " + items.length + " 题" + (cfg.record ? "" : " · 临时"),
+      title: (E.PRESET_LABEL[cfg.preset] || "练习") + " · " + items.length + " 题",
       planId: cfg.planId || null,
       planTaskId: cfg.planTaskId
     });
@@ -1695,8 +1781,7 @@
   /* --------------------------------------------------------------- presets */
   function scopeForPreset(preset, opts) {
     if (opts.bankIds && opts.bankIds.length) return { bankIds: opts.bankIds.slice(), chapterIds: [], qids: opts.qids || null };
-    if (preset === "due" || preset === "wrong" || preset === "weak") return { bankIds: [], chapterIds: [], qids: null };
-    const banks = E.goalActive() ? E.goalBankIds() : E.focusScope().bankIds;
+    const banks = E.defaultScope().bankIds;
     return { bankIds: banks, chapterIds: [], qids: opts.qids || null };
   }
 
@@ -1718,7 +1803,7 @@
       return;
     }
     if (preset === "today") {
-      const banks = E.goalActive() ? E.goalBankIds() : E.focusScope().bankIds;
+      const banks = E.defaultScope().bankIds;
       const phaseLock = E.goalActive() && E.dayDiff(E.state.goal.date) >= 0 && E.dayDiff(E.state.goal.date) <= 7;
       const rec = E.recommendedPlan(E.ui.homeBudget || (E.state.plan ? E.state.plan.budget : 45), { bankIds: banks }, { noNew: phaseLock });
       const qids = opts.count ? rec.qids.slice(0, opts.count) : rec.qids;
@@ -1763,8 +1848,8 @@
     const list = E.state.questions.filter(function (q) { return q.bankId === bankId && q.chapterId === chapterId && !E.isExcluded(q); });
     if (!list.length) { E.showToast("该章节没有可用题目"); return; }
     const sorted = list.slice().sort(function (a, b) {
-      const ra = E.isDue(a) ? 0 : E.isWrong(a) ? 1 : E.isWeak(a) ? 2 : E.everAttempted(a) ? 4 : 3;
-      const rb = E.isDue(b) ? 0 : E.isWrong(b) ? 1 : E.isWeak(b) ? 2 : E.everAttempted(b) ? 4 : 3;
+      const rank = function (q) { return E.isWrong(q) ? 0 : E.isWeak(q) ? 1 : E.isDue(q) ? 2 : E.everAttempted(q) ? 4 : 3; };
+      const ra = rank(a), rb = rank(b);
       if (ra !== rb) return ra - rb;
       return (a.order || 0) - (b.order || 0);
     });
@@ -1787,8 +1872,7 @@
       title: "退出本次练习？",
       sub: s.mode === "recite" ? "阅读进度会保留，可稍后继续。" : "退出会暂停计时；已提交的作答已保存，未提交的选择也会保留。",
       size: "narrow",
-      body: '<div class="scope-summary"><span>进度 <b>' + (s.index + 1) + " / " + s.items.length + "</b></span><span>已提交 <b>" + s.items.filter(function (i) { return i.submitted; }).length + "</b></span><span>" + (s.record ? "计入学习记录" : "临时测试") + "</span></div>" +
-        (s.record ? "" : '<div class="inline-warn" style="margin-top:12px">' + E.icon("alert") + "<span>本次不计入学习记录；退出后进度仍会保留。</span></div>"),
+      body: '<div class="scope-summary"><span>进度 <b>' + (s.index + 1) + " / " + s.items.length + "</b></span><span>已提交 <b>" + s.items.filter(function (i) { return i.submitted; }).length + "</b></span><span>" + (s.mode === "recite" ? "仅记录阅读进度" : "计入学习记录") + "</span></div>",
       footer: '<button class="btn btn-ghost" data-close>继续作答</button><div class="grow"></div>' +
         '<button class="btn btn-secondary" data-act="exit-discard">放弃本次</button>' +
         '<button class="btn btn-primary" data-act="exit-save">暂存并退出</button>'
@@ -2095,6 +2179,7 @@
         break;
       }
       case "quality-check": E.qualityCheck(); break;
+      case "export-bank": exportBank(); break;
       case "quality-locate": {
         const q = E.qById(id);
         E.closeModal();
@@ -2293,7 +2378,7 @@
       case "profile-due": startPreset("due"); break;
       case "profile-chapter": startChapter(el.dataset.bank, el.dataset.chapter); break;
       case "profile-uncovered": {
-        const scope = E.goalActive() ? E.goalScope() : E.focusScope();
+        const scope = E.defaultScope();
         const list = E.nextUncovered(10, scope);
         if (!list.length) { E.showToast("当前范围已全部做过"); break; }
         startPractice({
@@ -2720,6 +2805,15 @@
         handleAction(actionEl.dataset.act, actionEl);
       }
     });
+    document.addEventListener("input", function (event) {
+      if (!event.target || event.target.id !== "mockSubjective") return;
+      const s = E.activeMock();
+      if (!s) return;
+      const item = s.items[s.index];
+      if (!item) return;
+      item.answerText = event.target.value;
+      E.save();
+    });
     document.addEventListener("keydown", onKeydown);
     document.addEventListener("keydown", function (event) {
       if ((event.key === "Enter" || event.key === " ") && event.target.matches && event.target.matches("[data-act][role=button]")) {
@@ -2774,6 +2868,9 @@
   E.startPreset = startPreset;
   E.startSingle = startSingle;
   E.startPractice = startPractice;
+  E.startMock = startMock;
+  E.mockPool = mockPool;
+  E.mockScopeBanks = mockScopeBanks;
   E.resumeMock = resumeMock;
   E.renderRunner = renderRunner;
   E.finishMock = finishMock;

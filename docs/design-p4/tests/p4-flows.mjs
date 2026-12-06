@@ -1,6 +1,7 @@
 // P4 end-to-end flows — drives the real UI in Chrome and checks that what the
-// user did is what the system recorded (plan credit, mock record toggle,
-// incomplete practice ownership, import confirm).
+// user did is what the system recorded (plan credit, mock record default ON
+// and report-only OFF, incomplete practice ownership, import confirm, and the
+// six freeze-blocker journeys).
 //
 // Usage: node docs/design-p4/tests/p4-flows.mjs [baseUrl]
 // Requires Chrome on :9222 and a static server for the repo root.
@@ -141,7 +142,7 @@ async function main() {
   check('summary prints the real credit result', /已联动完成计划任务/.test(parsed.done) && parsed.done.includes('8 / 8'), parsed.done.slice(0, 70).replace(/\n/g, ' '))
   check('summary drops the claim when no credit exists', !/已联动完成计划任务/.test(parsed.missing), parsed.missing.slice(0, 70).replace(/\n/g, ' '))
 
-  // -------------------------------------------- 2. mock credit with record off
+  // ------------------------------------ 2. mock credit with record default ON
   const mockStart = await evaluate(`(() => {
     const E = window.EE;
     E.state.plan = { start: E.TODAY, budget: 60, paused: false, days: [] };
@@ -155,9 +156,8 @@ async function main() {
     const recordDefault = record ? record.getAttribute('aria-checked') : null;
     btn.click();
     return { ok: true, id: task.id, recordDefault };
-    function __day(o){const d=new Date();d.setHours(12,0,0,0);d.setDate(d.getDate()+o);const p=n=>String(n).padStart(2,'0');return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate());}
   })()`)
-  check('plan mock starts with record off by default', mockStart.ok && mockStart.recordDefault === 'false', JSON.stringify(mockStart))
+  check('plan mock records by default (aria-checked=true)', mockStart.ok && mockStart.recordDefault === 'true', JSON.stringify(mockStart))
 
   const mockFinish = await evaluate(`(() => {
     const E = window.EE;
@@ -187,9 +187,37 @@ async function main() {
       summaryText: document.getElementById('view').innerText.slice(0, 200)
     };
   })()`)
-  check('mock record toggle off writes no attempts', mockFinish.attemptsDelta === 0, 'delta=' + mockFinish.attemptsDelta)
+  check('default mock writes the answered learning facts', mockFinish.attemptsDelta === 3, 'delta=' + mockFinish.attemptsDelta)
   check('mock still credits its plan task', mockFinish.planTaskId && mockFinish.planCredit && mockFinish.planCredit.credited === 3, JSON.stringify(mockFinish.planCredit || null))
   check('mock task status reflects partial credit', mockFinish.taskStatus === 'partial' && mockFinish.completed === 3, `${mockFinish.taskStatus} ${mockFinish.completed}`)
+
+  // 2b. Explicitly switching recording OFF keeps the report and writes no facts.
+  const mockOff = await evaluate(`(() => {
+    const E = window.EE;
+    E.openMockConfig('custom');
+    const sw = document.getElementById('mockRecord');
+    const before = sw ? sw.getAttribute('aria-checked') : null;
+    if (sw) sw.click();
+    const after = sw ? sw.getAttribute('aria-checked') : null;
+    const btn = document.querySelector('[data-act="mock-confirm-start"]');
+    if (btn) btn.click();
+    const s = E.state.sessions.mock;
+    if (!s) return { ok: false, before, after };
+    const attemptsBefore = Object.keys(E.state.records).reduce((n,k)=>n+(E.state.records[k].attempts||[]).length,0);
+    for (let i = 0; i < 3 && i < s.items.length; i++) {
+      s.index = i;
+      const item = s.items[i];
+      item.chosen = [item.answer[0] || 'A'];
+      item.spent = 20;
+    }
+    s.index = 0;
+    E.finishMock(false);
+    const rec = E.state.mockHistory[0];
+    const attemptsAfter = Object.keys(E.state.records).reduce((n,k)=>n+(E.state.records[k].attempts||[]).length,0);
+    return { ok: true, before, after, recorded: rec.recorded, delta: attemptsAfter - attemptsBefore, report: Boolean(E.ui.reportId) };
+  })()`)
+  check('mock recording can be switched OFF', mockOff.ok && mockOff.before === 'true' && mockOff.after === 'false', JSON.stringify({ before: mockOff.before, after: mockOff.after }))
+  check('report-only mock writes no attempts but keeps its report', mockOff.delta === 0 && mockOff.recorded === false && mockOff.report === true, JSON.stringify(mockOff))
 
   // ------------------------------------- 3. abandoned practice keeps submitted
   const abandoned = await evaluate(`(() => {
@@ -265,6 +293,163 @@ async function main() {
   })()`)
   check('import writes only valid questions', imported.count === 1, JSON.stringify(imported))
   check('imported question gets unique id, chapter, order', imported.idUnique && imported.chapterOk && imported.orderOk)
+
+  // ============================================================ journeys A–F
+
+  // A. No goal: every default surface reads all three banks.
+  const journeyA = await evaluate(`(() => {
+    const E = window.EE;
+    E.state.goal.enabled = false;
+    E.state.plan = null;
+    E.navigate('home');
+    const homeText = document.getElementById('view').innerText;
+    const stats = E.overallStats(E.defaultScope());
+    const rec = E.recommendedPlan(45);
+    const mockBanks = E.mockScopeBanks().slice().sort();
+    const allBanks = E.state.banks.map(b => b.id).sort();
+    const profileAll = E.scopeQuestions(E.defaultScope()).length === E.accessibleQuestions().length;
+    return {
+      statsTotal: stats.total, allQuestions: E.accessibleQuestions().length,
+      recBanks: rec.scope.bankIds.length, mockSame: JSON.stringify(mockBanks) === JSON.stringify(allBanks),
+      homeMentionsAll: homeText.indexOf('全部题库') !== -1, profileAll,
+      focusLocal: E.focusScope() && E.focusScope().bankIds.length === 1
+    };
+  })()`)
+  check('A. no goal: stats use all banks', journeyA.statsTotal === journeyA.allQuestions && journeyA.profileAll, JSON.stringify(journeyA))
+  check('A. no goal: recommendation + mock default to all banks', journeyA.recBanks === 0 && journeyA.mockSame, JSON.stringify({ recBanks: journeyA.recBanks, mockSame: journeyA.mockSame }))
+  check('A. focusScope stays a local browsing scope', journeyA.focusLocal === true)
+
+  // B. ESSAY: answered → ungraded → self-assess not mastered → not a formal wrong,
+  //    and objective accuracy does not move.
+  const journeyB = await evaluate(`(() => {
+    const E = window.EE;
+    const before = E.overallStats(E.defaultScope());
+    E.startSingle('q144');
+    const area = document.getElementById('subjectiveText');
+    area.value = '先确认现场安全，再呼救、止血并等待专业救援。';
+    area.dispatchEvent(new Event('input', { bubbles: true }));
+    const submit = document.querySelector('[data-act="runner-submit"]');
+    if (submit) submit.click();
+    const at = E.rec('q144').attempts[E.rec('q144').attempts.length - 1];
+    const ungraded = at && at.graded === false && at.correct === null && at.evaluator === null;
+    const answered = at && at.answerText.length > 0;
+    const wrongBefore = Boolean(E.rec('q144').wrong);
+    const evalBtn = document.querySelector('[data-act="self-eval"][data-correct="0"]');
+    if (evalBtn) evalBtn.click();
+    const self = E.rec('q144').attempts[E.rec('q144').attempts.length - 1];
+    const after = E.overallStats(E.defaultScope());
+    const feedback = document.querySelector('.runner').innerText;
+    return {
+      ungraded, answered, wrongBefore,
+      selfAssessment: self && self.selfAssessment, selfWeak: self && self.selfWeak,
+      graded: self && self.graded, correct: self && self.correct,
+      wrongAfter: Boolean(E.rec('q144').wrong),
+      accuracySame: before.graded === after.graded && before.correct === after.correct,
+      feedbackShowsUnjudged: feedback.indexOf('已答未判') !== -1 || feedback.indexOf('自评：未掌握') !== -1
+    };
+  })()`)
+  check('B. essay submit records answered but ungraded', journeyB.answered && journeyB.ungraded, JSON.stringify(journeyB))
+  check('B. self-assessment is independent and never becomes wrong', journeyB.selfAssessment === 'not_mastered' && journeyB.selfWeak === true && journeyB.graded === false && journeyB.correct === null && journeyB.wrongAfter === false, JSON.stringify({ self: journeyB.selfAssessment, graded: journeyB.graded, wrong: journeyB.wrongAfter }))
+  check('B. objective accuracy is unchanged by a subjective answer', journeyB.accuracySame === true)
+  await evaluate(`(() => { const E = window.EE; const s = E.currentSession(); if (s) { E.state.sessions.practice = E.state.sessions.practice.filter(x => x.id !== s.id); E.ui.runnerSessionId = null; E.ui.summarySession = null; } return true; })()`)
+
+  // C. Practice A active → starting Practice B offers continue / end-and-new / cancel.
+  const journeyC = await evaluate(`(() => {
+    const E = window.EE;
+    const cfg = (qid, title) => ({ preset: 'custom', mode: 'practice', scope: { bankIds: ['b-gaochu'], chapterIds: [], qids: [qid] }, items: [Object.assign(EasyExamData.snapshotOf(E.qById(qid)), { chosen: [], submitted: false, correct: null, graded: false, answerText: '', selfEval: null, elapsed: 0, visitAccum: 0, flagged: false, skipped: false, rated: null })], feedback: 'instant', title: title });
+    E.startPractice(cfg('q1', '练习 A'));
+    const a = E.practiceSessions()[0];
+    E.startPractice(cfg('q2', '练习 B'));
+    const modal = document.getElementById('modal');
+    const html = modal.innerHTML;
+    const offered = modal.open && html.indexOf('继续上次，还是结束并新建？') !== -1 &&
+      Boolean(modal.querySelector('[data-act="conflict-resume"]')) &&
+      Boolean(modal.querySelector('[data-act="conflict-new"]')) &&
+      html.indexOf('取消') !== -1;
+    const stillOne = E.practiceSessions().length === 1;
+    E.closeModal();
+    E.ui._pendingConfig = null;
+    E.startMock('quick', null, false);
+    const coexists = Boolean(E.activeMock()) && E.practiceSessions().length === 1;
+    E.state.sessions.mock = null;
+    E.startPractice(Object.assign(cfg('q3', '练习 C'), { force: true }));
+    const replaced = E.practiceSessions().length === 1 && E.practiceSessions()[0].title === '练习 C';
+    E.state.sessions.practice = [];
+    E.ui.runnerSessionId = null;
+    E.renderView();
+    return { offered, stillOne, coexists, replaced, aId: a && a.id };
+  })()`)
+  check('C. any active practice triggers continue / end-and-new / cancel', journeyC.offered && journeyC.stillOne, JSON.stringify(journeyC))
+  check('C. practice and mock may run at the same time', journeyC.coexists === true)
+  check('C. ending the old practice leaves exactly one new session', journeyC.replaced === true)
+
+  // D. A card due in three days enters a 7-day plan only on/after that date.
+  const journeyD = await evaluate(`(() => {
+    const E = window.EE;
+    E.state.goal.enabled = true;
+    E.state.goal.bankIds = ['b-gaochu'];
+    E.state.goal.date = E.shift(7);
+    E.state.plan = { planId: 'p-jd', revision: 1, start: E.TODAY, budget: 60, paused: false, days: [] };
+    E.rec('q1').card = { stability: 1, difficulty: 5, due: E.shift(3), reps: 0, lapses: 0, lastReview: E.TODAY, lastRating: 'again' };
+    E.rec('q1').excluded = false;
+    E.ensurePlan();
+    const dueTasks = E.allTasks().filter(t => t.reason === 'due' && (t.qids || []).indexOf('q1') !== -1);
+    const dates = dueTasks.map(t => t.date).sort();
+    const first = dates[0];
+    const early = E.candidateSets({ bankIds: ['b-gaochu'], chapterIds: [], qids: null }, E.shift(1)).due.some(q => q.id === 'q1');
+    return { dates, first, dueDay3: first === E.shift(3), early, count: dates.length };
+  })()`)
+  check('D. future due enters the plan only from its due date', journeyD.dueDay3 && !journeyD.early, JSON.stringify(journeyD))
+
+  // E. MEMBER can read / practice / export, cannot edit / import / manage members.
+  const journeyE = await evaluate(`(() => {
+    const E = window.EE;
+    E.state.previewRole = 'viewer';
+    E.ui.bankId = 'b-gaochu';
+    E.ui.bankTab = 'questions';
+    E.navigate('bank');
+    const exportBtn = document.querySelector('[data-act="export-bank"]');
+    const importBtn = document.querySelector('[data-act="open-import"]');
+    const newBtn = document.querySelector('[data-act="new-question"]');
+    const can = { read: E.can('read'), practice: E.can('practice'), export: E.can('export'), edit: E.can('edit'), import: E.can('import'), manage: E.can('manage-members') };
+    if (exportBtn) exportBtn.click();
+    const toast = document.getElementById('toast').textContent;
+    E.state.previewRole = 'owner';
+    return { can, exportBtn: Boolean(exportBtn) && !exportBtn.disabled, importDisabled: Boolean(importBtn && importBtn.disabled), newDisabled: Boolean(newBtn && newBtn.disabled), toast };
+  })()`)
+  check('E. MEMBER can read, practice and export', journeyE.can.read && journeyE.can.practice && journeyE.can.export && journeyE.exportBtn && /已导出/.test(journeyE.toast), JSON.stringify(journeyE.can) + ' toast=' + journeyE.toast)
+  check('E. MEMBER cannot edit, import or manage members', !journeyE.can.edit && !journeyE.can.import && !journeyE.can.manage && journeyE.importDisabled && journeyE.newDisabled, JSON.stringify(journeyE.can))
+
+  // F. fixed A=80, quick A=100, custom A=90, fixed A+B=85 → trend uses fixed A only.
+  const journeyF = await evaluate(`(() => {
+    const E = window.EE;
+    E.state.goal.enabled = true;
+    E.state.goal.bankIds = ['b-gaochu'];
+    E.state.goal.date = E.shift(20);
+    const mk = (id, kind, score, banks, counts) => ({ id, kind, kindLabel: kind, score, bankId: banks.length === 1 ? banks[0] : null, bankIds: banks, date: E.TODAY, countsForTrend: counts, representative: counts, snapshotFrozen: true, items: [], sections: [] });
+    E.state.mockHistory = [
+      mk('m-quick', 'quick', 100, ['b-gaochu'], false),
+      mk('m-custom', 'custom', 90, ['b-gaochu'], false),
+      mk('m-ab', 'fixed', 85, ['b-gaochu', 'b-dianya'], true),
+      mk('m-a', 'fixed', 80, ['b-gaochu'], true)
+    ];
+    E.navigate('home');
+    const home = document.getElementById('view').innerText;
+    E.navigate('mock');
+    const mockStats = document.querySelector('.stat-strip').innerText;
+    const mockHistory = document.querySelector('.history-table').innerText;
+    return {
+      home80: home.indexOf('80') !== -1,
+      homeNoQuick100: home.indexOf('快速 100') === -1 && home.indexOf('最近基础模拟 100') === -1,
+      mockSingleRun: mockStats.indexOf('1 次') !== -1,
+      mockQuickSeparate: mockStats.indexOf('单独记录，不并入趋势') !== -1,
+      mockNoAb85: mockStats.indexOf('85') === -1,
+      historyKeepsAll: ['80', '85', '90', '100'].every((s) => mockHistory.indexOf(s) !== -1)
+    };
+  })()`)
+  check('F. official trend uses only fixed A=80', journeyF.home80 && journeyF.mockSingleRun, JSON.stringify(journeyF))
+  check('F. quick 100, custom 90 and fixed A+B 85 stay out of it', journeyF.homeNoQuick100 && journeyF.mockQuickSeparate && journeyF.mockNoAb85, JSON.stringify(journeyF))
+  check('F. every saved report is still listed in history', journeyF.historyKeepsAll, JSON.stringify(journeyF))
 
   check('no runtime exceptions across flows', errors.length === 0, errors.slice(0, 3).join(' | '))
   ws.close()

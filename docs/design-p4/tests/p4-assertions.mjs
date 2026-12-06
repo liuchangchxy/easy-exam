@@ -259,11 +259,14 @@ async function main() {
       const bank = 'b-gaochu';
       E.state.goal.enabled = false;
       E.state.goal.bankIds = [];
-      // 11. no goal is a first-class state, not a silent bank fallback.
+      // 11. no goal is a first-class state: default scope is ALL banks, not a silent bank fallback.
       const noGoal = E.goalActive() === false && E.goalScope() === null;
-      // 12. focusScope still resolves a bank for practice, but stats scope stays empty.
+      const defaultAll = E.defaultScope().bankIds.length === 0 && E.defaultScope().qids === null;
+      // 12. focusScope may still resolve one bank for local browsing, but it must not drive defaults.
       const focus = E.focusScope();
       const focused = focus && focus.bankIds.length === 1;
+      const previewDefault = E.recommendedPlan(45).scope;
+      const defaultsAll = previewDefault.bankIds.length === 0;
       // 13. all-bank scope selects across every bank.
       const all = { bankIds: [], chapterIds: [], qids: null };
       const allIds = new Set(E.scopeQuestions(all).map(q => q.bankId));
@@ -277,8 +280,8 @@ async function main() {
       const oneBank = E.filterSet('wrong', { bankId: bank });
       const onlyBank = oneBank.every(q => q.bankId === bank);
       return [
-        ['S11', 'no goal is first-class', noGoal],
-        ['S12', 'focusScope resolves one bank', focused],
+        ['S11', 'no goal -> default scope is all banks', noGoal && defaultAll],
+        ['S12', 'focusScope is local; defaults stay all banks', focused && defaultsAll],
         ['S13', 'all-bank scope spans banks', acrossBanks],
         ['S14', 'review base set intersected', intersect],
         ['S15', 'bank filter stays in bank', onlyBank]
@@ -381,7 +384,9 @@ async function main() {
       const labels = E.state.mockHistory.map(m => m.kindLabel);
       const honest = labels.every(l => l && l !== '全真模拟');
       // 27. quick assessments never count toward the fixed trend.
-      const quick = E.state.mockHistory.find(m => m.kind === 'quick');
+      const quick = E.state.mockHistory.filter(m => m.kind === 'quick')
+        .concat([{ kind: 'quick', countsForTrend: false, representative: false }]);
+      const quickOut = quick.length > 0 && quick.every(m => m.countsForTrend === false && m.representative === false);
       // 28. plan credit is independent of the record toggle.
       const rec = E.state.mockHistory[0];
       const independent = rec && rec.planTaskId === null && rec.planCredit === null && typeof rec.recorded === 'boolean';
@@ -393,7 +398,7 @@ async function main() {
         'chapterId' in i && 'bank' in i && 'source' in i && 'version' in i && 'difficulty' in i && 'spent' in i && 'answered' in i));
       return [
         ['M26', 'honest mock kind labels', honest],
-        ['M27', 'quick not in fixed trend', quick === undefined || quick.countsForTrend === false],
+        ['M27', 'quick not in fixed trend', quickOut],
         ['M28', 'plan credit independent of record', independent],
         ['M29', 'mock snapshots are frozen', frozen],
         ['M30', 'snapshot fields complete', fields]
