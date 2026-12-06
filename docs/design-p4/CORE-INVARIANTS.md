@@ -30,23 +30,27 @@
 
 ---
 
-## I2 QuestionVersion / Attempt / LearningState 分离
+## I2 QuestionVersion / Attempt 历史事实 / CurrentAdjudication / LearningState 分离
 
 **规则**
 
-- `QuestionVersion` 保存完整语义快照；历史 `Attempt` 的 `chosen` / `answerText` / `answerAt` / `qVersion` 不可变。
-- `LearningState`（错题、薄弱、卡片、到期、排除）是由 Attempt 推导的当前状态，可显式重算；重算不改写历史报告。
-- 题目内容编辑产生新版本；只改章节、难度、标签等元数据不升版本。
+- `QuestionVersion` 保存完整语义快照；题目内容编辑产生新版本，只改章节、难度、标签等元数据不升版本。
+- `Attempt` 是**永久不可变的历史事实**：`chosen` / `answerText` / `answerAt` / `submittedAt` / `qVersion` / `correctnessAtTime` / `scoreRatioAtTime` / `evaluatorAtTime` / `cardSnapshotBeforeAttempt` 一旦写入，不因题目改版、当前判定或学习状态重算而改变。
+- `CurrentAdjudication` 是**可重算的当前解释**：记录某次历史 `Attempt` 在最新题目版本下应如何解释；它独立存储，不覆盖 `Attempt.correctnessAtTime`。
+- `LearningState`（错题、薄弱、卡片、到期、排除）是当前状态，可由 `CurrentAdjudication` 显式重算；重算不改写历史 `Attempt` 与历史报告。
+- `Historical Report`（练习历史、模考报告）是**永久不可变的历史事实**，不因改题或当前状态更新而重算。
 
 **禁止**
 
-- 用当前题目内容解释历史作答。
-- 关闭或归档题目时删除历史 Attempt 或历史报告。
+- 用当前题目内容覆盖历史 `Attempt` 的当时判定（如 `attempt.correct = next`）。
+- 把“重判历史作答”当作产品概念；正式能力是「按新答案更新当前学习状态」。
+- 关闭或归档题目时删除历史 `Attempt` 或历史报告。
 - 用“掌握”单一布尔值代替作答、错题、薄弱、卡片、排除等独立状态。
 
 **验收信号**
 
 - 改题后旧报告仍按旧 `qVersion` 展示；新旧作答各自带自己的版本号。
+- 改答案并更新当前学习状态后：历史 `Attempt` 与历史报告逐字段不变，`CurrentAdjudication` 记录新解释，当前错题状态按新解释变化。
 
 ---
 

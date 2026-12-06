@@ -1,8 +1,8 @@
-// EasyExam P4 closure — 48 fact-based checks (C1–C48).
+// EasyExam P4 closure — 51 fact-based checks (C1–C51).
 //
 // Groups: Plan 1–9, QuestionVersion 10–16, Time 17–19,
 //         Scope/Mock 20–21, Permission/Capability 22–34,
-//         Freeze blockers 35–48.
+//         Freeze blockers 35–51.
 //
 // Runs against the real prototype in Chrome via CDP (no Playwright, no build).
 // Each case starts from the shipped seed state, then reads/writes the same
@@ -578,21 +578,27 @@ async function main() {
     const out = await evaluate(`(() => {
       const E = window.EE;
       const q = E.qById('q1');
-      const at = E.recordAttempt('q1', true, { chosen: ['B'], elapsed: 20, mode: 'practice', sessionId: 'sess-c16' });
+      q.answer = ['A'];
+      const at = E.recordAttempt('q1', false, { chosen: ['B'], elapsed: 20, mode: 'practice', sessionId: 'sess-c16' });
       const chosenBefore = at.chosen.slice();
       const qVersionBefore = at.qVersion;
       const answerAtBefore = JSON.stringify(at.answerAt);
+      const correctBefore = at.correct;
       const modalA = __p4.editor(q, { answers: ['A'], regrade: false });
       E.saveQuestion(modalA, 'q1');
-      const untouched = at.correct === true && !at.regrade && q.answer.join('') === 'A';
-      const modalB = __p4.editor(q, { answers: ['A'], regrade: true, fsrs: true });
+      const untouched = at.correct === correctBefore && !E.currentAdjudication(at.id) && q.answer.join('') === 'A';
+      const modalB = __p4.editor(q, { answers: ['B'], regrade: true, fsrs: false });
       E.saveQuestion(modalB, 'q1');
-      const judged = at.correct === false && at.regrade && at.regrade.length === 1 &&
-        at.regrade[0].priorCorrect === true && at.chosen.join('') === chosenBefore.join('') &&
-        at.qVersion === qVersionBefore && JSON.stringify(at.answerAt) === answerAtBefore &&
-        E.state.regrades.length === 1 && E.state.regrades[0].fsrsReplayed === false;
-      return ['C16', 'regrade is opt-in; original attempt facts stay frozen', untouched && judged,
-        'untouched=' + untouched + ' judged=' + judged + ' fsrs=' + (E.state.regrades[0] || {}).fsrsReplayed];
+      const adj = E.currentAdjudication(at.id);
+      const frozen = at.correct === correctBefore && at.correctnessAtTime === correctBefore &&
+        at.chosen.join('') === chosenBefore.join('') && at.qVersion === qVersionBefore &&
+        JSON.stringify(at.answerAt) === answerAtBefore;
+      const adjudicated = Boolean(adj) && adj.currentCorrectness === true &&
+        adj.basedOnQuestionVersion === q.version && adj.previousCorrectnessAtTime === false &&
+        E.currentCorrectnessOf(at) === true;
+      const wrongCleared = E.rec('q1').wrong === false;
+      return ['C16', 'current adjudication never rewrites historical facts', untouched && frozen && adjudicated && wrongCleared,
+        'untouched=' + untouched + ' frozen=' + frozen + ' adj=' + adjudicated + ' wrong=' + E.rec('q1').wrong];
     })()`)
     record(...out)
   }
@@ -959,9 +965,9 @@ async function main() {
       const hasRegrade = Boolean(modal.querySelector('#edRegrade'));
       const hasFsrs = Boolean(modal.querySelector('#edRegradeFsrs'));
       const copy = modal.innerHTML.indexOf('默认不勾选') !== -1 &&
-        modal.innerHTML.indexOf('练习历史、模考报告和原始作答时间都不改') !== -1;
+        modal.innerHTML.indexOf('历史成绩与原判定不会改变') !== -1;
       E.closeModal();
-      return ['C33', 'editor exposes explicit regrade / FSRS decision', hasRegrade && hasFsrs && copy,
+      return ['C33', 'editor exposes explicit current-learning update / FSRS decision', hasRegrade && hasFsrs && copy,
         'regrade=' + hasRegrade + ' fsrs=' + hasFsrs + ' copy=' + copy];
     })()`)
     record(...out)
@@ -1096,18 +1102,18 @@ async function main() {
       const r = E.rec('q1');
       r.card = Object.assign({}, base);
       r.attempts = [
-        { id: 'a1', qid: 'q1', chosen: ['B'], answer: ['B'], correct: true, graded: true, subjective: false, cardBase: Object.assign({}, base), qVersion: E.qById('q1').version, elapsed: 10 },
-        { id: 'a2', qid: 'q1', chosen: ['A'], answer: ['B'], correct: false, graded: true, subjective: false, cardBase: Object.assign({}, base), qVersion: E.qById('q1').version, elapsed: 10 }
+        { id: 'a1', qid: 'q1', chosen: ['B'], answer: ['B'], correct: true, graded: true, subjective: false, cardBase: Object.assign({}, base), date: E.shift(-9), at: 1, qVersion: E.qById('q1').version, elapsed: 10 },
+        { id: 'a2', qid: 'q1', chosen: ['A'], answer: ['B'], correct: false, graded: true, subjective: false, cardBase: Object.assign({}, base), date: E.shift(-7), at: 2, qVersion: E.qById('q1').version, elapsed: 10 }
       ];
       const res = E.regradeQuestion('q1', { applyReview: true });
       const sequential = res.fsrsReplayed === true && r.card.reps === 1 && r.card.lapses === 1;
-      r.attempts = [{ id: 'a3', qid: 'q1', chosen: ['B'], answer: ['B'], correct: true, graded: true, subjective: false, elapsed: 5 }];
+      r.attempts = [{ id: 'a3', qid: 'q1', chosen: ['B'], answer: ['B'], correct: true, graded: true, subjective: false, date: E.shift(-1), at: 3, elapsed: 5 }];
       r.card = { stability: 2, difficulty: 4, due: E.TODAY, reps: 3, lapses: 1, lastReview: E.TODAY };
       const before = JSON.stringify(r.card);
       const res2 = E.regradeQuestion('q1', { applyReview: true });
-      const refused = res2.fsrsReplayed === false && JSON.stringify(r.card) === before;
+      const refused = res2.fsrsReplayed === false && res2.fsrsRefusedReason === 'missing_card_snapshot' && JSON.stringify(r.card) === before;
       return ['C39', 'FSRS replay is sequential and requires a full snapshot', sequential && refused,
-        'sequential=' + sequential + ' reps=' + r.card.reps + ' refused=' + refused];
+        'sequential=' + sequential + ' reps=' + r.card.reps + ' refused=' + refused + ' reason=' + res2.fsrsRefusedReason];
     })()`)
     record(...out)
   }
@@ -1280,6 +1286,69 @@ async function main() {
       const coexists = Boolean(E.activeMock()) && E.practiceSessions().length === 1;
       return ['C48', 'any active practice conflicts; practice and mock may coexist', conflict && oneOnly && resume && endNew && coexists,
         'conflict=' + conflict + ' oneOnly=' + oneOnly + ' coexists=' + coexists];
+    })()`)
+    record(...out)
+  }
+
+  {
+    await goto()
+    const out = await evaluate(`(() => {
+      const E = window.EE;
+      const q = E.qById('q1');
+      q.answer = ['A'];
+      const at = E.recordAttempt('q1', false, { chosen: ['B'], mode: 'practice', sessionId: 'sess-c49' });
+      E.state.practiceHistory.unshift({ id: 'h-c49', title: 'C49', date: E.TODAY, status: 'done', total: 1, correct: 0, answered: 1, seconds: 60, scopeLabel: '测试', planId: null, planTaskId: null, items: [{ qid: 'q1', chosen: ['B'], correct: false, qVersion: at.qVersion, answer: ['A'] }] });
+      const before = JSON.stringify(E.state.practiceHistory[0]);
+      const modal = __p4.editor(q, { answers: ['B'], regrade: true });
+      E.saveQuestion(modal, 'q1');
+      const after = JSON.stringify(E.state.practiceHistory[0]);
+      const adj = E.currentAdjudication(at.id);
+      const pass = before === after && Boolean(adj) && adj.currentCorrectness === true && at.correct === false;
+      return ['C49', 'historical practice report stays identical after current learning update', pass,
+        'identical=' + (before === after) + ' historical=' + at.correct + ' current=' + (adj ? adj.currentCorrectness : 'none')];
+    })()`)
+    record(...out)
+  }
+
+  {
+    await goto()
+    const out = await evaluate(`(() => {
+      const E = window.EE;
+      const q = E.qById('q1');
+      const answer = (q.answer || []).slice();
+      const other = answer[0] === 'A' ? 'B' : 'A';
+      const base = { stability: 2, difficulty: 5, due: E.shift(-30), reps: 0, lapses: 0, lastReview: E.shift(-30), lastRating: 'again' };
+      const mk = (id, date, at, correct) => ({ id: id, qid: 'q1', chosen: correct ? answer.slice() : [other], correct: correct, graded: true, subjective: false, cardBase: Object.assign({}, base), date: date, at: at, qVersion: q.version, elapsed: 10 });
+      const r = E.rec('q1');
+      r.attempts = [mk('d1', E.shift(-30), 1, true), mk('d2', E.shift(-15), 2, false), mk('d3', E.shift(-5), 3, true)];
+      const res = E.regradeQuestion('q1', { applyReview: true });
+      const real = JSON.stringify(r.card);
+      const realLast = r.card && r.card.lastReview;
+      const r2 = E.rec('q1');
+      r2.attempts = [mk('t1', E.TODAY, 1, true), mk('t2', E.TODAY, 2, false), mk('t3', E.TODAY, 3, true)];
+      const res2 = E.regradeQuestion('q1', { applyReview: true });
+      const today = JSON.stringify(r2.card);
+      const pass = res.fsrsReplayed === true && res2.fsrsReplayed === true && realLast === E.shift(-5) && real !== today;
+      return ['C50', 'FSRS replay uses real attempt dates, not TODAY', pass,
+        'lastReview=' + realLast + ' expected=' + E.shift(-5) + ' differsFromTodayReplay=' + (real !== today)];
+    })()`)
+    record(...out)
+  }
+
+  {
+    await goto()
+    const out = await evaluate(`(() => {
+      const E = window.EE;
+      const q = E.qById('q1');
+      const base = { stability: 2, difficulty: 4, due: E.TODAY, reps: 3, lapses: 1, lastReview: E.TODAY };
+      const r = E.rec('q1');
+      r.card = Object.assign({}, base);
+      r.attempts = [{ id: 'm1', qid: 'q1', chosen: (q.answer || []).slice(), correct: true, graded: true, subjective: false, cardBase: Object.assign({}, base), at: 1, qVersion: q.version, elapsed: 5 }];
+      const before = JSON.stringify(r.card);
+      const res = E.regradeQuestion('q1', { applyReview: true });
+      const pass = res.fsrsReplayed === false && res.fsrsRefusedReason === 'missing_attempt_time' && JSON.stringify(r.card) === before;
+      return ['C51', 'FSRS replay is refused when an attempt has no real time', pass,
+        'replayed=' + res.fsrsReplayed + ' reason=' + res.fsrsRefusedReason + ' cardUnchanged=' + (JSON.stringify(r.card) === before)];
     })()`)
     record(...out)
   }

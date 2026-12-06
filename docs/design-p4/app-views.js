@@ -655,10 +655,10 @@
             '<button class="btn btn-ghost btn-sm" data-act="restore-version" data-id="' + qid + '" data-version="' + v.version + '">恢复此版本</button></div>';
         }).join("") + "</details>" : "");
     const regradeBlock = (qid && hasObjectiveAttempts)
-      ? '<div class="editor-regrade"><div class="tiny muted">这道题已有历史作答。改题干、选项或答案后，可以决定是否重判：</div>' +
-        '<label class="check-line"><input type="checkbox" id="edRegrade"> 按新答案重判已有客观作答（默认不勾选）</label>' +
-        '<label class="check-line"><input type="checkbox" id="edRegradeFsrs"> 同时按新的对错重算复习安排（需要完整卡片快照）</label>' +
-        '<div class="tiny muted">不勾选时只影响之后的作答；练习历史、模考报告和原始作答时间都不改。</div></div>'
+      ? '<div class="editor-regrade"><div class="tiny muted">这道题已有历史作答。改题干、选项或答案后，可以决定是否按新答案更新当前学习状态：</div>' +
+        '<label class="check-line"><input type="checkbox" id="edRegrade"> 按新答案更新当前学习状态（默认不勾选）</label>' +
+        '<label class="check-line"><input type="checkbox" id="edRegradeFsrs"> 同时重新计算 FSRS 复习安排（需要每条历史作答的完整快照与真实时间）</label>' +
+        '<div class="tiny muted">历史成绩与原判定不会改变；只根据新答案更新当前错题和复习状态。</div></div>'
       : "";
     E.showModalContent({
       title: isNew ? "新建题目" : draft ? "继续编辑草稿" : "编辑题目",
@@ -782,7 +782,10 @@
       const fromRunner = E.ui._editFromRunner === qid;
       E.ui._editFromRunner = null;
       E.saveNow(); E.closeModal(); renderBank();
-      const regradeText = regraded ? "；重判 " + regraded.evaluated + " 条，改变 " + regraded.changed + " 条" : "；历史记录未重判";
+      const regradeText = regraded
+        ? "；已按新答案更新当前学习状态 " + regraded.evaluated + " 条，改变 " + regraded.changed + " 条" +
+          (doFsrs && !regraded.fsrsReplayed ? "；因历史复习快照或作答时间不完整，未重新计算 FSRS" : "")
+        : "；历史记录未改";
       if (fromRunner) {
         E.showToast("已保存题目；本轮仍按开题时的版本显示，下一轮生效" + regradeText);
         E.renderRunner();

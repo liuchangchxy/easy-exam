@@ -118,12 +118,13 @@ tests/p4-contract-rules.json  七条机器可读的产品合同值（供静态�
 - 成员列表只展示本机演示数据，不提供看起来能改、实际无效的角色下拉框。正式产品角色为 ADMIN（所有者）/ EDITOR（编辑者）/ MEMBER（成员），由服务端判定；MEMBER 可读、可练习、可复习、可模考、**可导出**，但不能编辑内容、导入、管理成员、删除题库或转移所有权。导出是读操作，任何有访问权的角色都能导出。
 - 「本机权限预览」可以切换所有者 / 编辑者 / 成员（只读），并立即禁用或放行编辑、导入、版本恢复与成员管理入口；它只影响当前界面，不修改演示成员，也不冒充正式权限。只读预览下题库页会显示明确说明。
 
-### 题目版本与重判
+### 题目版本与当前学习状态
 
 - 每次实质内容修改保存完整版本快照：题干、题型、子类型、选项、答案、解析、材料、配图、评分要点、难度、题库、章节、标签、来源。只改章节、难度或标签不升版本。
 - 恢复旧版本会把旧版本的完整语义复制为**新版本**，不删除中间版本，也不改写历史作答；主观题 / 填空题允许以空选项、空答案恢复。
-- 改题干、选项或答案时，如果题目已有客观历史作答，编辑框会显示「是否按新答案重判」选项，默认不勾选；可以另外选择是否按新对错重算复习安排。不勾选时只影响之后的作答，练习历史、模考报告和原始作答时间都不变。
-- 重判只改变当前对错与复习状态，并在每条被重判的作答上追加记录；原选择、提交时间、作答版本保持不变。
+- `Attempt` 是永久不可变的历史事实：当时选了什么、用哪个版本、当时按什么答案判、当时结果是什么，都不因后续改题而改变；练习历史与模考报告同样不可变。
+- 改题干、选项或答案时，如果题目已有客观历史作答，编辑框会显示「按新答案更新当前学习状态」选项，默认不勾选；可以另外选择是否重新计算 FSRS。它只写入独立的 `CurrentAdjudication` 并据此更新当前错题 / 复习状态，历史成绩与原判定不变。
+- FSRS 重算按每条历史作答的真实日期顺序回放；缺少任何一条卡片快照或作答时间时拒绝重算，只更新当前错题状态。
 
 ## 演示数据与规则
 
@@ -201,9 +202,9 @@ tests/p4-contract-rules.json  七条机器可读的产品合同值（供静态�
 
 | 测试 | 命令 | 结果 |
 | --- | --- | --- |
-| 11 条静态合同一致性（CORE / SPEC / DOMAIN / CAPABILITY / 运行时代码 / `p4-contract-rules.json`，无需浏览器） | `node docs/design-p4/tests/p4-contract.mjs` | 11 / 11 通过 |
+| 13 条静态合同一致性（CORE / SPEC / DOMAIN / CAPABILITY / 运行时代码 / `p4-contract-rules.json`，无需浏览器） | `node docs/design-p4/tests/p4-contract.mjs` | 13 / 13 通过 |
 | 35 条跨状态断言（计划 / 范围 / 历史 / 导入 / 模考 / 新交互） | `node docs/design-p4/tests/p4-assertions.mjs` | 35 / 35 通过 |
-| 48 条收口回归（Plan 1–9 / QuestionVersion 10–16 / Time 17–19 / Scope·Mock 20–21 / Permission·Capability 22–34 / Freeze blockers 35–48） | `node docs/design-p4/tests/p4-closure.mjs` | 48 / 48 通过 |
+| 51 条收口回归（Plan 1–9 / QuestionVersion 10–16 / Time 17–19 / Scope·Mock 20–21 / Permission·Capability 22–34 / Freeze blockers 35–51） | `node docs/design-p4/tests/p4-closure.mjs` | 51 / 51 通过 |
 | 端到端流程 + 六条真实旅程 A–F（无目标全库、主观题三态、练习冲突、未来到期、MEMBER 导出、正式趋势只取 fixed A） | `node docs/design-p4/tests/p4-flows.mjs` | 34 / 34 通过 |
 | UI 冒烟（全部视图渲染、目标多选、组题多题库、主观题自评、材料题、导入章节、计划剩余题量、无目标首页、Mock 默认记录、Mock 主观题、MEMBER 导出、运行时异常） | `node docs/design-p4/tests/p4-ui-smoke.mjs` | 26 / 26 通过 |
 | 关键界面截图 | `node docs/design-p4/tests/p4-capture-precision.mjs` | 10 张（桌面 + 移动） |

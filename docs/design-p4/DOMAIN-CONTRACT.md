@@ -120,16 +120,36 @@ ImportDraft ──确认──▶ ImportJob / 导入批次 ──产生──▶
 | --- | --- |
 | 身份 | `attemptId`；幂等键可由客户端一次用户动作生成。 |
 | 绑定 | `qid` + `qVersion` + `sessionId`（可空）+ `mode`。 |
-| 不可变 | 原提交的 `chosen`、`answerText`、`answerAt`、`qVersion`、`submitted` 事实。 |
-| 可变 | 当前判分结果 `correct`、`graded`、`evaluator`（仅客观题 / 正式判分）；主观题的 `selfAssessment`（`mastered` / `not_mastered`）与可选 `selfWeak`；重判只追加 `regrade[]` 记录。 |
-| 产生 | 练习提交、模考交卷、主观题提交、历史重判、主观题自评。 |
+| 不可变 | `chosen`、`answerText`、`answerAt`、`submittedAt`、`qVersion`、`correctnessAtTime`、`scoreRatioAtTime`、`evaluatorAtTime`、`cardSnapshotBeforeAttempt`。这些是历史事实，任何编辑、当前判定或学习状态重算都不得改写。 |
+| 可变 | 主观题的 `selfAssessment`（`mastered` / `not_mastered`）与可选 `selfWeak`；客观判定字段不在此列。 |
+| 产生 | 练习提交、模考交卷、主观题提交、主观题自评。 |
 
 规则：
 
 1. 客观题判分按题型：单选 / 判断精确匹配；多选按精确集合（原型规则），正式产品若采用部分得分，必须用 `score_ratio` / `correctness` 分开表达，不能把部分得分冒充完全答对。
 2. 主观题族（fill / essay / 兼容 subjective）提交后为“已答未判”：`answered = true`、`graded = false`、`correct = null`、`evaluator = null`。自评写入独立 `selfAssessment`，不是正式成绩，不重复计一次作答，不进入错题集合，不直接推进 FSRS。自评“未掌握”可置 `selfWeak = true` 作为独立学习信号；不得置 `wrong = true`。自评“掌握”不得置 `graded = true`，不得提高客观正确率。
-3. 重判改变的是**当前学习状态**，不是历史事实：原 `chosen`、`answerAt`、`qVersion` 不变；每条例外记录 `priorCorrect`、`fromVersion`、`toVersion`。
-4. FSRS 重放必须按时间顺序回放 `initialCardBase → attempt1 → card1 → attempt2 → card2`；只有每条被重判作答都有完整卡片快照时才允许重放。缺少任何一条时只更新对错与错题状态，并明确说明未重放。
+3. `Attempt` 永久不可变；改题后的新解释写入独立 `CurrentAdjudication`，不回写 `correctnessAtTime`。
+4. `CurrentAdjudication` 只影响当前 `LearningState`（错题、薄弱、卡片、到期），不影响历史 `Attempt` 与历史报告。
+5. FSRS 重放必须按每条历史作答的真实 `submittedAt` / `date` 时间顺序回放 `initialCardBase → attempt1 @ T1 → card1 → attempt2 @ T2 → card2`，`elapsed` 取相邻两次真实日期差；只有每条相关客观作答都同时具备完整卡片快照与真实作答时间时才允许重放，缺失任何一条即拒绝回放。
+
+---
+
+## 5.1 CurrentAdjudication（当前判定）
+
+| 项 | 约定 |
+| --- | --- |
+| 身份 | `attemptId`；一条历史 `Attempt` 至多一条当前判定。 |
+| 内容 | `questionId`、`basedOnQuestionVersion`、`currentCorrectness`、`currentScoreRatio`、`previousCorrectnessAtTime`、`adjudicatedAt`、`reason`。 |
+| 可变 | 题目答案再次变化或当前学习状态再次更新时可重算。 |
+| 不可变 | `Attempt.correctnessAtTime` 与历史报告；当前判定不得覆盖它们。 |
+| 产生 | 用户显式选择「按新答案更新当前学习状态」。 |
+
+规则：
+
+1. 没有当前判定时，当前学习状态使用 `Attempt.correctnessAtTime`。
+2. 有当前判定时，当前错题 / 复习状态使用 `CurrentAdjudication.currentCorrectness`。
+3. 历史报告永远按 `Attempt.correctnessAtTime` 与当时的 `qVersion` 展示。
+4. 不得用当前判定改写 `Attempt.correct` / `correctnessAtTime`。
 
 ---
 
@@ -139,9 +159,9 @@ ImportDraft ──确认──▶ ImportJob / 导入批次 ──产生──▶
 | --- | --- |
 | 身份 | `(userId, questionId)`。 |
 | 内容 | 简化 FSRS 卡（`stability`、`difficulty`、`due`、`reps`、`lapses`、`lastRating`）、`wrong`、`wrongStreak`、`weak`、`selfWeak`、`excluded`、`cause`、`read`、笔记。 |
-| 可变 | 每次作答、自评、薄弱标记、排除、重判后更新。 |
-| 重算 | 可由作答证据重算；重算不修改历史作答与历史报告。 |
-| 产生 | 判分、薄弱标记、排除/恢复、到期调度、重判。 |
+| 可变 | 每次作答、自评、薄弱标记、排除、按新答案更新当前学习状态后更新。 |
+| 重算 | 可由作答证据与 `CurrentAdjudication` 重算；重算不修改历史作答与历史报告。 |
+| 产生 | 判分、薄弱标记、排除/恢复、到期调度、按新答案更新当前学习状态。 |
 
 规则：
 
@@ -239,7 +259,7 @@ ImportDraft ──确认──▶ ImportJob / 导入批次 ──产生──▶
 | 身份 | 与练习 `sessionId` 对应。 |
 | 快照 | 标题、日期、状态、题数、判分统计、用时、范围、`planId`、`planTaskId`、计划抵扣、逐题快照。 |
 | 逐题快照 | 题号、题库、章节、来源、版本、类型、子类型、难度、题干、选项、答案、所选、作答文本、对错、判分者、提交/跳过、用时、解析、材料、配图、评分要点。 |
-| 不可变 | 已写入的历史记录不再因题目编辑、重判、计划重排而改写。 |
+| 不可变 | 已写入的历史记录不再因题目编辑、当前判定、计划重排而改写。 |
 | 产生 | 练习完成、限时结束、放弃时保留已提交部分（`incomplete`）。 |
 
 ---
@@ -310,8 +330,8 @@ ImportDraft ──确认──▶ ImportJob / 导入批次 ──产生──▶
 7. 目标范围或日期变化 → 旧计划归档 + 新 `planId`；旧计划用时不进新计划。
 8. 练习用时按活跃时间、逐题累计；模考按绝对截止时间。
 9. 版本只承载完整语义；恢复复制为新版本；主观题可按类型恢复空选项/空答案。
-10. 历史作答的 `chosen`、`answerAt`、`qVersion` 不因重判改变。
-11. 重判必须显式选择；不选则只影响之后的作答。
+10. 历史作答的 `chosen`、`answerAt`、`submittedAt`、`qVersion`、`correctnessAtTime` 永不因当前判定改变。
+11. 「按新答案更新当前学习状态」必须显式选择；不选则只影响之后的作答；选择后历史 `Attempt` 与历史报告不变，只写 `CurrentAdjudication` 并重算当前学习状态。
 12. 模考趋势只比较完全相同的范围。
 13. 标签筛选真实生效；跨题库同名章节带题库前缀。
 14. 只读角色不能编辑/导入/管理成员；原型明确标注本机预览。

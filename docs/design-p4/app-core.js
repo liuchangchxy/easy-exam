@@ -132,6 +132,8 @@
     if (!state.settings.reading) state.settings.reading = { size: "m", leading: "normal", measure: "normal" };
     if (["owner", "editor", "viewer"].indexOf(state.previewRole) === -1) state.previewRole = "owner";
     if (!Array.isArray(state.regrades)) state.regrades = [];
+    /* CurrentAdjudication 与 Attempt 分开存储：历史事实永远留在 attempts，当前解释单独存放。 */
+    if (!state.adjudications || typeof state.adjudications !== "object") state.adjudications = {};
     if (!state.records) state.records = {};
     if (!state.goal) state.goal = { enabled: false, name: "未设置考试目标", date: shift(30), pass: 70, target: 80, bankIds: [], bankId: null, scopeType: "banks" };
     if (typeof state.goal.enabled !== "boolean") state.goal.enabled = true;
@@ -190,6 +192,12 @@
         if (a.qVersion === undefined) a.qVersion = null;
         if (a.answerAt === undefined) a.answerAt = null;
         if (a.evaluator === undefined) a.evaluator = null;
+        /* 兼容旧状态：把当时的判定补成显式历史字段，之后不再改写。 */
+        if (a.submittedAt === undefined) a.submittedAt = a.at || null;
+        if (a.correctnessAtTime === undefined) a.correctnessAtTime = typeof a.correct === "boolean" ? a.correct : null;
+        if (a.scoreRatioAtTime === undefined) a.scoreRatioAtTime = typeof a.correct === "boolean" ? (a.correct ? 1 : 0) : null;
+        if (a.evaluatorAtTime === undefined) a.evaluatorAtTime = a.evaluator || null;
+        if (a.cardSnapshotBeforeAttempt === undefined) a.cardSnapshotBeforeAttempt = a.cardBase || null;
       });
     });
     if (state.lastBankId && !state.banks.some(function (b) { return b.id === state.lastBankId; })) state.lastBankId = null;
@@ -577,9 +585,12 @@
   }
 
   /* 简化版 FSRS：按难度、间隔和可提取度推进稳定性，不伪造精确百分比。
-     评分只作用于最近一次作答，避免旧评分把新的复习状态覆盖回去。 */
-  function nextCard(base, rating, elapsedDays) {
+     评分只作用于最近一次作答，避免旧评分把新的复习状态覆盖回去。
+     reviewDate 显式指定本次复习日期：实时作答传 TODAY，历史重放传 attempt.date，
+     否则历史重放会把每一次都当成今天，算错 elapsed。 */
+  function nextCard(base, rating, elapsedDays, reviewDate) {
     const prev = base || {};
+    const review = reviewDate || TODAY;
     const S = Math.max(0.4, Number(prev.stability) || 1.2);
     const D = Math.min(10, Math.max(1, Number(prev.difficulty) || 5));
     const elapsed = Math.max(0, Number(elapsedDays) || 0);
@@ -600,10 +611,10 @@
       stability: Math.round(stability * 100) / 100,
       difficulty: Math.round(difficulty * 100) / 100,
       interval: interval,
-      due: shift(interval),
+      due: shiftBy(review, interval),
       reps: (prev.reps || 0) + (grade === "again" ? 0 : 1),
       lapses: (prev.lapses || 0) + (grade === "again" ? 1 : 0),
-      lastReview: TODAY,
+      lastReview: review,
       lastRating: grade
     };
   }
@@ -633,6 +644,7 @@
     if (r.weak || r.everWrong || r.card) {
       const before = cardSnapshot(r.card);
       at.cardBase = before || { stability: 1.2, difficulty: 5, reps: 0, lapses: 0, lastReview: null };
+      at.cardSnapshotBeforeAttempt = at.cardBase;
       const elapsed = before && before.lastReview ? Math.max(0, -dayDiff(before.lastReview)) : 0;
       r.card = nextCard(before, correct ? "good" : "again", elapsed);
     }
@@ -645,10 +657,15 @@
     const subjective = Boolean(meta.subjective) || (q ? isSubjectiveType(q.type) : false);
     /* 主观题永远不是自动判分：即使调用方传入布尔值，也只记录“已答未判”。 */
     const graded = !subjective && typeof correct === "boolean";
+    const now = Date.now();
+    /* Attempt 是永久不可变的历史事实：correct / graded / evaluator 以及下面的
+       *AtTime / submittedAt / cardBase 只在这里写入一次，之后任何编辑、
+       CurrentAdjudication 或学习状态重算都不得改写。 */
     const at = {
       id: nextId("a"),
-      at: Date.now(),
+      at: now,
       date: TODAY,
+      submittedAt: now,
       qid: qid,
       qVersion: q ? q.version : null,
       type: q ? q.type : null,
@@ -657,8 +674,11 @@
       chapterId: q ? q.chapterId : null,
       answerAt: q ? (q.answer || []).slice() : [],
       correct: graded ? Boolean(correct) : null,
+      correctnessAtTime: graded ? Boolean(correct) : null,
+      scoreRatioAtTime: graded ? (correct ? 1 : 0) : null,
       graded: graded,
       evaluator: graded ? "auto" : null,
+      evaluatorAtTime: graded ? "auto" : null,
       selfAssessment: null,
       selfWeak: null,
       subjective: subjective,
@@ -669,7 +689,8 @@
       sessionId: meta.sessionId || null,
       partial: Boolean(meta.partial),
       rating: meta.rating || null,
-      cardBase: null
+      cardBase: null,
+      cardSnapshotBeforeAttempt: null
     };
     r.attempts.push(at);
     applyOutcome(r, at.correct, at);
@@ -690,11 +711,9 @@
     const at = found.at;
     if (at.graded || at.evaluator) return false;
     const mastered = Boolean(correct);
+    /* 只写独立自评字段；历史判定字段（correct / graded / evaluator）创建后不再改动。 */
     at.selfAssessment = mastered ? "mastered" : "not_mastered";
     at.selfWeak = mastered ? null : true;
-    at.correct = null;
-    at.graded = false;
-    at.evaluator = null;
     const r = rec(found.qid);
     if (mastered) delete r.selfWeak;
     else r.selfWeak = true;
@@ -702,12 +721,19 @@
     return true;
   }
 
-  /* 历史重判：只改“当前学习状态”，练习历史与模考快照不动。
-     与正式产品一致：答案没变的作答不改；FSRS 只有存在完整 cardBase 时才重放。 */
+  /* 按新答案更新当前学习状态：历史 Attempt 与历史报告永久不动。
+     题目改版后的新解释写入独立的 CurrentAdjudication，当前错题 / FSRS 由它推导。 */
   function sameSet(a, b) {
     const x = (a || []).slice().sort().join("");
     const y = (b || []).slice().sort().join("");
     return x.length > 0 && x === y;
+  }
+  function currentAdjudication(attemptId) {
+    return state.adjudications && state.adjudications[attemptId] ? state.adjudications[attemptId] : null;
+  }
+  function currentCorrectnessOf(attempt) {
+    const adj = currentAdjudication(attempt.id);
+    return adj ? adj.currentCorrectness : attempt.correct;
   }
   function regradeQuestion(qid, opts) {
     opts = opts || {};
@@ -722,49 +748,90 @@
       if (!Array.isArray(a.chosen) || !a.chosen.length) { skipped += 1; return; }
       evaluated += 1;
       const next = sameSet(a.chosen, q.answer || []);
-      if (next !== a.correct) {
-        if (!Array.isArray(a.regrade)) a.regrade = [];
-        a.regrade.push({
-          at: Date.now(), date: TODAY,
-          fromVersion: a.qVersion, toVersion: q.version,
-          priorCorrect: a.correct
-        });
-        a.correct = next;
-        changed += 1;
+      const prior = currentAdjudication(a.id);
+      const priorValue = prior ? prior.currentCorrectness : a.correct;
+      if (next === a.correct) {
+        /* 当前答案与历史判定一致：不需要独立解释，清掉旧 adjudication。 */
+        if (prior) {
+          delete state.adjudications[a.id];
+          if (priorValue !== next) changed += 1;
+        }
+        return;
       }
-      a.regradedTo = q.version;
-      a.regradedAt = Date.now();
+      if (!prior || prior.currentCorrectness !== next || prior.basedOnQuestionVersion !== q.version) {
+        state.adjudications[a.id] = {
+          attemptId: a.id,
+          questionId: qid,
+          basedOnQuestionVersion: q.version,
+          currentCorrectness: next,
+          currentScoreRatio: next ? 1 : 0,
+          previousCorrectnessAtTime: typeof a.correct === "boolean" ? a.correct : null,
+          adjudicatedAt: Date.now(),
+          adjudicatedDate: TODAY,
+          reason: "question_answer_changed"
+        };
+        if (priorValue !== next) changed += 1;
+      }
+    });
+    /* 清掉已经不属于这道题的旧 adjudication。 */
+    Object.keys(state.adjudications).forEach(function (id) {
+      if (state.adjudications[id].questionId !== qid) return;
+      if (!r.attempts.some(function (a) { return a.id === id; })) delete state.adjudications[id];
     });
     let wrong = false;
     let streak = 0;
     r.attempts.forEach(function (a) {
-      if (!a.graded || typeof a.correct !== "boolean") return;
-      if (!a.correct) { wrong = true; streak = 0; }
+      if (!a.graded || a.subjective) return;
+      const value = currentCorrectnessOf(a);
+      if (typeof value !== "boolean") return;
+      if (!value) { wrong = true; streak = 0; }
       else { streak += 1; if (wrong && streak >= 2) wrong = false; }
     });
     r.wrong = wrong;
     r.wrongStreak = streak;
-    const graded = r.attempts.filter(function (a) { return a.graded && typeof a.correct === "boolean"; });
-    const canReplay = graded.length > 0 && graded.every(function (a) { return Boolean(a.cardBase); });
+    const graded = r.attempts.filter(function (a) {
+      return a.graded && !a.subjective && typeof a.correct === "boolean";
+    }).slice().sort(function (a, b) {
+      const x = typeof a.at === "number" ? a.at : new Date(String(a.date || TODAY) + "T12:00:00").getTime();
+      const y = typeof b.at === "number" ? b.at : new Date(String(b.date || TODAY) + "T12:00:00").getTime();
+      return x - y;
+    });
+    const hasSnapshot = graded.every(function (a) { return Boolean(a.cardBase); });
+    const hasDate = graded.every(function (a) { return typeof a.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(a.date); });
+    const canReplay = graded.length > 0 && hasSnapshot && hasDate;
     let fsrsReplayed = false;
-    if (opts.applyReview && canReplay) {
-      /* 严格按时间顺序回放：initialCardBase → attempt1 → card1 → attempt2 → card2。
-         不能对每条作答都从各自的 cardBase 重新起算，否则前面作答的修正不会影响后面的卡。 */
-      let card = graded[0].cardBase;
-      graded.forEach(function (a) {
-        const elapsed = card && card.lastReview ? Math.max(0, -dayDiff(card.lastReview)) : 0;
-        card = nextCard(card, a.correct ? "good" : "again", elapsed);
-      });
-      r.card = card;
-      fsrsReplayed = Boolean(card);
+    let fsrsRefusedReason = null;
+    if (opts.applyReview) {
+      if (!canReplay) {
+        /* 缺快照或缺真实作答时间时 fail closed：只改当前判定与错题，不猜 FSRS。 */
+        fsrsRefusedReason = graded.length === 0 ? "no_objective_attempts"
+          : !hasSnapshot ? "missing_card_snapshot" : "missing_attempt_time";
+      } else {
+        /* 严格按真实作答时间顺序回放：initialCard → attempt1 @ T1 → card1 → attempt2 @ T2 → card2。
+           elapsed 取相邻两次真实日期差，不能用 TODAY。 */
+        let card = graded[0].cardBase;
+        graded.forEach(function (a) {
+          const review = a.date;
+          const elapsed = card && card.lastReview ? Math.max(0, dateDiff(review, card.lastReview)) : 0;
+          card = nextCard(card, currentCorrectnessOf(a) ? "good" : "again", elapsed, review);
+        });
+        r.card = card;
+        fsrsReplayed = Boolean(card);
+      }
     }
     state.regrades.unshift({
       id: nextId("rg"), qid: qid, at: Date.now(), date: TODAY,
+      kind: "current_learning_update",
       version: q.version, evaluated: evaluated, changed: changed,
-      applyReview: Boolean(opts.applyReview), fsrsReplayed: fsrsReplayed
+      applyReview: Boolean(opts.applyReview), fsrsReplayed: fsrsReplayed,
+      fsrsRefusedReason: fsrsRefusedReason
     });
     save();
-    return { evaluated: evaluated, changed: changed, skipped: skipped, wrong: Boolean(r.wrong), fsrsReplayed: fsrsReplayed };
+    return {
+      evaluated: evaluated, changed: changed, skipped: skipped,
+      wrong: Boolean(r.wrong), fsrsReplayed: fsrsReplayed,
+      fsrsRefusedReason: fsrsRefusedReason
+    };
   }
 
   function rateCard(qid, rating, attemptId) {    const r = rec(qid);
@@ -2096,6 +2163,8 @@
     scopeKeyOf: scopeKeyOf,
     versionSnapshot: versionSnapshot,
     regradeQuestion: regradeQuestion,
+    currentAdjudication: currentAdjudication,
+    currentCorrectnessOf: currentCorrectnessOf,
     currentRole: currentRole,
     can: can,
     rec: rec,

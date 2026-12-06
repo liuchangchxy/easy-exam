@@ -65,9 +65,10 @@ check('K4', 'subjective_grading=ungraded',
   RULES.subjective_grading === 'ungraded' &&
     has(CORE, '`graded = false`') &&
     has(DOMAIN, '主观题 `graded=false`、`correct=null`、`evaluator=null`') &&
+    has(CORE_JS, 'correct: graded ? Boolean(correct) : null,') &&
+    has(CORE_JS, 'evaluator: graded ? "auto" : null,') &&
     has(CORE_JS, 'at.selfAssessment = mastered ? "mastered" : "not_mastered";') &&
-    has(CORE_JS, 'at.correct = null;') &&
-    has(CORE_JS, 'at.evaluator = null;') &&
+    !has(CORE_JS, 'at.correct = null;') &&
     !has(CORE_JS, 'evaluator = "self"'),
   'json=' + RULES.subjective_grading)
 
@@ -132,6 +133,30 @@ check('K11', 'runtime trend code keeps quick out of measured stats',
     has(VIEWS2_JS, 'const quickLatest = E.state.mockHistory.find(function (m) { return m.kind === "quick"') &&
     has(RUNNER_JS, 'countsForTrend: kind === "fixed"'),
   'views2+runner')
+
+// 12. Historical attempts/reports are immutable; current adjudication is separate.
+check('K12', 'historical facts immutable / current adjudication separate',
+  RULES.historical_attempt_mutable === false &&
+    RULES.historical_report_regrade === false &&
+    RULES.current_learning_readjudication === true &&
+    has(CORE, '**永久不可变的历史事实**') &&
+    has(CORE, 'CurrentAdjudication') &&
+    has(SPEC, '按新答案更新当前学习状态') &&
+    has(SPEC, '历史成绩、历史作答、历史报告永不重算') &&
+    has(DOMAIN, '## 5.1 CurrentAdjudication') &&
+    has(CAP, '按新答案更新当前学习状态') &&
+    !has(CORE_JS, 'a.correct = next') &&
+    has(CORE_JS, 'currentCorrectnessOf') &&
+    has(CORE_JS, 'missing_attempt_time'),
+  'immutable+adjudication')
+
+// 13. No practice record-strategy residue in the configurator copy.
+check('K13', 'no practice record-strategy residue',
+  !has(SPEC, '反馈、记录策略') &&
+    !has(SPEC, '记录策略等') &&
+    has(SPEC, '题库、章节、标签、题型、难度、数量、顺序、计时、反馈') &&
+    has(SPEC, '普通练习始终记录学习事实'),
+  'practice-config-copy')
 
 const failed = results.filter((r) => !r.pass)
 console.log(`\n${results.length - failed.length} / ${results.length} passed`)
