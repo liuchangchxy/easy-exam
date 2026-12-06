@@ -61,6 +61,22 @@ async function waitForJson(url, timeoutMs = 30000) {
   throw new Error(`no response from ${url}`)
 }
 
+/* /json/version 就绪时初始页目标可能还没创建，套件会因此报 no page target。 */
+async function waitForPageTarget(timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${CDP_PORT}/json/list`)
+      if (res.ok) {
+        const list = await res.json()
+        if (Array.isArray(list) && list.some((t) => t.type === 'page')) return
+      }
+    } catch {}
+    await new Promise((r) => setTimeout(r, 200))
+  }
+  throw new Error(`no page target on :${CDP_PORT}`)
+}
+
 function resolveChromium() {
   const frontendRequire = createRequire(path.join(repoRoot, 'frontend/package.json'))
   try {
@@ -128,6 +144,7 @@ async function main() {
   ], { stdio: 'ignore' })
   children.push(chrome)
   await waitForJson(`http://127.0.0.1:${CDP_PORT}/json/version`)
+  await waitForPageTarget()
   console.log(`chromium devtools ready on :${CDP_PORT} (${chromePath})`)
 
   const env = { ...process.env, CDP_URL: `http://127.0.0.1:${CDP_PORT}` }

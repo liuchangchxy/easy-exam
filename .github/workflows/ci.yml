@@ -362,7 +362,8 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          # P4 CDP 套件直接用全局 WebSocket；Node 20 没有，Node 22 起内置。
+          node-version: "22"
 
       - name: Install Frontend Dependencies
         shell: bash
