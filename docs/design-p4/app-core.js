@@ -2,7 +2,7 @@
   "use strict";
 
   const D = window.EasyExamData;
-  const TODAY = D.TODAY;
+  let TODAY = D.TODAY;
   const KEY = "easyexam.next.v2";
   const LEGACY = "easyexam.next.prototype.v1";
   const root = document.documentElement;
@@ -13,6 +13,13 @@
     d.setHours(12, 0, 0, 0);
     d.setDate(d.getDate() + n);
     return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  }
+  function refreshToday() {
+    const value = shift(0);
+    if (value === TODAY) return false;
+    TODAY = value;
+    if (state.plan && !state.plan.paused) ensurePlan();
+    return true;
   }
   function cnDate(value) {
     const parts = String(value).split("-").map(Number);
@@ -241,6 +248,7 @@
     meta = meta || {};
     const r = rec(qid);
     const at = {
+      id: "a" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
       at: Date.now(),
       date: TODAY,
       correct: Boolean(correct),
@@ -249,10 +257,10 @@
       mode: meta.mode || "practice",
       sessionId: meta.sessionId || null,
       partial: Boolean(meta.partial),
-      rating: meta.rating || null
+      rating: meta.rating || null,
+      cardBase: null
     };
     r.attempts.push(at);
-    if (r.attempts.length > 120) r.attempts.shift();
     if (!correct) {
       r.everWrong = true;
       r.wrong = true;
@@ -267,27 +275,74 @@
     }
     if (r.weak || r.everWrong || r.card) updateCard(r, correct, meta.rating);
     save();
+    return at;
   }
 
-  function rateCard(qid, rating) {
+  function rateCard(qid, rating, attemptId) {
     const r = rec(qid);
     if (!r.card) return;
     const c = r.card;
+    const attempts = r.attempts || [];
+    let at = null;
+    if (attemptId) at = attempts.find(function (a) { return a.id === attemptId; });
+    if (!at) at = attempts[attempts.length - 1];
+    if (at && at.cardBase) {
+      c.stability = at.cardBase.stability;
+      c.due = at.cardBase.due;
+      c.reps = at.cardBase.reps;
+      c.lapses = at.cardBase.lapses;
+    } else if (at) {
+      at.cardBase = { stability: c.stability, due: c.due, reps: c.reps, lapses: c.lapses };
+    }
+    const base = at && at.cardBase ? at.cardBase : c;
     if (rating === "again") {
-      c.stability = Math.max(0.4, (c.stability || 1) * 0.4);
+      c.stability = Math.max(0.4, (base.stability || 1) * 0.4);
       c.due = shift(1);
-      c.lapses = (c.lapses || 0) + 1;
+      c.lapses = (base.lapses || 0) + 1;
     } else if (rating === "hard") {
-      c.stability = Math.max(1, (c.stability || 1) * 0.8);
+      c.stability = Math.max(1, (base.stability || 1) * 0.8);
       c.due = shift(Math.max(1, Math.round(c.stability)));
     } else if (rating === "easy") {
-      c.stability = Math.min(90, (c.stability || 1) * 1.4);
+      c.stability = Math.min(90, (base.stability || 1) * 1.4);
       c.due = shift(Math.max(2, Math.round(c.stability)));
     } else {
-      c.due = shift(Math.max(1, Math.round(c.stability || 1)));
+      c.stability = base.stability;
+      c.due = shift(Math.max(1, Math.round(base.stability || 1)));
     }
     c.lastRating = rating;
+    if (at) at.rating = rating;
     save();
+  }
+
+  function toggleWeak(qid) {
+    const r = rec(qid);
+    if (r.weak) {
+      delete r.weak;
+      delete r.weakAt;
+      return false;
+    }
+    r.weak = true;
+    r.weakAt = TODAY;
+    if (!r.card) r.card = { stability: 1, due: shift(1), reps: 0, lapses: 0, lastRating: "again" };
+    return true;
+  }
+
+  function estimateQuestionMinutes() {
+    const byType = {};
+    state.questions.forEach(function (q) {
+      const secs = attemptsOf(q.id).map(function (a) { return a.elapsed; }).filter(function (n) { return n > 0 && n < 600; });
+      if (!secs.length) return;
+      const avg = secs.reduce(function (sum, n) { return sum + n; }, 0) / secs.length;
+      if (!byType[q.type]) byType[q.type] = [];
+      byType[q.type].push(avg);
+    });
+    let total = 0;
+    let n = 0;
+    Object.keys(byType).forEach(function (k) {
+      byType[k].forEach(function (v) { total += v; n += 1; });
+    });
+    const seconds = n ? total / n : 75;
+    return Math.min(240, Math.max(30, seconds)) / 60;
   }
 
   function markRead(qid) {
@@ -298,9 +353,10 @@
     save();
   }
 
-  function chapterStats() {
+  function chapterStats(bankId) {
     const out = [];
     state.banks.forEach(function (bank) {
+      if (bankId && bank.id !== bankId) return;
       bank.chapters.forEach(function (chapter) {
         const questions = state.questions.filter(function (q) { return q.bankId === bank.id && q.chapterId === chapter.id; });
         let attempts = 0, correct = 0, covered = 0, wrong = 0, due = 0;
@@ -330,8 +386,8 @@
     return list;
   }
 
-  function overallStats() {
-    const questions = accessibleQuestions();
+  function overallStats(bankId) {
+    const questions = accessibleQuestions().filter(function (q) { return !bankId || q.bankId === bankId; });
     let attempts = 0, correct = 0, covered = 0;
     questions.forEach(function (q) {
       const st = statsOf(q.id);
@@ -345,7 +401,8 @@
       correct: correct,
       covered: covered,
       accuracy: pct(correct, attempts),
-      coverage: pct(covered, questions.length)
+      coverage: pct(covered, questions.length),
+      bankId: bankId || null
     };
   }
 
@@ -394,7 +451,12 @@
     const scope = bankId || (state.goal && state.goal.bankId) || null;
     function inScope(q) { return !scope || q.bankId === scope; }
     const budget = budgetMinutes || (state.plan && state.plan.budget) || 60;
-    const limit = Math.max(4, Math.floor(budget / 1.4));
+    const perQuestion = estimateQuestionMinutes();
+    const spentToday = Math.round(allAttempts().filter(function (x) {
+      return x.attempt.date === TODAY;
+    }).reduce(function (sum, x) { return sum + (x.attempt.elapsed || 0); }, 0) / 60);
+    const remaining = Math.max(0, budget - spentToday);
+    const limit = Math.max(4, Math.floor(remaining / perQuestion));
     const chosen = [];
     const seen = new Set();
     function push(q, reason) {
@@ -414,8 +476,11 @@
     return {
       items: chosen,
       qids: chosen.map(function (item) { return item.qid; }),
-      minutes: Math.max(2, Math.round(chosen.length * 1.4)),
+      minutes: Math.max(2, Math.round(chosen.length * perQuestion)),
+      perQuestion: perQuestion,
       budget: budget,
+      spentToday: spentToday,
+      remaining: remaining,
       limit: limit,
       dueTotal: scopedDue.length,
       dueAll: dueAll,
@@ -434,7 +499,8 @@
     const bank = bankById(bankId) || state.banks[0];
     const list = state.questions.filter(function (q) { return q.bankId === bank.id && !isExcluded(q); });
     const st = state.seq[bank.id] || { completed: [], cursor: 0 };
-    const doneSet = new Set(st.completed.filter(function (id) { return qById(id); }));
+    const inList = new Set(list.map(function (q) { return q.id; }));
+    const doneSet = new Set(st.completed.filter(function (id) { return inList.has(id); }));
     const remaining = list.filter(function (q) { return !doneSet.has(q.id); });
     return {
       bankId: bank.id,
@@ -461,65 +527,95 @@
     save();
   }
 
-  function nextUncovered(limit) {
+  function nextUncovered(limit, bankId) {
     return state.questions.filter(function (q) {
-      return !isExcluded(q) && !everAttempted(q);
+      return !isExcluded(q) && !everAttempted(q) && (!bankId || q.bankId === bankId);
     }).slice(0, limit || 12);
   }
 
   function makeTask(id, type, title, desc, count, minutes, preset, reason) {
-    return { id: id, type: type, title: title, desc: desc, count: count, minutes: Math.max(1, Math.round(minutes)), preset: preset, status: "todo", sessionId: null, reason: reason || "" };
+    return {
+      id: id, type: type, title: title, desc: desc, count: Math.max(1, count),
+      minutes: Math.max(1, Math.round(minutes)), preset: preset,
+      status: "todo", sessionId: null, reason: reason || "",
+      progress: { count: 0, seconds: 0, sessions: [] }
+    };
+  }
+
+  function planPhase(index, total) {
+    if (index >= total - 1) return "考前";
+    const ratio = index / Math.max(1, total - 1);
+    if (total > 16) {
+      if (ratio < 0.45) return "基础";
+      if (ratio < 0.82) return "强化";
+      return "冲刺";
+    }
+    if (ratio < 0.35) return "基础";
+    if (ratio < 0.72) return "强化";
+    return "冲刺";
   }
 
   function buildPlanDays() {
+    const goal = state.goal;
+    const bankId = goal.bankId;
     const sets = reviewSets();
-    const stats = overallStats();
-    const uncovered = stats.total - stats.covered;
-    const dueCount = sets.due.length;
-    const weakCount = sets.weak.length;
-    const wrongCount = sets.wrong.length;
+    function scoped(list) { return list.filter(function (q) { return q.bankId === bankId; }); }
+    const stats = overallStats(bankId);
+    const uncovered = Math.max(0, stats.total - stats.covered);
+    const dueCount = scoped(sets.due).length;
+    const wrongCount = scoped(sets.wrong).length;
+    const weakCount = scoped(sets.weak).length;
+    const goalDiff = dayDiff(goal.date);
+    const horizon = goalDiff < 0 ? 1 : Math.min(goalDiff + 1, 28);
+    const qpm = estimateQuestionMinutes();
+    const budget = (state.plan && state.plan.budget) || 60;
+    function minutesOf(count) { return Math.max(6, Math.round(count * qpm)); }
     const days = [];
-    const goalDiff = dayDiff(state.goal.date);
-    const horizon = goalDiff >= 0 && goalDiff <= 6 ? goalDiff + 1 : 7;
     for (let i = 0; i < horizon; i += 1) {
       const date = shift(i);
+      const phase = goalDiff >= 0 && i === goalDiff ? "考试日" : planPhase(i, horizon);
       const tasks = [];
-      const isExamDay = goalDiff >= 0 && goalDiff <= 6 && i === goalDiff;
-      if (isExamDay) {
-        tasks.push(makeTask("t-" + date + "-exam", "状态维持", "考试日 · 只看错题与笔记", "不安排新题，不做长模考", Math.min(8, Math.max(3, wrongCount)), 10, "wrong", "maintain"));
-      } else if (i === 0) {
-        if (dueCount) tasks.push(makeTask("t-" + date + "-due", "到期复习", "到期复习 · " + Math.min(dueCount, 20) + " 题", "按真实到期队列巩固，不因预算隐藏", Math.min(dueCount, 20), Math.max(8, Math.min(dueCount, 20) * 1.2), "due", "due"));
-        if (weakCount) tasks.push(makeTask("t-" + date + "-weak", "薄弱突破", "薄弱突破 · " + Math.min(weakCount, 10) + " 题", "聚焦你主动标记的薄弱题", Math.min(weakCount, 10), Math.max(8, Math.min(weakCount, 10) * 1.4), "weak", "weak"));
-        if (uncovered) tasks.push(makeTask("t-" + date + "-new", "顺序通刷", "顺序通刷 · 新题 " + Math.min(uncovered, 10) + " 题", "按题库真实顺序推进，不跳章", Math.min(uncovered, 10), 16, "sequential", "coverage"));
-        if (!tasks.length) tasks.push(makeTask("t-" + date + "-wrong", "错题巩固", "错题巩固 · 全部错题", "错题清空后不会自动生成", Math.max(1, wrongCount), 12, "wrong", "wrong"));
-      } else if (i === 1 || i === 4) {
-        tasks.push(makeTask("t-" + date + "-mock", "独立模考", "模拟卷 A · 20 题", "限时 20 分钟，独立作答并生成报告", 20, 20, "mock", "mock"));
-        if (dueCount) tasks.push(makeTask("t-" + date + "-due", "到期复习", "到期复习 · 预计 " + Math.min(dueCount + 2, 16) + " 题", "到期量随前一日作答更新", Math.min(dueCount + 2, 16), 12, "due", "due"));
+      if (phase === "考试日") {
+        const n = Math.min(8, Math.max(3, wrongCount));
+        tasks.push(makeTask("t-" + date + "-exam", "状态维持", "考前过一遍错题与笔记", "只看已做过的错题和笔记，不再开新题或长模考", n, 10, "wrong", "maintain"));
+      } else if (phase === "冲刺") {
+        const mockGap = i % 3 === 0 || i === horizon - 2;
+        if (mockGap) tasks.push(makeTask("t-" + date + "-mock", "独立模考", "模拟卷 · 20 题", "按真实限时独立作答，交卷后只补最弱章节", 20, 20, "mock", "mock"));
+        if (wrongCount) { const n = Math.min(16, wrongCount); tasks.push(makeTask("t-" + date + "-wrong", "错题巩固", "错题巩固 · " + n + " 题", "把仍在错的题练到连续两次独立答对", n, minutesOf(n), "wrong", "wrong")); }
+        if (dueCount) { const n = Math.min(16, dueCount); tasks.push(makeTask("t-" + date + "-due", "到期复习", "到期复习 · " + n + " 题", "先清到期，再决定是否加练", n, minutesOf(n), "due", "due")); }
+      } else if (phase === "强化") {
+        if (wrongCount) { const n = Math.min(14, wrongCount); tasks.push(makeTask("t-" + date + "-wrong", "错题巩固", "错题巩固 · " + n + " 题", "用错题范围做短练，不重复整套模考", n, minutesOf(n), "wrong", "wrong")); }
+        if (weakCount) { const n = Math.min(10, weakCount); tasks.push(makeTask("t-" + date + "-weak", "薄弱突破", "薄弱突破 · " + n + " 题", "只练你主动标记的题", n, minutesOf(n), "weak", "weak")); }
+        if (dueCount) { const n = Math.min(18, dueCount); tasks.push(makeTask("t-" + date + "-due", "到期复习", "到期复习 · " + n + " 题", "保持到期队列清空", n, minutesOf(n), "due", "due")); }
+        if (uncovered) { const n = Math.min(10, uncovered); tasks.push(makeTask("t-" + date + "-new", "顺序通刷", "顺序通刷 · 新题 " + n + " 题", "按题库顺序扩大覆盖，不跳章", n, minutesOf(n), "sequential", "coverage")); }
+        if (i % 6 === 5) tasks.push(makeTask("t-" + date + "-mock", "独立模考", "阶段测评 · 20 题", "用一次完整模考检验阶段效果", 20, 20, "mock", "mock"));
       } else {
-        if (dueCount) tasks.push(makeTask("t-" + date + "-due", "到期复习", "到期复习 · 预计 " + Math.min(dueCount + i, 18) + " 题", "保持到期队列清空", Math.min(dueCount + i, 18), 12, "due", "due"));
-        if (uncovered) tasks.push(makeTask("t-" + date + "-new", "顺序通刷", "顺序通刷 · 新题 " + Math.min(uncovered, 8) + " 题", "扩大题库覆盖", Math.min(uncovered, 8), 15, "sequential", "coverage"));
-        if (weakCount) tasks.push(makeTask("t-" + date + "-weak", "专项训练", "弱项专项 · " + Math.min(weakCount, 8) + " 题", "针对当前最薄弱章节", Math.min(weakCount, 8), 12, "weak", "weak"));
+        if (uncovered) { const n = Math.min(12, uncovered); tasks.push(makeTask("t-" + date + "-new", "顺序通刷", "顺序通刷 · 新题 " + n + " 题", "先把题库过一遍，再决定重点", n, minutesOf(n), "sequential", "coverage")); }
+        if (dueCount) { const n = Math.min(16, dueCount); tasks.push(makeTask("t-" + date + "-due", "到期复习", "到期复习 · " + n + " 题", "到期题优先，避免积压", n, minutesOf(n), "due", "due")); }
+        if (weakCount) { const n = Math.min(8, weakCount); tasks.push(makeTask("t-" + date + "-weak", "薄弱突破", "薄弱突破 · " + n + " 题", "主动标记的题优先处理", n, minutesOf(n), "weak", "weak")); }
+        if (!tasks.length) tasks.push(makeTask("t-" + date + "-new", "顺序通刷", "顺序通刷 · 新题 10 题", "从本题库第一道未做题开始", 10, minutesOf(10), "sequential", "coverage"));
       }
-      if (!isExamDay) {
+      if (phase !== "考试日") {
         let used = tasks.reduce(function (sum, task) { return sum + task.minutes; }, 0);
-        const budget = (state.plan && state.plan.budget) || 60;
         const extras = [];
         if (wrongCount) extras.push({ type: "错题巩固", preset: "wrong", desc: "用剩余预算巩固当前错题", pool: wrongCount });
-        if (uncovered) extras.push({ type: "顺序通刷", preset: "sequential", desc: "继续按真实顺序扩大覆盖", pool: uncovered });
+        if (uncovered && phase !== "冲刺") extras.push({ type: "顺序通刷", preset: "sequential", desc: "继续按题库顺序扩大覆盖", pool: uncovered });
         if (weakCount) extras.push({ type: "薄弱突破", preset: "weak", desc: "处理主动标记的薄弱题", pool: weakCount });
         let extraIndex = 0;
         while (used < budget - 8 && extraIndex < extras.length) {
           const extra = extras[extraIndex];
+          const usedPresets = tasks.map(function (t) { return t.preset + "|" + t.type; });
+          if (usedPresets.indexOf(extra.preset + "|" + extra.type) !== -1) { extraIndex += 1; continue; }
           const remaining = budget - used;
-          const count = Math.min(12, extra.pool, Math.max(4, Math.floor(remaining / 1.5)));
+          const count = Math.min(12, extra.pool, Math.max(4, Math.floor(remaining / qpm)));
           if (count < 4) { extraIndex += 1; continue; }
-          const minutes = Math.max(6, Math.round(count * 1.5));
-          tasks.push(makeTask("t-" + date + "-extra" + extraIndex, extra.type, extra.type + " · 加练 " + count + " 题", extra.desc, count, minutes, extra.preset, extra.preset));
-          used += minutes;
+          tasks.push(makeTask("t-" + date + "-extra" + extraIndex, extra.type, extra.type + " · 加练 " + count + " 题", extra.desc, count, minutesOf(count), extra.preset, extra.preset));
+          used += minutesOf(count);
           extraIndex += 1;
         }
       }
-      days.push({ date: date, tasks: tasks });
+      tasks.forEach(function (task) { task.phase = phase; task.date = date; });
+      days.push({ date: date, tasks: tasks, phase: phase });
     }
     return days;
   }
@@ -527,22 +623,31 @@
   function ensurePlan() {
     if (!state.plan) return;
     if (state.plan.paused) return;
-    if (!state.plan.days || !state.plan.days.length || state.plan.start !== TODAY) {
-      const priorDone = {};
-      if (state.plan && state.plan.days) {
-        state.plan.days.forEach(function (day) {
-          day.tasks.forEach(function (task) {
-            if (task.status === "done") priorDone[task.id] = true;
-          });
-        });
-      }
+    if (!state.plan.days || !state.plan.days.length) {
       state.plan.start = TODAY;
       state.plan.days = buildPlanDays();
-      state.plan.days.forEach(function (day) {
+      save();
+      return;
+    }
+    if (state.plan.start !== TODAY) {
+      const prior = {};
+      allTasks().forEach(function (task) {
+        if (task.status !== "todo" || (task.progress && task.progress.count)) prior[task.id] = task;
+      });
+      const past = state.plan.days.filter(function (day) { return day.date < TODAY; }).slice(-21);
+      const fresh = buildPlanDays();
+      fresh.forEach(function (day) {
         day.tasks.forEach(function (task) {
-          if (priorDone[task.id]) task.status = "done";
+          const old = prior[task.id];
+          if (old) {
+            task.status = old.status;
+            task.sessionId = old.sessionId || null;
+            task.progress = old.progress || task.progress;
+          }
         });
       });
+      state.plan.start = TODAY;
+      state.plan.days = past.concat(fresh);
       save();
     }
   }
@@ -585,12 +690,40 @@
     return day ? day.tasks : [];
   }
 
-  function completeTask(taskId, sessionId) {
+  function completeTask(taskId, sessionId, outcome) {
     const task = findTask(taskId);
     if (!task) return;
-    task.status = "done";
-    task.sessionId = sessionId || null;
+    outcome = outcome || {};
+    const count = Math.max(0, outcome.count || 0);
+    const seconds = Math.max(0, outcome.seconds || 0);
+    task.progress = task.progress || { count: 0, seconds: 0, sessions: [] };
+    task.progress.count += count;
+    task.progress.seconds += seconds;
+    if (sessionId && task.progress.sessions.indexOf(sessionId) === -1) task.progress.sessions.push(sessionId);
+    task.sessionId = sessionId || task.sessionId || null;
+    const enoughCount = task.progress.count >= Math.max(1, Math.ceil(task.count * 0.8));
+    const enoughTime = task.progress.seconds >= task.minutes * 60 * 0.8;
+    if (!count) return;
+    task.status = enoughCount || enoughTime ? "done" : "partial";
     save();
+  }
+
+  function applyLearningToPlan(info) {
+    if (!state.plan || state.plan.paused || !info || !info.recorded) return null;
+    const today = taskForDate(TODAY).filter(function (task) { return task.status !== "done" && task.status !== "skipped"; });
+    if (!today.length) return null;
+    const preset = info.preset || "custom";
+    const compatible = function (task) {
+      if (task.preset === preset) return true;
+      if (preset === "today") return ["due", "wrong", "weak", "sequential"].indexOf(task.preset) !== -1;
+      if (preset === "report" || preset === "retry" || preset === "retry-same") return task.preset === "wrong";
+      if (preset === "fixed" || preset === "quick") return task.preset === "mock" || task.preset === "mock";
+      return false;
+    };
+    const task = today.find(compatible);
+    if (!task) return null;
+    completeTask(task.id, info.sessionId, { count: info.count || 0, seconds: info.seconds || 0 });
+    return task;
   }
 
   function skipTask(taskId) {
@@ -602,18 +735,40 @@
 
   function resetPlanFuture() {
     if (!state.plan) return;
-    const fresh = buildPlanDays();
-    const doneMap = {};
+    const prior = {};
     allTasks().forEach(function (task) {
-      if (task.status === "done") doneMap[task.id] = task;
+      if (task.date >= TODAY && (task.status !== "todo" || (task.progress && task.progress.count))) prior[task.id] = task;
     });
-    state.plan.days = fresh.map(function (day) {
-      return {
-        date: day.date,
-        tasks: day.tasks.map(function (task) { return doneMap[task.id] || task; })
-      };
+    const past = (state.plan.days || []).filter(function (day) { return day.date < TODAY; });
+    const fresh = buildPlanDays();
+    fresh.forEach(function (day) {
+      day.tasks.forEach(function (task) {
+        const old = prior[task.id];
+        if (old) {
+          task.status = old.status;
+          task.sessionId = old.sessionId || null;
+          task.progress = old.progress || task.progress;
+        }
+      });
     });
+    state.plan.days = past.concat(fresh);
     state.plan.start = TODAY;
+    save();
+  }
+
+  function setGoal(patch) {
+    const goal = state.goal;
+    patch = patch || {};
+    if (patch.bankId && bankById(patch.bankId)) {
+      goal.bankId = patch.bankId;
+      const bank = bankById(patch.bankId);
+      goal.name = bank.name + " · 特种作业操作证";
+    }
+    if (patch.date) goal.date = patch.date;
+    if (patch.pass) goal.pass = Math.max(1, Math.min(100, Number(patch.pass)));
+    if (patch.target) goal.target = Math.max(goal.pass, Math.min(100, Number(patch.target)));
+    state.plan = null;
+    state.seq = state.seq || {};
     save();
   }
 
@@ -623,6 +778,42 @@
     }
     return state.settings.mode;
   }
+  function openGoalEditor() {
+    const goal = state.goal;
+    showModalContent({
+      title: "考试目标",
+      sub: "更换题库或日期后，推荐和计划会重新安排；已有作答和模考记录不会删除。",
+      size: "narrow",
+      body:
+        '<label class="field"><span class="field-label">目标题库</span><select class="select" id="goalBank">' +
+          state.banks.map(function (b) { return '<option value="' + b.id + '"' + (goal.bankId === b.id ? " selected" : "") + ">" + esc(b.name) + "</option>"; }).join("") +
+        "</select></label>" +
+        '<label class="field"><span class="field-label">考试日期</span><input class="input" type="date" id="goalDate" value="' + esc(goal.date) + '"></label>' +
+        '<div class="setup-grid"><label class="field"><span class="field-label">及格分</span><input class="input" type="number" min="1" max="100" id="goalPass" value="' + goal.pass + '"></label>' +
+        '<label class="field"><span class="field-label">目标分</span><input class="input" type="number" min="1" max="100" id="goalTarget" value="' + goal.target + '"></label></div>' +
+        '<div class="note">' + icon("alert") + "<span>已有练习、错题和模考记录会保留；推荐和计划会按新目标重新安排。</span></div>",
+      footer: '<button class="btn btn-secondary" data-close>取消</button><div class="grow"></div><button class="btn btn-primary" data-act="goal-save">保存目标</button>',
+      onMount: function (node) {
+        node.querySelector("#goalDate").min = shift(0);
+      }
+    });
+  }
+
+  function saveGoalFromModal() {
+    const modal = document.getElementById("modal");
+    if (!modal) return;
+    const bankId = modal.querySelector("#goalBank").value;
+    const date = modal.querySelector("#goalDate").value;
+    const pass = Number(modal.querySelector("#goalPass").value);
+    const target = Number(modal.querySelector("#goalTarget").value);
+    if (!date) { showToast("请选择考试日期"); return; }
+    if (target < pass) { showToast("目标分不能低于及格分"); return; }
+    setGoal({ bankId: bankId, date: date, pass: pass, target: target });
+    closeModal();
+    renderView();
+    showToast("考试目标已更新");
+  }
+
   function applySettings() {
     root.dataset.theme = state.settings.theme;
     root.dataset.mode = resolvedMode();
@@ -658,10 +849,10 @@
 
   function openSettings() {
     const themes = [
-      { id: "editorial", name: "Editorial", desc: "温润阅读 · 纸张与墨色", dots: ["#f7f4ec", "#2b2723", "#2c6c68"] },
-      { id: "gruvbox", name: "Gruvbox", desc: "沉稳复古 · 暖黄与砖红", dots: ["#fbf1c7", "#3c3836", "#c35a0c"] },
-      { id: "everforest", name: "Everforest", desc: "自然柔和 · 苔绿与米白", dots: ["#f3f0e2", "#5c6a72", "#5c7a2e"] },
-      { id: "catppuccin", name: "Catppuccin", desc: "现代柔和 · 淡紫与雾蓝", dots: ["#eff1f5", "#4c4f69", "#6d5bd0"] }
+      { id: "editorial", name: "Editorial", desc: "纸张与墨色", dots: ["#f7f4ec", "#2b2723", "#2c6c68"] },
+      { id: "gruvbox", name: "Gruvbox", desc: "暖黄与砖红", dots: ["#fbf1c7", "#3c3836", "#c35a0c"] },
+      { id: "everforest", name: "Everforest", desc: "苔绿与米白", dots: ["#f3f0e2", "#5c6a72", "#5c7a2e"] },
+      { id: "catppuccin", name: "Catppuccin", desc: "淡紫与雾蓝", dots: ["#eff1f5", "#4c4f69", "#6d5bd0"] }
     ];
     const themeCards = themes.map(function (t) {
       return '<button class="theme-card" data-setting-theme="' + t.id + '" aria-pressed="' + (state.settings.theme === t.id) + '">' +
@@ -679,17 +870,17 @@
     }).join("");
     showModalContent({
       title: "外观与设置",
-      sub: "主题、阅读密度与练习偏好即时生效，并保存在本机。",
+      sub: "外观、信息密度和练习偏好即时生效，保存在本机。",
       size: "wide",
       body:
-        '<div class="settings-block"><div class="sec-label"><span>配色家族</span><span>每套独立支持明暗</span></div><div class="theme-grid">' + themeCards + "</div></div>" +
+        '<div class="settings-block"><div class="sec-label"><span>配色</span><span>每套都支持明暗</span></div><div class="theme-grid">' + themeCards + "</div></div>" +
         '<div class="settings-block"><div class="row wrap" style="justify-content:space-between"><div><div class="field-label">明暗模式</div><div class="hint">跟随系统会随设备外观自动切换</div></div><div class="seg" role="group" aria-label="明暗模式">' + modeButtons + "</div></div></div>" +
         '<div class="settings-block"><div class="row wrap" style="justify-content:space-between"><div><div class="field-label">信息密度</div><div class="hint">仅调整间距，不缩小字号</div></div><div class="seg" role="group" aria-label="信息密度">' + densityButtons + "</div></div></div>" +
-        '<div class="settings-block"><div class="setting-row"><div class="copy"><div class="t">显示练习计时</div><div class="s">关闭后计时仍在后台记录，限时模式除外</div></div><button class="switch" role="switch" data-setting-toggle="timer" aria-checked="' + state.settings.timer + '" aria-label="显示练习计时"></button></div>' +
-        '<div class="setting-row"><div class="copy"><div class="t">单选与判断点选即判</div><div class="s">关闭时统一先选答案、再点提交</div></div><button class="switch" role="switch" data-setting-toggle="instantJudge" aria-checked="' + state.settings.instantJudge + '" aria-label="单选与判断点选即判"></button></div></div>' +
-        '<div class="settings-block"><div class="setting-row"><div class="copy"><div class="t">AI 增强</div><div class="s">未配置模型 · 核心刷题不受影响</div></div><button class="btn btn-secondary btn-sm" data-act="ai-info">查看说明</button></div></div>' +
+        '<div class="settings-block"><div class="setting-row"><div class="copy"><div class="t">显示练习计时</div><div class="s">关闭后仍会记录实际用时，限时模式除外</div></div><button class="switch" role="switch" data-setting-toggle="timer" aria-checked="' + state.settings.timer + '" aria-label="显示练习计时"></button></div>' +
+        '<div class="setting-row"><div class="copy"><div class="t">单选和判断点选后直接判分</div><div class="s">关闭后先选答案，再点提交</div></div><button class="switch" role="switch" data-setting-toggle="instantJudge" aria-checked="' + state.settings.instantJudge + '" aria-label="单选和判断点选后直接判分"></button></div></div>' +
+        '<div class="settings-block"><div class="setting-row"><div class="copy"><div class="t">AI 讲解</div><div class="s">暂未开放，刷题、复习和模考不受影响</div></div><button class="btn btn-secondary btn-sm" data-act="ai-info">查看说明</button></div></div>' +
         '<div class="settings-block"><div class="setting-row"><div class="copy"><div class="t">演示数据</div><div class="s">141 道演示题 · 非真实考试原题</div></div><span class="badge">已标注</span></div>' +
-        '<div class="setting-row"><div class="copy"><div class="t">账户</div><div class="s">林澈 · 实例管理员 · 个人自托管实例</div></div><span class="avatar" aria-hidden="true">林</span></div></div>',
+        '<div class="setting-row"><div class="copy"><div class="t">账户</div><div class="s">林澈 · 个人账户</div></div><span class="avatar" aria-hidden="true">林</span></div></div>',
       footer: '<div class="grow">快捷键：⌘K 搜索 · Esc 关闭</div><button class="btn btn-primary" data-close>完成</button>',
       onMount: function (node) {
         node.querySelectorAll("[data-setting-theme]").forEach(function (btn) {
@@ -738,9 +929,13 @@
   }
 
   function openSearch() {
+    if (activeMock()) {
+      showToast("考试进行中，交卷后才能搜索题库");
+      return;
+    }
     ui.searchActive = 0;
     showModalContent({
-      title: "搜索与命令",
+      title: "搜索",
       body: false,
       size: "wide",
       extraClass: "search-modal",
@@ -790,7 +985,7 @@
 
   function searchMarkup(query) {
     const actions = [
-      { id: "today", label: "开始今日推荐", desc: "按预算组合到期、错题与未覆盖题", icon: "play" },
+      { id: "today", label: "开始今日推荐", desc: "按预算组合到期、错题与新题", icon: "play" },
       { id: "review", label: "打开复习集合", desc: "待复习、错题、薄弱与已排除", icon: "refresh" },
       { id: "mock", label: "开始一次模考", desc: "限时独立作答并生成报告", icon: "target" },
       { id: "plan", label: "查看学习计划", desc: "今日任务与预算安排", icon: "calendar" },
@@ -874,15 +1069,15 @@
     sideGoal.innerHTML =
       '<div class="goal-name">' + esc(goal.name) + "</div>" +
       '<div class="goal-line"><span>' + cnDate(goal.date) + " · " + weekday(goal.date) + "</span><span>" + countdown(goal.date) + "</span></div>" +
-      (latest ? '<div class="goal-line"><span>最近模考</span><span style="color:var(--fg);font-weight:600">' + latest.score + " / " + latest.total + "</span></div>" : '<div class="goal-line"><span>独立成绩</span><span>尚无</span></div>') +
+      (latest ? '<div class="goal-line"><span>最近模考</span><span style="color:var(--fg);font-weight:600">' + latest.score + " / " + latest.total + "</span></div>" : '<div class="goal-line"><span>模考成绩</span><span>尚无</span></div>') +
       '<div class="progress-line"><i style="width:' + Math.min(100, latest ? pct(latest.score, goal.target) : 0) + '%"></i></div>';
 
     const crumbMap = {
       home: ["刷题", "首页"], review: ["刷题", "复习"], plan: ["刷题", "学习计划"],
-      bank: ["题库", "工作区"], mock: ["模考", "模考中心"], profile: ["档案", "备考诊断"], report: ["模考", "成绩报告"]
+      bank: ["题库", "题目列表"], mock: ["模考", "模考中心"], profile: ["档案", "备考情况"], report: ["模考", "成绩报告"]
     };
     const crumb = crumbMap[ui.view] || ["工作台", ""];
-    crumbs.innerHTML = '<span class="crumb-root">EASYEXAM</span><span class="sep">/</span><span>' + crumb[0] + '</span><span class="sep">/</span><span class="crumb-now">' + crumb[1] + "</span>";
+    crumbs.innerHTML = '<span class="crumb-root">EASYEXAM</span><span class="sep" aria-hidden="true">/</span><span>' + crumb[0] + '</span><span class="sep" aria-hidden="true">/</span><span class="crumb-now">' + crumb[1] + "</span>";
   }
 
   function renderView() {
@@ -928,7 +1123,7 @@
 
   window.EE = {
     D: D,
-    TODAY: TODAY,
+    get TODAY() { return TODAY; },
     KEYS: { current: KEY, legacy: LEGACY },
     TYPE_LABEL: { single: "单选", multiple: "多选", judge: "判断" },
     PRESET_LABEL: {
@@ -972,6 +1167,8 @@
     reviewSets: reviewSets,
     recordAttempt: recordAttempt,
     rateCard: rateCard,
+    toggleWeak: toggleWeak,
+    estimateQuestionMinutes: estimateQuestionMinutes,
     markRead: markRead,
     chapterStats: chapterStats,
     overallStats: overallStats,
@@ -990,14 +1187,19 @@
     findTask: findTask,
     taskForDate: taskForDate,
     completeTask: completeTask,
+    applyLearningToPlan: applyLearningToPlan,
     skipTask: skipTask,
     resetPlanFuture: resetPlanFuture,
+    setGoal: setGoal,
+    refreshToday: refreshToday,
     resolvedMode: resolvedMode,
     applySettings: applySettings,
     showToast: showToast,
     showModalContent: showModalContent,
     closeModal: closeModal,
     openSettings: openSettings,
+    openGoalEditor: openGoalEditor,
+    saveGoalFromModal: saveGoalFromModal,
     openSearch: openSearch,
     navigate: navigate,
     renderChrome: renderChrome,
@@ -1009,4 +1211,11 @@
     activeMock: activeMock,
     removePracticeSession: removePracticeSession
   };
+
+  setInterval(function () {
+    if (refreshToday()) { renderChrome(); renderView(); }
+  }, 60000);
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden && refreshToday()) { renderChrome(); renderView(); }
+  });
 })();
