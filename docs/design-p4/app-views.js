@@ -43,159 +43,176 @@
     const act = E.activityToday();
     const days = E.dayDiff(goal.date);
     const budget = E.ui.homeBudget || 45;
-    const rec = E.recommendedPlan(budget, goal.bankId);
+    const rec = E.recommendedPlan(budget, goal.bankId, { noNew: days >= 0 && days <= 7 });
     const seq = E.seqInfo(goal.bankId);
-    const latest = E.state.mockHistory[0];
+    const goalMocks = E.state.mockHistory.filter(function (m) { return !m.bankId || m.bankId === goal.bankId; });
+    const latestFull = goalMocks.find(function (m) { return m.kind === "fixed" && m.countsForTrend !== false; }) || null;
+    const latestQuick = goalMocks.find(function (m) { return m.kind === "quick"; }) || null;
     const sessions = E.practiceSessions();
     const mock = E.activeMock();
     const plan = E.state.plan;
     const planTasks = plan && !plan.paused ? E.taskForDate(E.TODAY) : [];
     const planDone = planTasks.filter(function (t) { return t.status === "done"; }).length;
-    const weak = E.chapterStats(goal.bankId).filter(function (c) { return c.attempts >= 3 && c.accuracy < 70; }).sort(function (a, b) { return a.accuracy - b.accuracy; }).slice(0, 3);
+    const weak = E.chapterStats(goal.bankId).filter(function (c) { return c.attempts >= 3 && c.accuracy < 70; }).sort(function (a, b) { return a.accuracy - b.accuracy; })[0];
+    const bankTotal = E.state.questions.filter(function (q) { return q.bankId === goal.bankId; }).length;
+    const openSessions = sessions.length;
+    const backlog = scoped.due.length + scoped.wrong.length + scoped.weak.length;
+    const gap = latestFull ? Math.max(0, goal.target - latestFull.score) : null;
+    const achieved = latestFull && latestFull.score >= goal.target;
 
-    const recRows = rec.items.slice(0, 5).map(function (item, i) {
+    /* 主行动由真实状态决定：没有题→导入；有进行中→继续；没学过→顺序起步；
+       临近考试→错题与模考；已达标→减少新题、保持到期复习；其余→按预算推荐。 */
+    let launch;
+    if (!bankTotal) {
+      launch = {
+        kicker: "目标题库为空",
+        title: "先往「" + bank.short + "」里放题",
+        desc: "没有题目时无法练习或模考。粘贴文本导入，解析后逐题核对再入库。",
+        action: "open-import", primary: "导入题目", secondaryAction: "edit-goal", secondary: "更换目标题库",
+        meta: "支持粘贴文本；Excel、PDF、图片暂不能直接读取"
+      };
+    } else if (mock) {
+      const rem = Math.max(0, Math.round((mock.deadline - Date.now()) / 1000));
+      launch = {
+        kicker: "模考进行中",
+        title: rem <= 0 ? "本次模考已到时间，先收卷" : "先把这次模考做完",
+        desc: "倒计时按真实时间走，退出不暂停。当前已答 " + mock.items.filter(function (i) { return i.chosen && i.chosen.length; }).length + " / " + mock.items.length + " 题。",
+        action: "resume-mock", primary: rem <= 0 ? "进入并收卷" : "继续模考", secondaryAction: "nav", secondaryId: "mock", secondary: "查看模考中心",
+        meta: rem <= 0 ? "进入后会立即生成报告" : "剩余 " + E.minutesLabel(rem)
+      };
+    } else if (openSessions) {
+      const s = sessions[0];
+      const done = s.mode === "recite" ? s.items.filter(function (i) { return i.readDone; }).length : s.items.filter(function (i) { return i.submitted; }).length;
+      launch = {
+        kicker: "上次练习还没做完",
+        title: "接着上次的" + (s.mode === "recite" ? "背题" : "练习") + "继续",
+        desc: E.esc(s.title) + " · 已完成 " + done + " / " + s.items.length + " 题。进度已经保存，不会从头再来。",
+        action: "resume-session", actionId: s.id, primary: "继续练习", secondaryAction: "start-today", secondary: "另起一组今日推荐",
+        meta: s.recorded ? "计入学习记录" : "不计入学习记录"
+      };
+    } else if (!stats.attempts) {
+      launch = {
+        kicker: "还没有开始 · " + bank.short,
+        title: "从第一题开始，先把题库过一遍",
+        desc: "顺序通刷会记住读到哪；不确定水平时，也可以先做一次 20 题全真模拟再决定重点。",
+        action: "seq-continue", primary: "开始顺序刷题", secondaryAction: "open-mock", secondaryPaper: "fixed", secondary: "先做一次模考",
+        meta: bankTotal + " 题 · 按每题实际用时累计"
+      };
+    } else if (days >= 0 && days <= 7 && backlog) {
+      launch = {
+        kicker: "距考试 " + days + " 天 · 考前收敛",
+        title: "停止铺新题，先清到期、错题和薄弱",
+        desc: "考前一周做新题的收益低于把已知失分补稳。今天有 " + scoped.due.length + " 道到期、" + scoped.wrong.length + " 道错题、" + scoped.weak.length + " 道薄弱。",
+        action: "start-today", primary: "开始考前复习", secondaryAction: "open-mock", secondaryPaper: "fixed", secondary: "做一次全真模拟",
+        meta: "按预算排出 " + rec.qids.length + " 题 · 约 " + rec.minutes + " 分钟"
+      };
+    } else if (achieved) {
+      launch = {
+        kicker: "已达到目标 " + goal.target + " 分",
+        title: "减少新题，保持到期复习和手感",
+        desc: "最近一次全真模拟 " + latestFull.score + " 分。单次达标不等于稳定，接下来用短复习和间歇测评保持。",
+        action: "start-today", primary: backlog ? "做今天的到期复习" : "做一次 10 题快速测评", secondaryAction: "open-mock", secondaryPaper: "quick", secondary: "快速测评",
+        meta: "到期 " + scoped.due.length + " · 错题 " + scoped.wrong.length + " · 今日已学 " + act.minutes + " 分钟"
+      };
+    } else {
+      launch = {
+        kicker: latestFull ? "最近全真 " + latestFull.score + " 分 · 差目标 " + gap + " 分" : "尚未全真模考 · 目标 " + goal.target + " 分",
+        title: backlog ? "先清今天的 " + backlog + " 道到期、错题与薄弱" : "按今天的预算继续推进",
+        desc: "到期 " + scoped.due.length + " · 错题 " + scoped.wrong.length + " · 薄弱 " + scoped.weak.length + " · 未做 " + Math.max(0, stats.total - stats.covered) + "。预算内优先安排能直接减少失分的题。",
+        action: "start-today", primary: "开始今日推荐", secondaryAction: "start-today-setup", secondary: "调整范围",
+        meta: "排出 " + rec.qids.length + " 题 · 约 " + rec.minutes + " 分钟 · 随时可暂停"
+      };
+    }
+
+    const recRows = rec.items.slice(0, 4).map(function (item, i) {
       const q = E.qById(item.qid);
       if (!q) return "";
       const chapter = E.chapterOf(q);
       return '<div class="rec-row">' +
         '<span class="rec-idx">' + E.pad(i + 1) + "</span>" +
         '<span class="rec-body"><span class="rec-stem">' + E.esc(q.stem) + "</span>" +
-        '<span class="rec-meta">' + E.esc(chapter ? chapter.name : "") + " · " + E.TYPE_LABEL[q.type] + " · " + E.esc(q.difficulty) + "</span></span>" +
+        '<span class="rec-meta">' + E.esc(chapter ? chapter.name : "") + " · " + E.TYPE_LABEL[q.type] + "</span></span>" +
         '<span class="reason-chip">' + reasonLabel(item.reason) + "</span></div>";
     }).join("");
 
-    const continueHtml = sessions.length || mock ? '<div class="continue-list">' +
-      (mock ? (function () {
+    const continueHtml = (openSessions || mock) ? '<div class="continue-list">' +
+      (mock && launch.action !== "resume-mock" ? (function () {
         const rem = Math.max(0, Math.round((mock.deadline - Date.now()) / 1000));
         return '<div class="continue-row"><span class="icon-wrap">' + E.icon("target") + "</span>" +
           '<span class="copy"><span class="t">模考进行中 · ' + E.esc(mock.title) + "</span>" +
           '<span class="s">' + (rem <= 0 ? "已到截止时间，等待收卷" : "剩余 " + E.minutesLabel(rem)) + " · 倒计时不会暂停</span></span>" +
           '<button class="btn btn-secondary btn-sm" data-act="resume-mock">继续</button></div>';
       })() : "") +
-      sessions.map(function (s) {
+      (launch.action !== "resume-session" ? sessions.map(function (s) {
         const total = s.items.length;
         const done = s.mode === "recite"
           ? s.items.filter(function (item) { return item.readDone; }).length
           : s.items.filter(function (item) { return item.submitted; }).length;
         return '<div class="continue-row"><span class="icon-wrap">' + E.icon(s.mode === "recite" ? "book" : "play") + "</span>" +
-          '<span class="copy"><span class="t">' + E.esc((E.PRESET_LABEL[s.preset] || "练习") + " · " + (s.mode === "recite" ? "背题" : s.feedback === "delayed" ? "延迟反馈" : "即时反馈")) + "</span>" +
+          '<span class="copy"><span class="t">' + E.esc((E.PRESET_LABEL[s.preset] || "练习") + " · " + (s.mode === "recite" ? "背题" : "练习")) + "</span>" +
           '<span class="s">' + (s.recorded ? "计入学习记录" : "不计入学习记录") + " · " + (s.mode === "recite" ? "已读 " : "已答 ") + done + " / " + total + " 题</span></span>" +
           '<span class="bar"><i style="width:' + E.pct(done, total) + '%"></i></span>' +
           '<button class="btn btn-secondary btn-sm" data-act="resume-session" data-id="' + s.id + '">继续</button>' +
           '<button class="link-btn" data-act="discard-session" data-id="' + s.id + '">放弃</button></div>';
-      }).join("") + "</div>" : "";
+      }).join("") : "") + "</div>" : "";
 
     stage.innerHTML =
-      '<div class="home-grid"><div class="home-main">' +
-        '<section class="hero">' +
-          '<div class="hero-kicker"><span class="pill">' + (latest ? E.countdown(goal.date) : "尚未测评") + "</span><span class=\"tiny muted\">" + E.esc(bank.short) + " · 目标 " + goal.target + " 分</span></div>" +
-          "<h2>" + (latest ? '今天先做这 ' + rec.qids.length + ' 题' : '先测一次，<span class="br-mobile"><br></span>知道从哪开始') + "</h2>" +
-          '<p>' + (latest
-            ? "预计 " + rec.minutes + " 分钟，按到期、错题、薄弱和新题的顺序安排。"
-            : "完成一次 20 题测评，会得到一次完整成绩和分章节失分，再据此安排每天练什么。") + "</p>" +
-          '<div class="reason-row">' +
-            (rec.counts.due ? '<span class="reason-chip">到期 <b>' + rec.counts.due + "</b></span>" : "") +
-            (rec.counts.wrong ? '<span class="reason-chip">错题 <b>' + rec.counts.wrong + "</b></span>" : "") +
-            (rec.counts.weak ? '<span class="reason-chip">薄弱 <b>' + rec.counts.weak + "</b></span>" : "") +
-            '<span class="reason-chip">新题 <b>' + rec.counts.new + "</b></span>" +
+      '<div class="home-launch">' +
+        '<section class="panel launch-hero">' +
+          '<div class="launch-copy">' +
+            '<div class="launch-kicker"><span class="pill">' + E.countdown(goal.date) + '</span><span class="tiny muted">' + E.esc(bank.short) + " · 及格 " + goal.pass + " · 目标 " + goal.target + "</span></div>" +
+            "<h1 class=\"serif\">" + launch.title + "</h1>" +
+            "<p>" + launch.desc + "</p>" +
+            '<div class="launch-actions"><button class="btn btn-primary btn-lg" data-act="' + launch.action + '"' +
+              (launch.actionId ? ' data-id="' + launch.actionId + '"' : "") + ">" + E.icon(launch.action === "open-import" ? "upload" : launch.action === "resume-mock" ? "target" : "play") + launch.primary + "</button>" +
+              '<button class="btn btn-secondary" data-act="' + launch.secondaryAction + '"' +
+                (launch.secondaryId ? ' data-id="' + launch.secondaryId + '"' : "") +
+                (launch.secondaryPaper ? ' data-paper="' + launch.secondaryPaper + '"' : "") + ">" + launch.secondary + "</button>" +
+            "</div>" +
+            '<div class="launch-meta tiny muted">' + launch.meta + "</div>" +
           "</div>" +
-          '<div class="hero-actions">' +
-            (latest
-              ? '<button class="btn btn-primary btn-lg" data-act="start-today">' + E.icon("play") + "开始今日推荐</button>" +
-                '<button class="btn btn-secondary" data-act="start-today-setup">调整范围</button>' +
-                '<span class="meta">' + rec.qids.length + " 题 · 约 " + rec.minutes + " 分钟 · 随时可暂停</span>"
-              : '<button class="btn btn-primary btn-lg" data-act="open-mock" data-paper="fixed">' + E.icon("target") + "开始 20 题测评</button>" +
-                '<button class="btn btn-secondary" data-act="open-setup">直接刷题</button>' +
-                '<span class="meta">20 题 · 20 分钟 · 交卷后生成报告</span>') +
+          '<div class="launch-side">' +
+            '<div class="launch-fact"><span class="n">' + stats.coverage + '<span>%</span></span><span class="l">题库覆盖 · ' + stats.covered + " / " + stats.total + '</span></div>' +
+            '<div class="launch-fact"><span class="n">' + (act.count ? act.accuracy + '<span>%</span>' : "—") + '</span><span class="l">' + (act.count ? "今日正确率 · " + act.count + " 次" : "今天还没有作答") + "</span></div>" +
+            '<div class="launch-fact"><span class="n">' + stats.accuracy + '<span>%</span></span><span class="l">目标题库累计正确率</span></div>' +
           "</div>" +
         "</section>" +
-        '<div class="quick-grid">' +
-          '<button class="quick-card" data-act="quick" data-id="wrong"><span class="q-top"><span class="q-name">错题攻克</span>' + E.icon("arrow-right") + "</span><span class=\"q-desc\">" + scoped.wrong.length + " 道待清空 · 连续答对 2 次移出</span></button>" +
-          '<button class="quick-card" data-act="quick" data-id="weak"><span class="q-top"><span class="q-name">薄弱突破</span>' + E.icon("arrow-right") + "</span><span class=\"q-desc\">" + scoped.weak.length + " 道你标记过的题</span></button>" +
-          '<button class="quick-card" data-act="quick" data-id="due"><span class="q-top"><span class="q-name">到期复习</span>' + E.icon("arrow-right") + "</span><span class=\"q-desc\">" + scoped.due.length + " 道今天到期</span></button>" +
-          '<button class="quick-card" data-act="quick" data-id="recite"><span class="q-top"><span class="q-name">快速背题</span>' + E.icon("arrow-right") + "</span><span class=\"q-desc\">只看题目与答案，记录读到哪</span></button>" +
-        "</div>" +
         continueHtml +
-        '<section class="stat-strip">' +
-          '<div class="stat"><span class="stat-label">今日作答</span><span class="stat-value">' + act.count + "</span><span class=\"tiny muted\">" + (act.count ? "正确率 " + act.accuracy + "%" : "今天还没有作答") + "</span></div>" +
-          '<div class="stat"><span class="stat-label">到期复习</span><span class="stat-value">' + scoped.due.length + "</span><span class=\"tiny muted\">" + (scoped.due.length ? E.dueLabel(E.rec(scoped.due[0].id).card.due) : "今天没有到期题") + "</span></div>" +
-          '<div class="stat"><span class="stat-label">目标题库覆盖</span><span class="stat-value">' + stats.covered + "<span class=\"unit\"> / " + stats.total + "</span></span><span class=\"tiny muted\">" + stats.coverage + "% 已作答" + (scoped.excluded.length ? " · 排除 " + scoped.excluded.length + " 题" : "") + "</span></div>" +
-          '<div class="stat"><span class="stat-label">近 7 天用时</span><span class="stat-value">' + E.dailyStats(7).reduce(function (s, d) { return s + d.minutes; }, 0) + "<span class=\"unit\"> 分</span></span><span class=\"tiny muted\">按每题实际用时累计</span></div>" +
+        '<section class="mode-strip" aria-label="刷题方式">' +
+          '<button class="mode-card" data-act="seq-continue"><span class="m-ico">' + E.icon("list") + '</span><span class="m-body"><b>顺序刷题</b><span>' + (seq.remaining ? "从第 " + (seq.done + 1) + " 题继续 · 剩 " + seq.remaining + " 题" : "本题库已过一轮") + "</span></span>" + E.icon("arrow-right", "icon-sm") + "</button>" +
+          '<button class="mode-card" data-act="quick" data-id="wrong"><span class="m-ico">' + E.icon("refresh") + '</span><span class="m-body"><b>错题重做</b><span>' + scoped.wrong.length + " 道待清 · 连续答对 2 次移出</span></span>" + E.icon("arrow-right", "icon-sm") + "</button>" +
+          '<button class="mode-card" data-act="quick" data-id="recite"><span class="m-ico">' + E.icon("book") + '</span><span class="m-body"><b>背题模式</b><span>先回忆再看答案，只记录读到哪</span></span>' + E.icon("arrow-right", "icon-sm") + "</button>" +
+          '<button class="mode-card" data-act="open-setup"><span class="m-ico">' + E.icon("filter") + '</span><span class="m-body"><b>自定义练习</b><span>按题库、章节、题型和数量组题</span></span>' + E.icon("arrow-right", "icon-sm") + "</button>" +
         "</section>" +
         '<section class="panel rec-panel">' +
-          '<div class="section-head"><div><div class="section-title">今日推荐</div><div class="section-note">先到期，再错题和薄弱，最后补没做过的题。</div></div>' +
+          '<div class="section-head"><div><div class="section-title">今天的安排</div><div class="section-note">先到期，再错题和薄弱，最后补没做过的题；预算在开始前可改。</div></div>' +
             '<div class="seg" role="group" aria-label="今日预算">' + [30, 45, 60, 90].map(function (m) {
               return '<button data-budget="' + m + '" aria-pressed="' + (budget === m) + '">' + m + " 分</button>";
             }).join("") + "</div></div>" +
           '<div class="rec-summary"><span><b>' + rec.qids.length + "</b> 题 · 约 <b>" + rec.minutes + "</b> 分钟</span>" +
             '<span class="tiny muted">到期 ' + rec.counts.due + " · 错题 " + rec.counts.wrong + " · 薄弱 " + rec.counts.weak + " · 新题 " + rec.counts.new + "</span></div>" +
           (rec.spentToday ? '<div class="tiny muted">今天已学 ' + rec.spentToday + " 分钟，预算还剩 " + rec.remaining + " 分钟。</div>" : "") +
+          (rec.remaining <= 0 && budget ? '<div class="inline-warn">' + E.icon("alert") + "<span>今天的预算已经用完。想继续可以调高预算，或只做几道到期题。</span></div>" : "") +
           (rec.hiddenDue ? '<div class="inline-warn">' + E.icon("alert") + "<span>今天还有 " + rec.hiddenDue + " 道到期题没排进这组；提高预算或单独复习都可以。</span></div>" : "") +
           (otherDue ? '<div class="rec-more tiny muted">另有 ' + otherDue + " 道到期题属于其他题库，不计入当前目标。<button class=\"link-btn\" data-act=\"nav\" data-id=\"review\">去复习查看</button></div>" : "") +
-          '<div class="rec-list">' + (recRows || '<div class="bank-empty">当前没有可推荐的题。可以调整范围或先导入题目。</div>') + "</div>" +
-          (rec.items.length > 5 ? '<div class="rec-more tiny muted">还有 ' + (rec.items.length - 5) + " 题，会按同样顺序出现在本次练习中。</div>" : "") +
-          '<div class="rec-foot"><button class="btn btn-primary" data-act="start-today">开始练习 · ' + rec.minutes + " 分钟</button>" +
-            '<button class="btn btn-secondary" data-act="start-today-setup">调整范围</button>' +
-            '<span class="grow"></span><button class="link-btn" data-act="nav" data-id="review">查看全部复习题 ' + E.icon("arrow-right", "icon-sm") + "</button></div>" +
+          '<div class="rec-list">' + (recRows || '<div class="bank-empty">当前没有可推荐的题。可以调整范围、切换目标，或先导入题目。</div>') + "</div>" +
+          (rec.items.length > 4 ? '<div class="rec-more tiny muted">还有 ' + (rec.items.length - 4) + " 题，会按同样顺序出现在本次练习中。</div>" : "") +
+          (rec.qids.length ? '<div class="rec-foot"><button class="btn btn-primary" data-act="start-today">开始这 ' + rec.qids.length + " 题 · " + rec.minutes + ' 分钟</button><button class="btn btn-secondary" data-act="start-today-setup">调整范围</button></div>' : "") +
         "</section>" +
-        '<section class="seq-card panel">' +
-          '<div class="section-head"><div><div class="section-title">顺序通刷 · ' + E.esc(bank.short) + '</div><div class="section-note">从第一道没做过的题往后推进，退出后进度仍保留。</div></div>' +
-            '<span class="tiny muted mono">' + seq.done + " / " + seq.total + "</span></div>" +
-          '<div class="q-meter"><i style="width:' + seq.percent + '%"></i></div>' +
-          '<div class="seq-foot"><span class="tiny muted">' + (seq.next ? "下一题：第 " + (seq.done + 1) + " 题 · " + E.esc(seq.next.stem.slice(0, 28)) + "…" : "本题库已按顺序做过一轮") + "</span>" +
-            '<span class="row"><button class="btn btn-secondary btn-sm" data-act="seq-reset">重新开始</button>' +
-            '<button class="btn btn-primary btn-sm" data-act="seq-continue">' + (seq.done ? "继续顺序" : "开始顺序") + "</button></span></div>" +
-        "</section>" +
-      "</div>" +
-      '<aside class="home-side">' +
-        (plan ? '<section class="panel plan-mini">' +
-          '<div class="plan-mini-top"><div><div class="section-title">今日计划</div><div class="section-note">' + (plan.paused ? "已暂停 · 核心刷题不受影响" : planDone + " / " + planTasks.length + " 项完成") + "</div></div>" +
-            E.ring(planTasks.length ? E.pct(planDone, planTasks.length) : 0) + "</div>" +
-          (plan.paused ? '<div class="tiny muted">计划已暂停。恢复后会按剩余日期重排，不覆盖已完成记录。</div>' :
-            (planTasks.length ? planTasks.slice(0, 4).map(function (t) {
-              return '<div class="task' + (t.status === "done" ? " is-done" : "") + '"><span class="tick">' + (t.status === "done" ? E.icon("check") : "") + "</span><span>" + E.esc(t.title) + "</span></div>";
-            }).join("") + (planTasks.length > 4 ? '<div class="tiny muted">另有 ' + (planTasks.length - 4) + " 项，可在学习计划中查看。</div>" : "") : '<div class="tiny muted">今天没有安排任务。</div>')) +
-          '<div class="row" style="justify-content:space-between"><button class="link-btn" data-act="nav" data-id="plan">打开学习计划 ' + E.icon("arrow-right", "icon-sm") + "</button>" +
-            '<button class="link-btn" data-act="plan-toggle">' + (plan.paused ? "恢复" : "暂停") + "</button></div>" +
-        "</section>" : '<section class="panel plan-mini">' +
-          '<div class="plan-mini-top"><div><div class="section-title">学习计划</div><div class="section-note">可选 · 不建计划也能使用全部功能</div></div></div>' +
-          '<div class="tiny muted">按考试日期、每天可用时间和当前进度安排任务。</div>' +
-          '<button class="btn btn-secondary btn-sm" data-act="nav" data-id="plan">生成学习计划</button></section>') +
-        '<section class="panel goal-card">' +
-          '<div class="goal-head"><div><div class="t">' + E.esc(goal.name) + '</div><div class="d">' + E.cnDate(goal.date) + " · " + E.weekday(goal.date) + " · 及格 " + goal.pass + " 分 · 目标 " + goal.target + " 分</div></div>" + E.icon("target") + "</div>" +
-          (latest
-            ? '<div class="goal-numbers">' +
-                '<div><span class="num">' + latest.score + "<span> / 100</span></span><span class=\"lbl\">最近一次模考</span></div>" +
-                '<div><span class="num">' + stats.accuracy + "<span>%</span></span><span class=\"lbl\">目标题库正确率</span></div>" +
-                '<div><span class="num">' + stats.coverage + "<span>%</span></span><span class=\"lbl\">目标题库覆盖</span></div>" +
-              "</div>"
-            : '<div class="goal-numbers">' +
-                '<div><span class="num">' + stats.coverage + "<span>%</span></span><span class=\"lbl\">目标题库覆盖</span></div>" +
-                '<div><span class="num">' + stats.covered + "<span> / " + stats.total + "</span></span><span class=\"lbl\">已作答</span></div>" +
-              "</div>") +
-          (latest
-            ? '<div class="note">' + E.icon("alert") + "<span>最近一次 " + latest.score + " 分。单次成绩还不能说明稳定达标，多看几次。</span></div>"
-            : '<div class="note">' + E.icon("alert") + "<span>还没有模考成绩，先测一次再看得分差距。</span></div>") +
-          '<div class="row wrap" style="gap:8px"><button class="btn btn-secondary btn-sm" data-act="open-mock" data-paper="fixed">' + (latest ? "再做一次模考" : "开始 20 题测评") + "</button>" +
-            '<button class="btn btn-ghost btn-sm" data-act="edit-goal">切换目标</button></div>' +
-        "</section>" +
-        '<section class="panel recent-mock">' +
-          '<div class="section-head"><div class="section-title">最近模考</div><button class="link-btn" data-act="nav" data-id="mock">全部</button></div>' +
-          (E.state.mockHistory.length ? E.state.mockHistory.slice(0, 3).map(function (m) {
-            return '<button class="recent-line" data-act="report" data-id="' + m.id + '"><span class="l">' +
-              '<span class="t" style="display:block">' + E.esc(m.title) + '</span><span class="d" style="display:block">' + E.cnDate(m.date) + " · " + E.minutesText(m.durationSec) + (m.countsForTrend === false ? " · 不计入趋势" : "") + "</span></span>" +
-              '<span class="score">' + m.score + "<span> / " + m.total + "</span></span></button>";
-          }).join("") : '<div class="tiny muted">还没有模考记录。</div>') +
-        "</section>" +
-        '<section class="panel weak-list">' +
-          '<div class="section-head"><div><div class="section-title">需要补的章节</div><div class="section-note">按实际正确率排序，和主动标记的薄弱题分开算。</div></div></div>' +
-          (weak.length ? weak.map(function (c) {
-            return '<button class="weak-row" data-act="chapter-practice" data-bank="' + c.bankId + '" data-chapter="' + c.chapterId + '"><span class="top"><b>' + E.esc(c.name) + '</b><span class="pct">' + c.accuracy + "%</span></span>" +
-              '<span class="tiny muted">' + c.attempts + " 次作答 · 覆盖 " + c.coverage + "%</span>" +
-              '<span class="bar"><i style="width:' + Math.max(4, c.accuracy) + '%"></i></span></button>';
-          }).join("") : '<div class="tiny muted">作答还不够形成章节判断，至少 3 次作答后出现。</div>') +
-        "</section>" +
-      "</aside></div>";
+        '<div class="home-lower">' +
+          '<section class="panel plan-line">' +
+            '<div class="grow"><div class="section-title">学习计划</div><div class="section-note">' +
+              (plan ? (plan.paused ? "已暂停 · 核心刷题不受影响" : "今日 " + planDone + " / " + planTasks.length + " 项完成" + (planTasks.length ? " · 下一项：" + E.esc((planTasks.find(function (t) { return t.status !== "done"; }) || {}).title || "已全部完成") : "")) : "可选 · 按考试日期和每天可用时间排任务，不建也能用全部功能") +
+            "</div></div>" +
+            (plan ? '<button class="link-btn" data-act="nav" data-id="plan">打开计划 ' + E.icon("arrow-right", "icon-sm") + "</button>" : '<button class="btn btn-secondary btn-sm" data-act="nav" data-id="plan">生成计划</button>') +
+          "</section>" +
+          '<section class="panel space-line">' +
+            '<button class="space-item" data-act="nav" data-id="bank"><span class="si-top">' + E.icon("bank") + "题库</span><span class=\"si-num\">" + bankTotal + " 题</span><span class=\"si-note\">" + (E.state.importHistory.some(function (h) { return (h.failedRaw || []).length; }) ? "有导入待修正" : "管理、导入与校对") + "</span></button>" +
+            '<button class="space-item" data-act="nav" data-id="mock"><span class="si-top">' + E.icon("target") + "模考</span><span class=\"si-num\">" + (latestFull ? latestFull.score + " / 100" : latestQuick ? "快速 " + latestQuick.score : "未测") + "</span><span class=\"si-note\">" + (latestFull ? "最近全真 · 目标 " + goal.target : "全真与快速测评分开记录") + "</span></button>" +
+            '<button class="space-item" data-act="nav" data-id="profile"><span class="si-top">' + E.icon("chart") + "档案</span><span class=\"si-num\">" + (weak ? weak.accuracy + "%" : stats.accuracy + "%") + "</span><span class=\"si-note\">" + (weak ? "最弱章节 · " + E.esc(weak.name) : "看失分结构和下一步") + "</span></button>" +
+          "</section>" +
+        "</div>" +
+      "</div>";
 
     on("[data-budget]", "click", function () {
       E.ui.homeBudget = Number(this.dataset.budget);
@@ -245,7 +262,7 @@
           (tab === "excluded"
             ? '<button class="btn btn-ghost btn-sm" data-act="restore" data-id="' + q.id + '">恢复到练习</button>'
             : '<button class="btn btn-ghost btn-sm" data-act="exclude" data-id="' + q.id + '">排除</button>') +
-          '<span class="grow"></span><span class="tiny muted">' + (card ? "下次复习 " + E.cnDate(card.due) + " · 间隔约 " + card.stability.toFixed(1) + " 天" : "还没有复习安排") + "</span>" +
+          '<span class="grow"></span><span class="tiny muted">' + (card ? "下次复习 " + E.cnDate(card.due) + " · 约 " + (card.interval || Math.max(1, E.dayDiff(card.due))) + " 天后" : "还没有复习安排") + "</span>" +
         "</div>";
       return '<div class="review-item' + (open ? " is-open" : "") + '" data-qid="' + q.id + '">' +
         '<div class="review-row" data-act="review-toggle" data-id="' + q.id + '" role="button" tabindex="0">' +
@@ -474,18 +491,31 @@
 
   /* ------------------------------------------------------------ bank modal */
   function questionEditor(qid, draft) {
+    const LETTERS = "ABCDEF";
     const isNew = !qid && !draft;
-    const source = draft || (qid ? E.qById(qid) : null);
-    if (!source) return;
+    const source = draft || (qid ? E.qById(qid) : null) || {
+      type: "single",
+      difficulty: "中等",
+      chapterId: null,
+      bankId: null,
+      stem: "",
+      options: [{ key: "A", text: "" }, { key: "B", text: "" }, { key: "C", text: "" }, { key: "D", text: "" }],
+      answer: [],
+      explanation: "",
+      source: "手动录入",
+      version: 1
+    };
     const versions = qid ? (E.state.versions && E.state.versions[qid]) || [] : [];
     const chapters = E.state.banks.reduce(function (acc, b) {
       b.chapters.forEach(function (c) { acc.push({ bank: b, chapter: c }); });
       return acc;
     }, []);
+    const defaultChapter = source.chapterId || (chapters[0] && chapters[0].chapter.id);
     const type = source.type || "single";
-    function optionRow(o, i) {
-      return '<div class="editor-option" data-option-row="' + i + '">' +
-        '<label class="editor-pick"><input type="checkbox" name="correct" value="' + o.key + '"' + (source.answer.indexOf(o.key) !== -1 ? " checked" : "") + ' aria-label="选项 ' + o.key + ' 为正确答案"><span class="key">' + o.key + "</span></label>" +
+    function optionRow(o, i, checkedKeys) {
+      const checked = (checkedKeys || source.answer || []).indexOf(o.key) !== -1;
+      return '<div class="editor-option" data-option-row="' + i + '" data-key="' + o.key + '">' +
+        '<label class="editor-pick"><input type="checkbox" name="correct" value="' + o.key + '"' + (checked ? " checked" : "") + ' aria-label="选项 ' + o.key + ' 为正确答案"><span class="key">' + o.key + "</span></label>" +
         '<input class="input" name="opt-' + o.key + '" value="' + E.esc(o.text) + '" placeholder="选项 ' + o.key + ' 内容" aria-label="选项 ' + o.key + ' 内容">' +
         "</div>";
     }
@@ -494,14 +524,15 @@
         '<div class="field"><label class="field-label" for="edType">题型</label><select class="select" id="edType" name="edType">' +
           ["single", "multiple", "judge"].map(function (t) { return '<option value="' + t + '"' + (type === t ? " selected" : "") + ">" + E.TYPE_LABEL[t] + "</option>"; }).join("") + "</select></div>" +
         '<div class="field"><label class="field-label" for="edDiff">难度</label><select class="select" id="edDiff" name="edDiff">' +
-          ["简单", "中等", "较难"].map(function (d) { return '<option value="' + d + '"' + (source.difficulty === d ? " selected" : "") + ">" + d + "</option>"; }).join("") + "</select></div>" +
+          ["未标注", "简单", "中等", "较难"].map(function (d) { return '<option value="' + d + '"' + ((source.difficulty || "未标注") === d ? " selected" : "") + ">" + d + "</option>"; }).join("") + "</select></div>" +
         '<div class="field wide"><label class="field-label" for="edChapter">所属章节</label><select class="select" id="edChapter" name="edChapter">' +
-          chapters.map(function (item) { return '<option value="' + item.chapter.id + '" data-bank="' + item.bank.id + '"' + (source.chapterId === item.chapter.id ? " selected" : "") + ">" + E.esc(item.bank.short) + " · " + E.esc(item.chapter.name) + "</option>"; }).join("") + "</select></div>" +
+          chapters.map(function (item) { return '<option value="' + item.chapter.id + '" data-bank="' + item.bank.id + '"' + (defaultChapter === item.chapter.id ? " selected" : "") + ">" + E.esc(item.bank.short) + " · " + E.esc(item.chapter.name) + "</option>"; }).join("") + "</select></div>" +
         '<div class="field wide"><label class="field-label" for="edStem">题干</label><textarea class="input" id="edStem" name="edStem" rows="3" placeholder="输入完整题干，可含括号与长材料">' + E.esc(source.stem) + "</textarea></div>" +
       "</div>" +
       '<div class="field"><div class="row" style="justify-content:space-between"><span class="field-label">选项与正确答案</span><span class="tiny muted">勾选所有正确项；多选须全部选对才得分</span></div>' +
-        '<div class="editor-options" id="editorOptions">' + source.options.map(optionRow).join("") + "</div>" +
-        (type === "judge" ? '<div class="note" style="margin-top:8px">' + E.icon("alert") + "<span>判断题固定为“正确 / 错误”两个选项，答案唯一。切换题型会重置选项。</span></div>" : "") +
+        '<div class="editor-options" id="editorOptions">' + source.options.map(function (o, i) { return optionRow(o, i); }).join("") + "</div>" +
+        '<button class="link-btn" id="edAddOption" type="button" style="margin-top:8px">' + E.icon("plus", "icon-sm") + " 添加选项（最多 6 个）</button>" +
+        (type === "judge" ? '<div class="note" style="margin-top:8px">' + E.icon("alert") + "<span>判断题固定为“正确 / 错误”两个选项，答案唯一。切换题型会保留已填内容。</span></div>" : "") +
       "</div>" +
       '<div class="field"><label class="field-label" for="edExplain">解析</label><textarea class="input" id="edExplain" name="edExplain" rows="3" placeholder="写明依据；缺失会被质量检查标记为缺解析">' + E.esc(source.explanation || "") + "</textarea></div>" +
       '<div class="editor-note">' + E.icon("shield") + "<span>保存只影响之后的练习；已经开始或交卷的记录仍按当时的题目判分。</span></div>" +
@@ -520,25 +551,46 @@
         '<button class="btn btn-secondary" data-close>取消</button><button class="btn btn-primary" data-act="save-question" data-id="' + (qid || "") + '" data-draft="' + (draft ? draft.id : "") + '">保存题目</button>',
       onMount: function (node) {
         const typeSel = node.querySelector("#edType");
-        typeSel.addEventListener("change", function () {
-          const optionsWrap = node.querySelector("#editorOptions");
-          const current = Array.prototype.map.call(node.querySelectorAll("[name^=opt-]"), function (input, i) {
-            return { key: "ABCD"[i], text: input.value };
+        const optionsWrap = node.querySelector("#editorOptions");
+        const readRows = function () {
+          return Array.prototype.map.call(node.querySelectorAll("[data-option-row]"), function (row, i) {
+            const input = row.querySelector("input[name^=opt-]");
+            return { key: row.dataset.key || LETTERS[i], text: input ? input.value : "" };
           });
+        };
+        const checkedKeys = function () {
+          return Array.prototype.filter.call(node.querySelectorAll('input[name="correct"]:checked'), function (el) { return el.value; }).map(function (el) { return el.value; });
+        };
+        const paint = function (list, checked) {
+          optionsWrap.innerHTML = list.map(function (o, i) { return optionRow(o, i, checked); }).join("");
+        };
+        typeSel.addEventListener("change", function () {
+          const current = readRows();
+          const checked = checkedKeys();
           let next;
-          if (typeSel.value === "judge") next = [{ key: "A", text: "正确" }, { key: "B", text: "错误" }];
-          else if (current.length === 2) next = [{ key: "A", text: current[0].text || "" }, { key: "B", text: current[1].text || "" }, { key: "C", text: "" }, { key: "D", text: "" }];
-          else next = current.slice(0, 4);
-          optionsWrap.innerHTML = next.map(optionRow).join("");
-          const hint = node.querySelector(".editor-note");
-          if (hint) hint.innerHTML = E.icon("shield") + "<span>保存只影响之后的练习；已经开始或交卷的记录仍按当时的题目判分。</span>";
+          if (typeSel.value === "judge") {
+            next = [{ key: "A", text: "正确" }, { key: "B", text: "错误" }];
+          } else if (current.length === 2 && current[0].text === "正确" && current[1].text === "错误") {
+            next = [{ key: "A", text: "" }, { key: "B", text: "" }, { key: "C", text: "" }, { key: "D", text: "" }];
+          } else {
+            next = current.slice();
+            while (next.length < 4) next.push({ key: LETTERS[next.length], text: "" });
+          }
+          paint(next, checked);
         });
-        node.querySelectorAll("[data-version]").forEach(function () {});
+        node.querySelector("#edAddOption").addEventListener("click", function () {
+          const current = readRows();
+          if (current.length >= LETTERS.length) { E.showToast("最多支持 6 个选项"); return; }
+          const checked = checkedKeys();
+          current.push({ key: LETTERS[current.length], text: "" });
+          paint(current, checked);
+        });
       }
     });
   }
 
   function collectEditor(modal, qid, draftId) {
+    const LETTERS = "ABCDEF";
     const type = modal.querySelector("#edType").value;
     const diff = modal.querySelector("#edDiff").value;
     const chapterSel = modal.querySelector("#edChapter");
@@ -546,15 +598,23 @@
     const bankId = chapterSel.options[chapterSel.selectedIndex].dataset.bank;
     const stem = modal.querySelector("#edStem").value.trim();
     const explanation = modal.querySelector("#edExplain").value.trim();
-    const options = Array.prototype.map.call(modal.querySelectorAll("[data-option-row]"), function (row, i) {
+    const rawOptions = Array.prototype.map.call(modal.querySelectorAll("[data-option-row]"), function (row, i) {
       const input = row.querySelector("input[name^=opt-]");
-      return { key: "ABCD"[i], text: input.value.trim() };
+      return { key: row.dataset.key || LETTERS[i], text: input ? input.value.trim() : "" };
     });
-    const answers = Array.prototype.filter.call(modal.querySelectorAll('input[name="correct"]:checked'), function (el) { return el.value; }).map(function (el) { return el.value; });
+    const keyMap = {};
+    const options = rawOptions.filter(function (o) { return o.text; }).map(function (o, i) {
+      const nextKey = LETTERS[i];
+      keyMap[o.key] = nextKey;
+      return { key: nextKey, text: o.text };
+    });
+    const checkedRaw = Array.prototype.filter.call(modal.querySelectorAll('input[name="correct"]:checked'), function (el) { return el.value; }).map(function (el) { return el.value; });
+    const answers = checkedRaw.map(function (k) { return keyMap[k]; }).filter(Boolean);
     const errors = [];
     if (!stem) errors.push("题干不能为空");
-    if (options.filter(function (o) { return o.text; }).length < 2) errors.push("至少需要两个有内容的选项");
-    if (!answers.length) errors.push("至少选择一个正确答案");
+    if (options.length < 2) errors.push("至少需要两个有内容的选项");
+    if (!checkedRaw.length) errors.push("至少选择一个正确答案");
+    if (checkedRaw.length !== answers.length) errors.push("勾选的正确答案不能是空选项");
     if (new Set(answers).size !== answers.length) errors.push("答案重复：同一选项不能重复计分");
     if (type === "single" && answers.length !== 1) errors.push("单选题只能有一个正确答案");
     if (type === "judge" && (options.length !== 2 || options[0].text !== "正确" || options[1].text !== "错误")) errors.push("判断题必须为“正确 / 错误”两个选项");
@@ -588,7 +648,13 @@
       q.type = data.type; q.difficulty = data.diff; q.chapterId = data.chapterId; q.bankId = data.bankId;
       q.stem = data.stem; q.options = data.options; q.answer = data.answers; q.explanation = data.explanation;
       q.version += 1;
-      E.saveNow(); E.closeModal(); renderBank(); E.showToast("已保存为第 " + q.version + " 版，旧版本可在详情中恢复");
+      const fromRunner = E.ui._editFromRunner === qid;
+      E.ui._editFromRunner = null;
+      E.saveNow(); E.closeModal(); renderBank();
+      if (fromRunner) {
+        E.showToast("已保存题目；本轮仍按开题时的版本显示，下一轮生效");
+        E.renderRunner();
+      } else E.showToast("已保存为第 " + q.version + " 版，旧版本可在详情中恢复");
     } else {
       const nextId = "q" + (E.state.questions.length + 1);
       const q = {
@@ -629,7 +695,10 @@
     if (firstOpt !== -1) stemEnd = firstOpt;
     if (answerIdx !== -1 && answerIdx < stemEnd) stemEnd = answerIdx;
     if (explainIdx !== -1 && explainIdx < stemEnd) stemEnd = explainIdx;
-    const stem = lines.slice(0, stemEnd).join(" ").trim();
+    const stemLines = lines.slice(0, stemEnd).filter(function (l) { return !/^\s*难度\s*[:：]/.test(l); });
+    const stem = stemLines.join(" ").trim();
+    const diffMatch = raw.match(/(?:^|\n)\s*难度\s*[:：]\s*(简单|中等|较难)/);
+    const difficulty = diffMatch ? diffMatch[1] : "";
     const options = [];
     if (firstOpt !== -1) {
       for (let i = firstOpt; i < lines.length; i += 1) {
@@ -683,6 +752,7 @@
       answers: answers,
       explanation: explanation,
       type: type,
+      difficulty: difficulty,
       errors: errors,
       missingExplanation: !explanation,
       valid: errors.length === 0
@@ -696,126 +766,191 @@
 
   function openImport(opts) {
     opts = opts || {};
-    const bankId = E.ui.bankId || E.state.banks[0].id;
-    let parsed = null;
-    let format = "text";
-    E.showModalContent({
-      title: "导入题目",
-      sub: "空行分隔每道题，逐题核对原文和解析结果；有问题的题可以改好再导入。",
-      size: "wide",
-      body:
-        '<div class="row wrap" style="gap:8px;margin-bottom:12px"><div class="seg" role="group" aria-label="导入格式">' +
-          '<button data-import-format="text" aria-pressed="true">粘贴文本</button><button data-import-format="xlsx" aria-pressed="false">Excel</button><button data-import-format="pdf" aria-pressed="false">PDF</button><button data-import-format="image" aria-pressed="false">图片 OCR</button></div>' +
-          '<span class="tiny muted">目前只支持粘贴文本；其他格式请先转成文字。</span></div>' +
-        '<div id="formatNote" class="inline-warn" hidden></div>' +
-        '<div class="field"><div class="row" style="justify-content:space-between"><label class="field-label" for="importText">题目文本</label><button class="link-btn" id="importSample">填入示例</button></div>' +
-          '<textarea class="input mono" id="importText" rows="9" placeholder="题干\nA. 选项\nB. 选项\n答案: B\n解析: …\n\n（空行分隔下一题）">' + E.esc(opts.text || "") + "</textarea></div>" +
-        '<div class="row wrap" style="gap:12px;margin-top:10px"><label class="field" style="margin:0"><span class="field-label">导入到题库</span><select class="select" id="importBank">' +
-          E.state.banks.map(function (b) { return '<option value="' + b.id + '"' + (bankId === b.id ? " selected" : "") + ">" + E.esc(b.name) + "</option>"; }).join("") + "</select></label>" +
-          '<button class="btn btn-secondary" data-act="import-parse" style="align-self:flex-end">解析并预览</button></div>' +
-        '<div id="importPreview" class="import-preview"><div class="bank-empty">解析后在这里逐题核对，确认前不会加入题库。</div></div>',
-      footer: '<div class="grow"><span class="tiny muted" id="importFootNote">有问题的题会列在预览里，可以逐题修正。</span></div><button class="btn btn-secondary" data-close>取消</button><button class="btn btn-primary" data-act="import-confirm" disabled>确认导入</button>',
-      onMount: function (node) {
-        const textarea = node.querySelector("#importText");
-        const invalidate = function () {
-          if (!E.ui._import || !E.ui._import.parsed) return;
-          E.ui._import.parsed = null;
-          node.querySelector("#importPreview").innerHTML = '<div class="bank-empty">原文已修改，请重新解析后再确认导入。</div>';
-          const confirm = node.querySelector('[data-act="import-confirm"]');
-          if (confirm) confirm.disabled = true;
-        };
-        textarea.addEventListener("input", invalidate);
-        node.querySelector("#importSample").addEventListener("click", function () {
-          textarea.value = SAMPLE_IMPORT;
-          invalidate();
-        });
-        node.querySelector("#importBank").addEventListener("change", invalidate);
-        node.querySelectorAll("[data-import-format]").forEach(function (btn) {
-          btn.addEventListener("click", function () {
-            format = btn.dataset.importFormat;
-            node.querySelectorAll("[data-import-format]").forEach(function (el) { el.setAttribute("aria-pressed", String(el.dataset.importFormat === format)); });
-            const warn = node.querySelector("#formatNote");
-            if (format === "text") { warn.hidden = true; }
-            else {
-              warn.hidden = false;
-              warn.innerHTML = E.icon("alert") + "<span>" + ({ xlsx: "Excel 文件暂不能直接读取。可以把表格内容复制成文本后粘贴。", pdf: "PDF 暂不能直接读取。请粘贴文字内容。", image: "图片识别暂未接入。请粘贴识别后的文字。" }[format]) + "</span>";
-            }
-          });
-        });
-        E.ui._import = { parsed: null, node: node };
-      }
+    const bankId = opts.bankId || E.ui.bankId || E.state.banks[0].id;
+    E.ui.importState = {
+      text: opts.text || "",
+      bankId: bankId,
+      difficulty: "中等",
+      parsed: null,
+      filter: "all",
+      result: null
+    };
+    E.ui.bankId = bankId;
+    E.navigate("import");
+  }
+
+  function importState() {
+    if (!E.ui.importState) E.ui.importState = { text: "", bankId: E.ui.bankId || E.state.banks[0].id, difficulty: "中等", parsed: null, filter: "all", result: null };
+    return E.ui.importState;
+  }
+
+  function markDuplicates(parsed) {
+    const seen = {};
+    E.state.questions.forEach(function (q) { seen[q.stem] = true; });
+    parsed.forEach(function (p) {
+      p.duplicate = Boolean(p.stem && seen[p.stem]);
+      if (p.stem) seen[p.stem] = true;
+    });
+    return parsed;
+  }
+
+  function importRowNew(p, i) {
+    const bank = E.bankById(importState().bankId);
+    const status = p.duplicate ? '<span class="badge badge-warn">重复</span>' : p.valid ? '<span class="badge badge-ok">可导入</span>' : '<span class="badge badge-bad">待修正</span>';
+    const structured =
+      '<div class="proof-structured">' +
+        '<div class="proof-line"><span class="k">题干</span><span class="v">' + (p.stem ? E.esc(p.stem) : '<span class="warn">—</span>') + "</span></div>" +
+        '<div class="proof-line"><span class="k">选项</span><span class="v">' + (p.options.length ? p.options.map(function (o) { return E.esc(o.key + ". " + o.text); }).join("<br>") : '<span class="warn">—</span>') + "</span></div>" +
+        '<div class="proof-line"><span class="k">答案</span><span class="v">' + (p.answers.length ? E.esc(p.answers.join("")) : '<span class="warn">—</span>') + " · " + E.esc(E.TYPE_LABEL[p.type] || p.type) + " · " + E.esc(p.difficulty || ("难度未标注 · 按默认「" + (importState().difficulty || "中等") + "」")) + "</span></div>" +
+        '<div class="proof-line"><span class="k">解析</span><span class="v">' + (p.explanation ? E.esc(p.explanation) : '<span class="warn">缺解析</span>') + "</span></div>" +
+        (p.errors.length ? '<div class="proof-errors">' + p.errors.map(function (e) { return '<span class="bad">' + E.esc(e) + "</span>"; }).join("") + "</div>" : "") +
+      "</div>";
+    return '<article class="proof-row' + (p.valid ? "" : " is-bad") + '" id="imp-row-' + i + '">' +
+      '<div class="proof-head"><span class="idx">' + E.pad(p.index) + "</span>" + status +
+        (p.missingExplanation ? '<span class="badge">缺解析</span>' : "") +
+        '<span class="grow"></span><span class="tiny muted">' + E.esc(bank ? bank.short : "") + "</span></div>" +
+      '<div class="proof-grid">' +
+        '<div class="proof-raw"><div class="proof-label">原文</div><pre>' + E.esc(p.raw) + "</pre></div>" +
+        '<div class="proof-label-wrap"><div class="proof-label">解析结果</div>' + structured + "</div>" +
+      "</div>" +
+      (!p.valid ? '<div class="proof-fix"><textarea class="input mono" rows="4" data-fix-text="' + i + '">' + E.esc(p.raw) + "</textarea>" +
+        '<button class="btn btn-secondary btn-sm" data-act="import-fix-parse" data-index="' + i + '">重新解析这一题</button></div>' : "") +
+    "</article>";
+  }
+
+  function renderImportWorkspace() {
+    const w = importState();
+    if (w.result) { renderImportResult(w); return; }
+    const parsed = w.parsed || [];
+    const visible = w.filter === "bad" ? parsed.filter(function (p) { return !p.valid; }) : parsed;
+    const valid = parsed.filter(function (p) { return p.valid && !p.duplicate; });
+    const dup = parsed.filter(function (p) { return p.duplicate; });
+    const bad = parsed.filter(function (p) { return !p.valid; });
+    const missing = valid.filter(function (p) { return p.missingExplanation; });
+    stage.innerHTML =
+      '<div class="view-head"><div class="head-copy"><div class="eyebrow">题库 · 导入</div><h1 class="serif">导入与校对</h1>' +
+        '<p>原文和解析结果并排核对；确认前不会写入题库。导入后可以直接练这批题，或回到题库继续处理待修正内容。</p></div>' +
+        '<div class="head-actions"><button class="btn btn-secondary" data-act="nav" data-id="bank">返回题库</button>' +
+        '<button class="btn btn-primary" data-act="import-confirm"' + (valid.length ? "" : " disabled") + '>导入可用的 ' + valid.length + " 题</button></div></div>" +
+      '<div class="import-workspace">' +
+        '<section class="import-source panel panel-pad">' +
+          '<div class="section-head"><div><div class="section-title">原文</div><div class="section-note">空行分隔每道题。支持“难度：较难”这样的标注；未标注的题按下方默认难度入库。</div></div></div>' +
+          '<div class="seg" role="group" aria-label="导入格式"><button aria-pressed="true">粘贴文本</button><button disabled title="暂不支持">Excel</button><button disabled title="暂不支持">PDF</button><button disabled title="暂不支持">图片</button></div>' +
+          '<div class="tiny muted" style="margin-top:8px">Excel、PDF 和图片暂不能直接读取；请先转成文字再粘贴。</div>' +
+          '<textarea class="input mono" id="importText" rows="12" placeholder="题干\nA. 选项\nB. 选项\n答案: B\n解析: …\n\n（空行分隔下一题）">' + E.esc(w.text) + "</textarea>" +
+          '<div class="row wrap" style="gap:12px;margin-top:10px">' +
+            '<label class="field" style="margin:0"><span class="field-label">导入到题库</span><select class="select" id="importBank">' +
+              E.state.banks.map(function (b) { return '<option value="' + b.id + '"' + (w.bankId === b.id ? " selected" : "") + ">" + E.esc(b.name) + "</option>"; }).join("") + "</select></label>" +
+            '<label class="field" style="margin:0"><span class="field-label">默认难度</span><select class="select" id="importDifficulty">' +
+              ["未标注", "简单", "中等", "较难"].map(function (d) { return '<option value="' + d + '"' + (w.difficulty === d ? " selected" : "") + ">" + d + "</option>"; }).join("") + "</select></label>" +
+          "</div>" +
+          '<div class="row" style="margin-top:12px"><button class="btn btn-primary" data-act="import-parse">解析并预览 ' + E.icon("arrow-right", "icon-sm") + "</button>" +
+            '<button class="link-btn" data-act="import-sample">填入示例</button></div>' +
+        "</section>" +
+        '<section class="import-proof panel">' +
+          '<div class="section-head" style="padding:16px 18px 0"><div><div class="section-title">解析与校对</div><div class="section-note">' +
+            (parsed.length ? "解析出 " + parsed.length + " 题 · 可导入 " + valid.length + " · 待修正 " + bad.length + " · 重复 " + dup.length + (missing.length ? " · 缺解析 " + missing.length : "") : "粘贴原文后点“解析并预览”。") +
+          "</div></div>" +
+          (parsed.length ? '<div class="seg" role="group" aria-label="筛选"><button data-act="import-filter" data-filter="all" aria-pressed="' + (w.filter === "all") + '">全部 ' + parsed.length + '</button><button data-act="import-filter" data-filter="bad" aria-pressed="' + (w.filter === "bad") + '">待修正 ' + bad.length + "</button></div>" : "") +
+          "</div>" +
+          (parsed.length ? '<div class="import-batch"><span class="tiny muted">批量设置本批难度</span>' +
+            '<select class="select" id="importBatchDiff"><option value="">选择难度</option>' + ["中等", "简单", "较难", "未标注"].map(function (d) { return "<option>" + d + "</option>"; }).join("") + "</select>" +
+            '<button class="btn btn-ghost btn-sm" data-act="import-batch-diff">应用到未标注题</button>' +
+            '<span class="grow"></span><span class="tiny muted">重复题不会再次导入</span></div>' : "") +
+          (parsed.length ? '<div class="proof-list">' + (visible.length ? visible.map(function (p) { return importRowNew(p, parsed.indexOf(p)); }).join("") : '<div class="bank-empty">当前筛选下没有题目。</div>') + "</div>" :
+            '<div class="import-empty">' + E.icon("upload", "icon-lg") + '<div class="empty-title">还没有解析结果</div><p>在左侧粘贴题目后解析；每道题都会保留原文，方便逐项核对。</p></div>') +
+          '<div class="import-foot-bar">' +
+            '<span class="tiny muted">可导入 <b>' + valid.length + "</b> · 待修正 <b>" + bad.length + "</b> · 重复 <b>" + dup.length + "</b></span>" +
+            '<span class="grow"></span>' +
+            (parsed.length && bad.length ? '<button class="link-btn" data-act="import-filter" data-filter="bad">先看待修正</button>' : "") +
+            '<button class="btn btn-primary" data-act="import-confirm"' + (valid.length ? "" : " disabled") + ">确认导入</button>" +
+          "</div>" +
+        "</section>" +
+      "</div>";
+
+    const textarea = $("#importText");
+    if (textarea) textarea.addEventListener("input", function () {
+      w.text = this.value;
+      if (w.parsed) { w.parsed = null; }
+    });
+    const bankSel = $("#importBank");
+    if (bankSel) bankSel.addEventListener("change", function () {
+      w.bankId = this.value; w.parsed = null;
+      E.ui.bankId = w.bankId;
+      E.renderImportWorkspace();
+    });
+    const diffSel = $("#importDifficulty");
+    if (diffSel) diffSel.addEventListener("change", function () {
+      w.difficulty = this.value;
+      if (w.parsed) E.renderImportWorkspace();
     });
   }
 
-  function importRow(p, i) {
-    const compare = '<details class="import-compare"><summary>对照原文</summary>' +
-      '<div class="compare-grid"><div><div class="tiny muted">原文</div><pre>' + E.esc(p.raw) + "</pre></div>" +
-      '<div><div class="tiny muted">解析结果</div><div class="compare-result">' +
-        '<div><b>题干</b>' + E.esc(p.stem || "—") + "</div>" +
-        '<div><b>选项</b>' + (p.options.length ? p.options.map(function (o) { return E.esc(o.key + ". " + o.text); }).join("<br>") : "—") + "</div>" +
-        '<div><b>答案</b>' + E.esc(p.answers.join("") || "—") + " · <b>题型</b>" + E.esc(E.TYPE_LABEL[p.type] || p.type) + "</div>" +
-        '<div><b>解析</b>' + E.esc(p.explanation || "—") + "</div>" +
-      "</div></div></div></details>";
-    const fix = p.valid ? "" :
-      '<div class="import-fix"><textarea class="input mono" rows="5" data-fix-text="' + i + '">' + E.esc(p.raw) + "</textarea>" +
-      '<button class="btn btn-secondary btn-sm" data-act="import-fix-parse" data-index="' + i + '">重新解析这一题</button></div>';
-    return '<div class="import-row' + (p.valid ? "" : " is-bad") + '">' +
-      '<div class="idx">' + E.pad(p.index) + "</div>" +
-      '<div class="body"><div class="t">' + E.esc(p.stem || "（无法识别题干）") + '</div><div class="s">' +
-        (p.valid ? E.TYPE_LABEL[p.type] + " · " + p.options.length + " 个选项 · 答案 " + p.answers.join("") : "原文：" + E.esc(p.raw.slice(0, 60))) + "</div>" +
-        (p.missingExplanation && p.valid ? '<div class="tiny warn">缺解析，导入后会标记为不完整</div>' : "") +
-        (p.errors.length ? '<div class="tiny bad">' + E.esc(p.errors.join("；")) + "</div>" : "") +
-        compare + fix +
-      "</div>" +
-      '<div>' + (p.valid ? '<span class="badge badge-ok">可导入</span>' : '<span class="badge badge-bad">待修正</span>') + "</div></div>";
+  function renderImportResult(w) {
+    const r = w.result;
+    stage.innerHTML =
+      '<div class="view-head"><div class="head-copy"><div class="eyebrow">题库 · 导入完成</div><h1 class="serif">已导入 ' + r.count + " 题</h1>" +
+        '<p>已按第 1 版存入「' + E.esc(E.bankById(w.bankId).short) + "」，可以马上练这批题，或回到题库继续校对。</p></div>" +
+        '<div class="head-actions"><button class="btn btn-secondary" data-act="nav" data-id="bank">返回题库</button>' +
+          (r.qids.length ? '<button class="btn btn-primary" data-act="import-practice">练这批题 · ' + r.qids.length + "</button>" : "") + "</div></div>" +
+      '<section class="panel import-result">' +
+        '<div class="segmented-summary"><div class="summary-cell"><b>' + r.count + "</b><span>已导入</span></div>" +
+          '<div class="summary-cell"><b>' + r.failed + "</b><span>待修正</span></div>" +
+          '<div class="summary-cell"><b>' + r.duplicates + "</b><span>重复跳过</span></div>" +
+          '<div class="summary-cell"><b>' + r.missing + "</b><span>缺解析</span></div></div>" +
+        (r.failed ? '<div class="inline-warn">' + E.icon("alert") + "<span>还有 " + r.failed + " 题没导入。原文已保留，可以继续修正后再导入。</span></div>" +
+          '<button class="btn btn-secondary" data-act="import-continue-failed">继续处理待修正</button>' : "") +
+        '<div class="row wrap" style="margin-top:16px"><button class="btn btn-secondary" data-act="import-new">再导入一批</button>' +
+          '<button class="btn btn-ghost" data-act="nav" data-id="bank">查看题库</button></div>' +
+      "</section>";
   }
 
-  function renderImportPreview(node) {
-    const parsed = E.ui._import.parsed || [];
-    const valid = parsed.filter(function (p) { return p.valid; });
-    const missing = valid.filter(function (p) { return p.missingExplanation; });
-    const invalid = parsed.filter(function (p) { return !p.valid; });
-    node.querySelector("#importPreview").innerHTML =
-      '<div class="import-summary"><span>解析出 <b>' + parsed.length + "</b> 题</span><span class=\"ok\">可导入 <b>" + valid.length + "</b></span>" +
-        (missing.length ? '<span class="warn">缺解析 <b>' + missing.length + "</b></span>" : "") +
-        (invalid.length ? '<span class="bad">待修正 <b>' + invalid.length + "</b></span>" : "") + "</div>" +
-      '<div class="import-table">' + parsed.map(importRow).join("") + "</div>";
-    const confirm = node.querySelector('[data-act="import-confirm"]');
-    if (confirm) confirm.disabled = valid.length === 0;
-    const foot = node.querySelector("#importFootNote");
-    if (foot) foot.textContent = invalid.length ? "先修正待修正的题，或只导入可导入的 " + valid.length + " 题。" : "核对无误后导入。导入不会覆盖已有题目。";
+  function parseImportWorkspace() {
+    const w = importState();
+    const text = w.text.trim();
+    if (!text) { E.showToast("先粘贴题目文本"); return; }
+    w.parsed = markDuplicates(E.parseImport(text, w.bankId));
+    E.renderImportWorkspace();
+    E.showToast("解析出 " + w.parsed.length + " 题，确认前不会入库");
   }
 
   function confirmImport() {
-    const parsed = E.ui._import ? E.ui._import.parsed : null;
-    if (!parsed) { E.showToast("请先解析并预览"); return; }
-    const valid = parsed.filter(function (p) { return p.valid; });
-    const missing = valid.filter(function (p) { return p.missingExplanation; });
-    const failed = parsed.filter(function (p) { return !p.valid; });
-    const bankId = E.ui._import.node.querySelector("#importBank").value;
-    const bank = E.bankById(bankId);
+    const w = importState();
+    if (!w.parsed) { E.showToast("请先解析并预览"); return; }
+    const usable = w.parsed.filter(function (p) { return p.valid && !p.duplicate; });
+    const missing = usable.filter(function (p) { return p.missingExplanation; });
+    const failed = w.parsed.filter(function (p) { return !p.valid; });
+    const duplicates = w.parsed.filter(function (p) { return p.duplicate; });
+    const bank = E.bankById(w.bankId);
     const chapter = bank.chapters[0];
-    valid.forEach(function (p) {
+    const qids = [];
+    usable.forEach(function (p) {
       const id = "q" + (E.state.questions.length + 1);
       E.state.questions.push({
-        id: id, bankId: bankId, chapterId: chapter.id, type: p.type, difficulty: "中等",
+        id: id, bankId: w.bankId, chapterId: chapter.id, type: p.type,
+        difficulty: p.difficulty || w.difficulty || "中等",
         stem: p.stem, options: p.options, answer: p.answers, explanation: p.explanation,
         source: "文本导入 · " + E.TODAY, version: 1
       });
+      qids.push(id);
     });
     E.state.importHistory.unshift({
       id: "imp-" + Date.now(), title: "文本导入 · " + bank.short,
-      count: valid.length, date: E.TODAY, status: valid.length ? "已导入" : "未导入",
+      count: usable.length, date: E.TODAY, status: usable.length ? "已导入" : "未导入", bankId: w.bankId,
       note: missing.length ? missing.length + " 题缺解析" : invalidNote(failed),
       failedRaw: failed.map(function (p) { return p.raw; })
     });
-    E.ui.bankId = bankId; E.ui.bankTab = "questions";
-    E.saveNow(); E.closeModal(); renderBank();
-    E.showToast("已导入 " + valid.length + " 题" + (missing.length ? " · " + missing.length + " 题缺解析" : "") + (failed.length ? " · " + failed.length + " 题待修正" : ""));
+    E.ui.bankId = w.bankId; E.ui.bankTab = "questions";
+    w.result = { count: usable.length, failed: failed.length, duplicates: duplicates.length, missing: missing.length, qids: qids, failedRaw: failed.map(function (p) { return p.raw; }) };
+    E.saveNow();
+    E.renderImportWorkspace();
+    E.showToast("已导入 " + usable.length + " 题" + (duplicates.length ? " · 跳过重复 " + duplicates.length + " 题" : "") + (failed.length ? " · " + failed.length + " 题待修正" : ""));
   }
+
   function invalidNote(failed) {
     return failed.length ? failed.length + " 题待修正" : "全部完整";
   }
+
 
   function qualityCheck() {
     const missing = E.state.questions.filter(function (q) { return !q.explanation; });
@@ -860,8 +995,10 @@
   E.saveDraft = saveDraft;
   E.openImport = openImport;
   E.parseImport = parseImport;
-  E.renderImportPreview = renderImportPreview;
+  E.parseImportWorkspace = parseImportWorkspace;
+  E.renderImportWorkspace = renderImportWorkspace;
   E.confirmImport = confirmImport;
+  E.sampleImport = SAMPLE_IMPORT;
   E.qualityCheck = qualityCheck;
   E.openBankQuestion = function (q) {
     E.ui.bankSelected = q.id; E.ui.bankMobileDetail = true; E.navigate("bank");
