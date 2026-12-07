@@ -77,6 +77,10 @@ def start_exam(payload: ExamSessionPayload, request: Request, user=Depends(curre
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        # Blueprint shortage or a scope that matches nothing is a request the
+        # server understood but cannot satisfy; no session was created.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/complete")

@@ -575,7 +575,9 @@ test('True Chrome Browser E2E: Editorial Precision Full Lifecycle', async (t) =>
       assert.ok(await page.locator('.diagnosis .review-stats .stat').count() >= 4)
       await page.waitForSelector('.diagnosis .panel', { timeout: 5000 })
 
-      const recRows = page.locator('.diagnosis .panel').last().locator('.list-row')
+      // The recommendations panel is addressed directly: the diagnosis tab now
+      // also carries the practice-history panel after it.
+      const recRows = page.locator('[data-testid="review-recommendations"] .list-row')
       await recRows.first().waitFor({ state: 'visible', timeout: 8000 })
       await recRows.first().locator('.btn').click()
       await page.waitForSelector('.focus-mode', { timeout: 10000 })

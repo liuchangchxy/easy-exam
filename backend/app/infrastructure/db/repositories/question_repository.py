@@ -728,6 +728,32 @@ class QuestionRepository:
                 result.append(item)
             return result
 
+    def tag_ids_for_versions(self, version_ids: List[str]) -> Dict[str, List[str]]:
+        """Current tag entities for a set of pinned question versions.
+
+        The scope filter has to work on the version the session pins, not the
+        bank's current tag list: a question whose tags changed after the
+        snapshot must still be found or excluded by what it was worth then.
+        """
+        ids = [str(v) for v in (version_ids or []) if v]
+        if not ids:
+            return {}
+        out: Dict[str, List[str]] = {}
+        with transaction(self.db_path) as conn:
+            # SQLite's bind limit is 999; chunk to stay safe on large banks.
+            for start in range(0, len(ids), 500):
+                chunk = ids[start:start + 500]
+                placeholders = ",".join("?" for _ in chunk)
+                rows = conn.execute(
+                    f"""SELECT qti.question_version_id, qti.tag_id
+                        FROM question_tag_items qti
+                        WHERE qti.question_version_id IN ({placeholders})""",
+                    tuple(chunk),
+                ).fetchall()
+                for version_id, tag_id in rows:
+                    out.setdefault(version_id, []).append(tag_id)
+        return out
+
     def list_content_for_bank(self, bank_id: str, user_id: str, include_archived: bool = False) -> List[dict]:
         """Return all questions belonging to the bank for content management without personal study/kill filtering."""
         archive_clause = "" if include_archived else "AND q.is_deleted = 0"

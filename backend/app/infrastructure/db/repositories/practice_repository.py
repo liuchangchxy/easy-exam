@@ -159,6 +159,36 @@ class PracticeRepository:
             rows = conn.execute(query, tuple(params)).fetchall()
             return [dict(r) for r in rows]
 
+    def list_finished_sessions(self, user_id: str, mode: str | None = None, limit: int = 20) -> list[dict]:
+        """Recently finished sessions, newest first, with their stored reports.
+
+        History is a read of immutable reports: this never re-scores a session.
+        A finished session without a report is returned with ``report`` None so
+        the caller can say the outcome is unavailable instead of inventing one.
+        """
+        lim = max(1, min(int(limit or 20), 100))
+        query = (
+            "SELECT id, bank_id, mode, total_questions, time_limit, is_completed, status, "
+            "score, time_spent, created_at, updated_at, completed_at, result_json "
+            "FROM practice_sessions WHERE user_id = ? AND is_completed = 1 "
+            "AND COALESCE(status, 'completed') != 'abandoned'"
+        )
+        params: list = [user_id]
+        if mode:
+            query += " AND mode = ?"
+            params.append(mode)
+        query += " ORDER BY COALESCE(completed_at, updated_at, created_at) DESC LIMIT ?"
+        params.append(lim)
+        with transaction(self.db_path) as conn:
+            rows = [dict(r) for r in conn.execute(query, tuple(params)).fetchall()]
+        for row in rows:
+            raw = row.pop("result_json", None)
+            try:
+                row["report"] = json.loads(raw) if raw else None
+            except (TypeError, ValueError):
+                row["report"] = None
+        return rows
+
     def abandon_session(self, session_id: str, user_id: str) -> bool:
         with transaction(self.db_path) as conn:
             cur = conn.execute(
@@ -1059,6 +1089,36 @@ class PracticeRepository:
                 "correct": int(totals["correct"] or 0),
                 "tracked_questions": int(questions),
                 "weak_questions": int(weak),
+            }
+
+    def today_metrics(self, user_id: str) -> dict:
+        """What the learner has actually done since local midnight.
+
+        Today's card must be a fact, not an estimate: attempts and correctness
+        come from the immutable attempt rows created today.
+        """
+        with transaction(self.db_path) as conn:
+            row = conn.execute(
+                """SELECT COUNT(*) AS attempts,
+                          COALESCE(SUM(CASE WHEN a.correctness = 'CORRECT' THEN 1 ELSE 0 END), 0) AS correct,
+                          COALESCE(SUM(a.time_spent), 0) AS time_spent,
+                          COUNT(DISTINCT a.question_id) AS questions
+                   FROM answer_attempts a
+                   JOIN questions q ON q.id = a.question_id AND q.is_deleted = 0
+                   JOIN question_bank_members m ON m.bank_id = a.bank_id AND m.user_id = a.user_id
+                   JOIN question_versions qv ON qv.id = a.question_version_id
+                   WHERE a.user_id = ? AND date(a.created_at, 'localtime') = date('now', 'localtime')
+                     AND UPPER(qv.type) NOT IN ('FILL', 'ESSAY', 'SHORT_ANSWER', 'SUBJECTIVE')""",
+                (user_id,),
+            ).fetchone()
+            attempts = int(row["attempts"] or 0)
+            correct = int(row["correct"] or 0)
+            return {
+                "attempts": attempts,
+                "correct": correct,
+                "questions": int(row["questions"] or 0),
+                "time_spent": int(row["time_spent"] or 0),
+                "accuracy": round(correct / attempts * 100, 2) if attempts else None,
             }
 
     def trends(self, user_id: str, bank_id: str | None = None, window_days: int = 14) -> dict:

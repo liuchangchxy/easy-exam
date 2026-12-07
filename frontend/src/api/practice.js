@@ -37,6 +37,16 @@ export const toggleFlag = (token, sessionId, questionId) => request(`/practice/s
   body: JSON.stringify({ question_id: questionId }),
 })
 
+export const listSessionHistory = (token, { mode = null, limit = 20 } = {}) => {
+  const params = new URLSearchParams()
+  if (mode) params.set('mode', mode)
+  if (limit) params.set('limit', String(limit))
+  const query = params.toString()
+  return request(`/practice/sessions/history${query ? `?${query}` : ''}`, {
+    headers: authHeaders(token),
+  })
+}
+
 export const listActiveSessions = (token, mode = null) => {
   const query = mode ? `?mode=${encodeURIComponent(mode)}` : ''
   return request(`/practice/sessions/active${query}`, {

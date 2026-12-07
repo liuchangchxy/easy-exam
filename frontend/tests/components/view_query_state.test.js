@@ -80,6 +80,7 @@ vi.mock('../../src/api/practice', () => ({
   listActiveSessions: vi.fn().mockResolvedValue([]),
   abandonSession: vi.fn().mockResolvedValue({}),
   abandonAllSessions: vi.fn().mockResolvedValue({}),
+  listSessionHistory: vi.fn().mockResolvedValue([]),
 }))
 vi.mock('../../src/api/learning', () => ({
   getLearningTrends: vi.fn().mockResolvedValue(null),

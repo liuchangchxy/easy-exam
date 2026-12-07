@@ -10,6 +10,12 @@ def summary(request: Request, user=Depends(current_user)):
     return request.app.state.services.learning.summary(user["id"])
 
 
+@router.get("/today")
+def today(request: Request, user=Depends(current_user)):
+    """Attempts and accuracy recorded since local midnight."""
+    return request.app.state.services.learning.today(user["id"])
+
+
 @router.get("/trends")
 def trends(
     bank_id: str | None = None,

@@ -114,6 +114,72 @@
             </div>
           </div>
 
+          <!-- Practice preferences (FN-516 / Q-201): device-scoped, immediate. -->
+          <div class="settings-subhead">
+            <div class="setting-name">{{ t('ep.settings.practice_prefs') }}</div>
+            <div class="setting-desc">{{ t('ep.settings.practice_prefs_note') }}</div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-label">
+              <div class="setting-name">{{ t('ep.settings.pref_timer') }}</div>
+              <div class="setting-desc">{{ t('ep.settings.pref_timer_desc') }}</div>
+            </div>
+            <div class="segmented" role="radiogroup" :aria-label="t('ep.settings.pref_timer')">
+              <button
+                type="button"
+                class="segment"
+                :class="{ 'is-active': practicePrefs.showTimer }"
+                role="radio"
+                :aria-checked="practicePrefs.showTimer"
+                data-testid="pref-timer-on"
+                @click="setPref('showTimer', true)"
+              >{{ t('ep.settings.pref_on') }}</button>
+              <button
+                type="button"
+                class="segment"
+                :class="{ 'is-active': !practicePrefs.showTimer }"
+                role="radio"
+                :aria-checked="!practicePrefs.showTimer"
+                data-testid="pref-timer-off"
+                @click="setPref('showTimer', false)"
+              >{{ t('ep.settings.pref_off') }}</button>
+            </div>
+          </div>
+          <div class="setting-row">
+            <div class="setting-label">
+              <div class="setting-name">{{ t('ep.settings.pref_instant_judge') }}</div>
+              <div class="setting-desc">{{ t('ep.settings.pref_instant_judge_desc') }}</div>
+            </div>
+            <div class="segmented" role="radiogroup" :aria-label="t('ep.settings.pref_instant_judge')">
+              <button
+                type="button"
+                class="segment"
+                :class="{ 'is-active': practicePrefs.instantJudge }"
+                role="radio"
+                :aria-checked="practicePrefs.instantJudge"
+                data-testid="pref-instant-on"
+                @click="setPref('instantJudge', true)"
+              >{{ t('ep.settings.pref_on') }}</button>
+              <button
+                type="button"
+                class="segment"
+                :class="{ 'is-active': !practicePrefs.instantJudge }"
+                role="radio"
+                :aria-checked="!practicePrefs.instantJudge"
+                data-testid="pref-instant-off"
+                @click="setPref('instantJudge', false)"
+              >{{ t('ep.settings.pref_off') }}</button>
+            </div>
+          </div>
+          <div class="setting-row setting-row-top">
+            <div class="setting-label">
+              <div class="setting-desc">{{ t('ep.settings.auto_save_hint') }}</div>
+            </div>
+            <button type="button" class="btn btn-sm btn-quiet" data-testid="pref-reset" @click="resetPrefs">
+              {{ t('ep.settings.pref_reset') }}
+            </button>
+          </div>
+
         </section>
 
         <!-- Language -->
@@ -380,6 +446,7 @@ import { useConfirm } from '../composables/useConfirm.js'
 import { useToast } from '../composables/useToast.js'
 import { useTheme } from '../composables/useTheme.js'
 import { DENSITY_STORAGE_KEY, normalizeDensityPreference, restoreDensityPreference } from '../composables/density.js'
+import { usePracticePreferences } from '../composables/practicePreferences.js'
 import { getAiConfig, updateAiConfig, testAiConfig } from '../api/ai'
 import { listSessions, revokeOtherSessions } from '../api/admin'
 import pkg from '../../package.json'
@@ -454,6 +521,13 @@ function requestLogout() {
 const showPasswordModal = ref(false)
 const appVersion = pkg.version
 const density = ref('balanced')
+
+// Practice preferences are device-scoped and apply immediately (FN-516).
+const { prefs: practicePrefs, setPref, reset: restorePracticePrefs } = usePracticePreferences()
+
+function resetPrefs() {
+  restorePracticePrefs()
+}
 
 // CSS `order` values keep the historic item DOM order while showing four
 // groups: personal, collaboration/instance, operations, about.
@@ -800,6 +874,7 @@ onMounted(() => {
 .settings-section-head { margin-bottom: 22px; }
 .settings-section-head h2 { margin: 0; font-family: var(--font-serif); font-size: 22px; font-weight: 600; line-height: 1.3; }
 .settings-section-head p { margin: 6px 0 0; font-size: 12px; line-height: 1.7; color: var(--ink-3); max-width: 58ch; }
+.settings-subhead { margin: 26px 0 4px; padding-top: 18px; border-top: 1px solid var(--line-strong); }
 
 .setting-row { display: flex; align-items: center; justify-content: space-between; gap: 28px; padding: 16px 0; border-top: 1px solid var(--line); }
 .setting-row-top { align-items: flex-start; }

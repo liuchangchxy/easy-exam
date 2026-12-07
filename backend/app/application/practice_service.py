@@ -1,7 +1,17 @@
+from backend.app.domain.learning import scope as scope_rules
 from backend.app.domain.learning.scoring import score_answer
 
 
 EXAM_TIME_EXPIRED = "EXAM_TIME_EXPIRED"
+
+
+class EmptyScopeError(ValueError):
+    """A scoped request matched no question, so no session may be created.
+
+    Kept distinct from the generic ``ValueError`` (an empty bank, for example)
+    so the API can answer 422 for a filter that is valid but empty, without
+    changing the established status of the other refusal paths.
+    """
 
 
 class ExamTimeExpiredError(ValueError):
@@ -51,6 +61,43 @@ class PracticeService:
             return [q for q in self.questions.list_for_bank(bank_id, user_id) if q["id"] in due_qids]
         return self.questions.list_for_bank(bank_id, user_id)
 
+    def _chapters_for_banks(self, requested_banks: list[str], user_id: str) -> list[dict]:
+        if not self.banks:
+            return []
+        chapters: list[dict] = []
+        for bid in requested_banks:
+            try:
+                chapters.extend(self.banks.list_chapters(bid, user_id) or [])
+            except Exception:
+                continue
+        return chapters
+
+    def _apply_scope(self, questions: list[dict], requested_banks: list[str], user_id: str, scope: dict) -> list[dict]:
+        """Narrow the candidate set to the configurator's scope.
+
+        Applied before the explicit ``question_ids`` allow-list and before
+        truncation: a scope is a real restriction, not a display hint, and an
+        empty result must reach the caller's refusal path instead of quietly
+        falling back to the whole bank.
+        """
+        if not scope_rules.has_scope(scope):
+            return questions
+        expanded = scope_rules.expand_chapters(
+            self._chapters_for_banks(requested_banks, user_id),
+            scope.get("chapter_ids") or [],
+        )
+        tag_lookup: dict[str, list[str]] = {}
+        if scope.get("tag_ids"):
+            getter = getattr(self.questions, "tag_ids_for_versions", None)
+            if getter is not None:
+                tag_lookup = getter([q.get("version_id") for q in questions])
+        result = []
+        for question in questions:
+            version_tags = tag_lookup.get(question.get("version_id"))
+            if scope_rules.question_in_scope(question, scope, expanded, version_tags):
+                result.append(question)
+        return result
+
     def start_session(
         self,
         user_id: str,
@@ -99,6 +146,9 @@ class PracticeService:
                 from backend.app.domain.exams.blueprint import select_questions_by_blueprint
                 candidate_questions = select_questions_by_blueprint(candidate_questions, saved_bp["blueprint"], total_questions)
 
+        requested_scope = scope_rules.normalize_scope(config)
+        candidate_questions = self._apply_scope(candidate_questions, requested_banks, user_id, requested_scope)
+
         if question_ids is not None:
             allowed_map = {q["id"]: q for q in candidate_questions}
             questions = [allowed_map[qid] for qid in question_ids if qid in allowed_map]
@@ -106,11 +156,19 @@ class PracticeService:
             questions = candidate_questions
 
         selected = questions if blueprint_id else (questions[:total_questions] if total_questions > 0 else questions)
+        # Random order is an explicit learner choice; the default stays the
+        # stable sequential order so resuming and planning remain predictable.
+        if str((config or {}).get("order") or "").upper() == "RANDOM" and len(selected) > 1:
+            import random
+            selected = list(selected)
+            random.SystemRandom().shuffle(selected)
         if not selected:
             # A bank with nothing in it cannot produce a paper; every mode must
-            # refuse, or the practice page opens onto an empty session. A bank
-            # that has questions but none matching the request keeps the old
-            # behaviour (the caller may still show an empty scoped session).
+            # refuse, or the practice page opens onto an empty session. A valid
+            # scope that matches nothing is a separate, explicit refusal: the
+            # server must never widen it back to the whole bank.
+            if scope_rules.has_scope(requested_scope):
+                raise EmptyScopeError("当前筛选条件下没有符合条件的题目")
             empty_bank = bool(bank_rows) and all(
                 int(row.get("question_count") or 0) == 0 for row in bank_rows.values()
             )
@@ -123,6 +181,8 @@ class PracticeService:
 
         session_config = dict(config or {})
         session_config["bank_ids"] = requested_banks
+        if scope_rules.has_scope(requested_scope):
+            session_config["scope"] = scope_rules.describe_scope(requested_scope)
         if record_mistakes is not None:
             session_config["record_mistakes"] = record_mistakes
 
@@ -153,6 +213,39 @@ class PracticeService:
                 "updated_at": s.get("updated_at"),
             })
         return sessions
+
+    def list_history(self, user_id: str, mode: str | None = None, limit: int = 20) -> list[dict]:
+        """Finished sessions with the report each one stored at completion.
+
+        Reports are historical facts; this reads them verbatim. Sessions that
+        were abandoned are excluded because they never produced an outcome.
+        """
+        rows = self.practices.list_finished_sessions(user_id, mode, limit)
+        banks: dict[str, str] = {}
+        out = []
+        for row in rows:
+            bid = row["bank_id"]
+            if bid not in banks:
+                bank = self.banks.get_for_user(bid, user_id) if self.banks else None
+                banks[bid] = (bank or {}).get("name") or ""
+            report = row.get("report") or {}
+            out.append({
+                "id": row["id"],
+                "bank_id": bid,
+                "bank_name": banks.get(bid) or "",
+                "mode": row["mode"],
+                "status": row.get("status") or "",
+                "total_questions": int(row.get("total_questions") or 0),
+                "answered_count": int(report.get("answered_count") or 0),
+                "correct_count": int(report.get("correct_count") or 0),
+                "accuracy": report.get("accuracy"),
+                "score": report.get("score"),
+                "time_spent": int(row.get("time_spent") or report.get("time_spent") or 0),
+                "has_report": bool(report),
+                "created_at": row.get("created_at"),
+                "completed_at": row.get("completed_at") or row.get("updated_at"),
+            })
+        return out
 
     def abandon_session(self, user_id: str, session_id: str) -> dict:
         success = self.practices.abandon_session(session_id, user_id)
@@ -302,6 +395,10 @@ class PracticeService:
         session.pop("flags_json", None)
         session.pop("questions_json", None)
         session.pop("result_json", None)
+        # The runner needs the mode/order/timer decisions the session was
+        # started with, not only the question snapshots.
+        session["config"] = __import__("json").loads(session.get("config_json") or "{}")
+        session.pop("config_json", None)
         session["questions"] = self.questions.list_for_snapshot(snapshot, user_id, session_id=session.get("id"))
         session["question_ids"] = [q["id"] for q in session["questions"]]
         if session["mode"] == "EXAM" and not session["is_completed"]:
@@ -451,6 +548,19 @@ class PracticeService:
         }
         snapshot = __import__("json").loads(session.get("questions_json") or "[]")
         questions_in_session = self.questions.list_for_snapshot(snapshot, user_id, session_id=session.get("id")) if hasattr(self.questions, "list_for_snapshot") else []
+        # A completed practice report is the place a learner reviews what they
+        # answered; it needs at least the stem, type and standard answer for each
+        # question, not only the answered ones. Exam reports already expose this,
+        # and history replay must not depend on the current bank version.
+        report_questions = {
+            question["id"]: {
+                "stem": question.get("stem"),
+                "type": question.get("type"),
+                "answer": question.get("answer"),
+                "explanation": question.get("explanation"),
+            }
+            for question in questions_in_session
+        }
         if session["mode"] == "EXAM":
             # The report's review section must also cover blank questions, so
             # expose the standard answer for every question without an attempt.
@@ -477,6 +587,10 @@ class PracticeService:
             "bank_id": session["bank_id"],
             "bank_ids": __import__("json").loads(session.get("config_json") or "{}").get("bank_ids") or [session["bank_id"]],
             "mode": session["mode"],
+            "bank_name": (self.banks.get_for_user(session["bank_id"], user_id) or {}).get("name") if self.banks else None,
+            "config": __import__("json").loads(session.get("config_json") or "{}"),
+            "created_at": session.get("created_at"),
+            "updated_at": session.get("updated_at"),
             "exam_profile_id": session.get("exam_profile_id"),
             "blueprint_id": session.get("blueprint_id"),
             "is_completed": True,
@@ -490,9 +604,11 @@ class PracticeService:
             "score": total_score,
             "accuracy": accuracy,
             "time_spent": int(session.get("time_spent") or 0),
+            "scope": __import__("json").loads(session.get("config_json") or "{}").get("scope") or {},
             "type_stats": type_stats,
             "tag_stats": tag_stats,
             "answers": answers,
+            "question_snapshots": report_questions,
         }
         self.practices.save_result(user_id, session_id, report)
         if was_active:

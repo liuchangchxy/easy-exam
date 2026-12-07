@@ -2,13 +2,15 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
 import ReviewView from '../../src/views/ReviewView.vue'
 import { t } from '../../src/composables/useLocale.js'
+import { listSessionHistory } from '../../src/api/practice'
 
 const mockQuery = vi.hoisted(() => ({ value: {} }))
-const state = vi.hoisted(() => ({ due: [], mistakes: [], killed: [] }))
+const state = vi.hoisted(() => ({ due: [], mistakes: [], killed: [], trends: null }))
+const mockRouter = vi.hoisted(() => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }))
 
 vi.mock('vue-router', () => ({
   useRoute: () => ({ query: mockQuery.value }),
-  useRouter: () => ({ push: vi.fn(), replace: vi.fn(), back: vi.fn() }),
+  useRouter: () => mockRouter,
 }))
 
 vi.mock('../../src/api/banks', () => ({
@@ -36,10 +38,11 @@ vi.mock('../../src/api/practice', () => ({
   listActiveSessions: vi.fn().mockResolvedValue([]),
   abandonSession: vi.fn().mockResolvedValue({}),
   abandonAllSessions: vi.fn().mockResolvedValue({}),
+  listSessionHistory: vi.fn().mockResolvedValue([]),
 }))
 
 vi.mock('../../src/api/learning', () => ({
-  getLearningTrends: vi.fn().mockResolvedValue(null),
+  getLearningTrends: vi.fn(async () => state.trends),
   getStudyPlan: vi.fn().mockResolvedValue(null),
   getRecommendations: vi.fn().mockResolvedValue([]),
 }))
@@ -59,6 +62,9 @@ function rowKeys(wrapper) {
 
 describe('ReviewView unified review queue', () => {
   beforeEach(() => {
+    listSessionHistory.mockResolvedValue([])
+    state.trends = null
+    mockRouter.push.mockClear()
     state.due = [
       { question_id: 'q1', bank_id: 'b1', stem: 'One', type: 'SINGLE', due_at: '2026-11-13T08:00:00Z', mistake_count: 3, is_weak_flagged: true },
       { question_id: 'q2', bank_id: 'b2', stem: 'Two', type: 'SINGLE', due_at: '2026-11-13T09:00:00Z', is_weak_flagged: false },
@@ -150,6 +156,66 @@ describe('ReviewView unified review queue', () => {
 
     await wrapper.find('[data-testid="review-reason-all"]').trigger('click')
     expect(wrapper.findAll('.review-queue-row')).toHaveLength(4)
+
+    wrapper.unmount()
+  })
+
+  it('lists finished sessions as history and opens the report they stored', async () => {
+    listSessionHistory.mockResolvedValue([
+      {
+        id: 's1',
+        mode: 'PRACTICE',
+        bank_name: 'Bank One',
+        total_questions: 10,
+        answered_count: 10,
+        accuracy: 80,
+        has_report: true,
+        completed_at: '2026-12-08T10:00:00',
+      },
+      {
+        id: 's2',
+        mode: 'MISTAKE',
+        bank_name: 'Bank Two',
+        total_questions: 4,
+        answered_count: 4,
+        accuracy: 50,
+        has_report: false,
+        completed_at: '2026-12-07T09:00:00',
+      },
+    ])
+    const wrapper = await mountView({ tab: 'diagnosis' })
+
+    const rows = wrapper.findAll('.review-history-row')
+    expect(rows).toHaveLength(2)
+    expect(rows[0].text()).toContain('80%')
+    expect(rows[0].text()).toContain(t('ep.practice.setup'))
+    expect(rows[1].find('.btn').attributes('disabled')).toBeDefined()
+
+    await rows[0].find('.btn').trigger('click')
+    expect(mockRouter.push).toHaveBeenCalledWith('/practice/s1')
+
+    wrapper.unmount()
+  })
+
+  it('keeps finished sessions reachable when the trend analysis is unavailable', async () => {
+    state.trends = null
+    listSessionHistory.mockResolvedValue([
+      {
+        id: 's9',
+        mode: 'PRACTICE',
+        bank_name: 'Bank One',
+        total_questions: 5,
+        answered_count: 5,
+        accuracy: 100,
+        has_report: true,
+        completed_at: '2026-12-08T10:00:00',
+      },
+    ])
+    const wrapper = await mountView({ tab: 'diagnosis' })
+
+    expect(wrapper.find('.diagnosis .empty-title').exists()).toBe(true)
+    expect(wrapper.findAll('.review-history-row')).toHaveLength(1)
+    expect(wrapper.find('.review-history-row').text()).toContain('100%')
 
     wrapper.unmount()
   })

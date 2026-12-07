@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from backend.app.dependencies import current_user
+from backend.app.application.practice_service import EmptyScopeError
 
 router = APIRouter(prefix="/practice", tags=["practice"])
 
@@ -41,6 +42,12 @@ class FlagPayload(BaseModel):
     question_id: str
 
 
+@router.get("/sessions/history")
+def list_history(mode: str | None = None, limit: int = 20, request: Request = None, user=Depends(current_user)):
+    """Finished sessions and the report each one stored at completion."""
+    return request.app.state.services.practice.list_history(user["id"], mode, limit)
+
+
 @router.get("/sessions/active")
 def list_active_sessions(request: Request, mode: str | None = None, user=Depends(current_user)):
     return request.app.state.services.practice.list_active_sessions(user["id"], mode)
@@ -58,6 +65,8 @@ def start_session(payload: StartSessionPayload, request: Request, user=Depends(c
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except EmptyScopeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

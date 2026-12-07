@@ -13,6 +13,13 @@
         </div>
       </div>
       <div class="focus-top-right">
+        <span
+          v-if="timerVisible"
+          class="focus-timer mono"
+          :class="{ 'is-warn': timerWarn }"
+          data-testid="practice-timer"
+          :aria-label="t('ep.practice.timer_label')"
+        >{{ timerText }}</span>
         <button
           v-if="question"
           type="button"
@@ -135,10 +142,51 @@
             <span v-if="practiceReport.partial_count" class="tag warn">{{ t('ep.practice.report_partial') }} {{ practiceReport.partial_count }}</span>
             <span class="tag bad">{{ t('ep.practice.report_wrong') }} {{ practiceReport.incorrect_count }}</span>
             <span class="tag">{{ t('ep.practice.report_blank') }} {{ practiceReport.unanswered_count }}</span>
+            <span v-if="reportScopeLabel" class="tag" data-testid="practice-report-scope">{{ t('ep.practice.report_scope') }} · {{ reportScopeLabel }}</span>
           </div>
+          <p v-if="deferredFeedback" class="hint report-deferred-note">{{ t('ep.practice.report_deferred_note') }}</p>
+
+          <!-- Per-question review: the report is where answers are read, not re-scored. -->
+          <section v-if="reportRows.length" class="report-review" data-testid="practice-report-review">
+            <div class="report-review-head">
+              <span class="rule-label">{{ t('ep.practice.report_review') }}</span>
+              <span class="small dim">{{ reportRows.length }} / {{ practiceReport.total_questions }}</span>
+            </div>
+            <div class="report-review-list">
+              <article
+                v-for="row in reportRows"
+                :key="row.qid"
+                class="report-review-row"
+                :class="'is-' + row.status"
+                :data-question-id="row.qid"
+              >
+                <div class="report-review-top">
+                  <span class="mono report-review-no">{{ row.number }}</span>
+                  <span class="qtype mono">{{ row.typeLabel }}</span>
+                  <span class="report-review-stem">{{ row.stem }}</span>
+                  <span class="tag" :class="row.statusTagClass">{{ row.statusLabel }}</span>
+                </div>
+                <div class="report-review-detail">
+                  <div class="answer-line">
+                    <span>{{ t('ep.practice.answer') }}</span>
+                    <span class="ans">{{ row.correctAnswer || t('ep.practice.ungraded') }}</span>
+                    <span class="answer-yours">{{ t('ep.practice.your_answer') }} · {{ row.userAnswer }}</span>
+                  </div>
+                  <p v-if="row.explanation" class="small report-review-explain">{{ row.explanation }}</p>
+                </div>
+              </article>
+            </div>
+          </section>
         </div>
         <div class="dialog-actions">
           <button type="button" class="btn" @click="handleBack">{{ t('ep.practice.done') }}</button>
+          <button
+            v-if="wrongQuestionIds.length"
+            type="button"
+            class="btn btn-quiet"
+            data-testid="practice-redo-wrong"
+            @click="restartWrong"
+          >{{ t('ep.practice.redo_wrong', { count: wrongQuestionIds.length }) }}</button>
           <button type="button" class="btn btn-primary" @click="handleRestartPractice">{{ t('ep.practice.restart') }}</button>
         </div>
       </div>
@@ -180,6 +228,15 @@
       </template>
     </AppDialog>
 
+    <StartStudyPanel
+      :show="showStartPanel"
+      :sessions="blockedSessions"
+      :busy="false"
+      @continue="continueBlocked"
+      @end-and-start="restartBlockedAndStart"
+      @cancel="closeStartPanel"
+    />
+
     <div v-if="loading" class="focus-loading skeleton-rows">
       <div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div>
     </div>
@@ -191,6 +248,10 @@
             <LinearIcon name="alert" :size="15" />
             <span>{{ offlineNotice }}</span>
             <button v-if="offlineRetryAvailable" type="button" class="btn btn-sm btn-quiet" @click="retryOfflineSync">{{ t('ep.practice.offline_retry') }}</button>
+          </div>
+          <div v-if="notice" class="notice focus-notice" data-testid="practice-notice" role="status">
+            <LinearIcon name="check" :size="15" />
+            <span>{{ notice }}</span>
           </div>
 
           <!-- Inline question editor -->
@@ -309,6 +370,7 @@
               <span>{{ t('ep.practice.question_no', { current: index + 1 }) }}</span>
               <span>{{ formatType(question.type) }}</span>
               <span v-if="isWeak" class="tag brand">{{ t('ep.review.weak') }}</span>
+              <span v-if="isRecite" class="tag">{{ t('ep.practice.recite_badge') }}</span>
             </div>
             <div class="q-stem">{{ question.stem }}</div>
 
@@ -320,17 +382,17 @@
                 class="opt"
                 :class="{
                   'is-selected': isOptionSelected(option.key),
-                  'is-correct': result && isCorrectOption(option.key),
-                  'is-wrong': result && isWrongOption(option.key),
+                  'is-correct': (feedbackVisible || (isRecite && reciteRevealed)) && isCorrectOption(option.key),
+                  'is-wrong': feedbackVisible && isWrongOption(option.key),
                 }"
                 :aria-pressed="isOptionSelected(option.key)"
-                :disabled="Boolean(result)"
+                :disabled="Boolean(result) || isRecite"
                 @click.prevent="selectOption(option.key)"
               >
                 <span class="opt-key">{{ option.key }}</span>
                 <span class="opt-text">{{ option.content }}</span>
-                <span v-if="result && isCorrectOption(option.key)" class="opt-mark ok"><LinearIcon name="check" :size="14" /></span>
-                <span v-else-if="result && isWrongOption(option.key)" class="opt-mark bad"><LinearIcon name="x" :size="14" /></span>
+                <span v-if="(feedbackVisible || (isRecite && reciteRevealed)) && isCorrectOption(option.key)" class="opt-mark ok"><LinearIcon name="check" :size="14" /></span>
+                <span v-else-if="feedbackVisible && isWrongOption(option.key)" class="opt-mark bad"><LinearIcon name="x" :size="14" /></span>
               </button>
             </div>
 
@@ -340,14 +402,36 @@
                 id="practice-text"
                 v-model="textAnswer"
                 class="textarea"
-                :disabled="Boolean(result)"
+                :disabled="Boolean(result) || isRecite"
                 rows="4"
                 :placeholder="t('ep.practice.essay_placeholder')"
               ></textarea>
             </div>
 
-            <!-- Feedback: stays inside the paper so grading has one work surface. -->
-            <section v-if="result" class="feedback-block practice-feedback">
+            <!-- Quick recite (P4 §11.3): recall first, reveal on demand, reading only. -->
+            <section v-if="isRecite" class="recite-block practice-recite" data-testid="practice-recite">
+              <template v-if="reciteRevealed">
+                <div class="answer-line">
+                  <span>{{ t('ep.practice.answer') }}</span>
+                  <span class="ans">{{ question.answer || t('ep.practice.ungraded') }}</span>
+                </div>
+                <div v-if="question.explanation" class="explain-block">
+                  <div class="rule-label">{{ t('ep.practice.official_explanation') }}</div>
+                  <div class="explain-body">{{ question.explanation }}</div>
+                </div>
+              </template>
+              <div v-else class="recall-box">
+                <div class="rule-label">{{ t('ep.practice.recite_recall_title') }}</div>
+                <p class="hint">{{ t('ep.practice.recite_recall_hint') }}</p>
+                <button type="button" class="btn btn-sm btn-primary" data-testid="recite-reveal" @click="reciteRevealed = true">
+                  {{ t('ep.practice.recite_reveal') }}
+                </button>
+              </div>
+            </section>
+
+            <!-- Feedback: stays inside the paper so grading has one work surface.
+                 Deferred feedback withholds it until the report. -->
+            <section v-if="feedbackVisible" class="feedback-block practice-feedback">
             <div class="verdict-line" :class="result.correctness.toLowerCase()">
               <span class="verdict-mark">
                 <LinearIcon :name="result.correctness === 'CORRECT' ? 'check' : 'x'" :size="16" />
@@ -526,11 +610,25 @@
           <span class="spacer"></span>
           <span class="focus-counter mono">{{ index + 1 }} / {{ questions.length }}</span>
           <span class="spacer"></span>
-          <button v-if="!result && index < questions.length - 1" type="button" class="btn btn-sm btn-quiet" @click="next">{{ t('ep.practice.next') }}</button>
-          <button v-if="!result" type="button" class="btn btn-primary" :disabled="!hasAnswer && question.options?.length" @click="submit">{{ t('ep.practice.submit') }}</button>
-          <template v-else>
-            <button v-if="index < questions.length - 1" type="button" class="btn btn-primary" @click="next">{{ t('ep.practice.next') }}</button>
+          <template v-if="isRecite">
+            <button
+              v-if="index < questions.length - 1"
+              type="button"
+              class="btn btn-primary"
+              :disabled="!reciteRevealed"
+              data-testid="recite-next"
+              @click="reciteAdvance"
+            >{{ reciteRevealed ? t('ep.practice.recite_read_next') : t('ep.practice.recite_reveal') }}</button>
             <button v-else type="button" class="btn btn-primary" @click="complete">{{ t('ep.practice.complete') }}</button>
+          </template>
+          <template v-else>
+            <button v-if="!result && index < questions.length - 1" type="button" class="btn btn-sm btn-quiet" @click="next">{{ t('ep.practice.next') }}</button>
+            <span v-if="!result && instantJudge" class="hint instant-judge-hint" data-testid="practice-instant-hint">{{ t('ep.practice.instant_judge_hint') }}</span>
+            <button v-if="!result" type="button" class="btn btn-primary" :disabled="!hasAnswer && question.options?.length" @click="submit">{{ t('ep.practice.submit') }}</button>
+            <template v-else>
+              <button v-if="index < questions.length - 1" type="button" class="btn btn-primary" @click="next">{{ t('ep.practice.next') }}</button>
+              <button v-else type="button" class="btn btn-primary" @click="complete">{{ t('ep.practice.complete') }}</button>
+            </template>
           </template>
         </div>
       </footer>
@@ -553,6 +651,7 @@ import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import LinearIcon from '../components/LinearIcon.vue'
 import AppDialog from '../components/AppDialog.vue'
+import StartStudyPanel from '../components/StartStudyPanel.vue'
 import ThemeToggle from '../components/ThemeToggle.vue'
 import LocaleToggle from '../components/LocaleToggle.vue'
 import { useLocale } from '../composables/useLocale.js'
@@ -566,6 +665,9 @@ import { listBankMembers } from '../api/banks'
 import { killQuestion } from '../api/kills'
 import { triggerSyncEvent } from '../api/sync'
 import { formatVerdictTitle, findFirstUnansweredIndex, findNextUnansweredIndex, isSwipeGestureValid } from '../domain/exam.js'
+import { runnerConfig, isReciteSession, isDeferredFeedback } from '../domain/brushHome.js'
+import { useStartStudy } from '../composables/useStartStudy.js'
+import { usePracticePreferences } from '../composables/practicePreferences.js'
 import {
   answersToBaseMap,
   buildDraftAnswerPayload,
@@ -802,6 +904,8 @@ const editDifficulty = ref(3)
 const editTags = ref('')
 const offlineNotice = ref('')
 const offlineRetryAvailable = ref(false)
+// A short, dismissible line for session-level facts (deferred feedback saved).
+const notice = ref('')
 const editSaveError = ref('')
 const draftBase = ref({})
 const draftConflicts = ref([])
@@ -844,6 +948,10 @@ function selectOption(key) {
   }
   saveCurrentQuestionState()
   scheduleDraftFlush()
+  // Picking a single-choice or judge answer can settle the question at once
+  // when the learner asked for that (Q-201). The result is final either way:
+  // there is no window in which the answer can be silently changed.
+  if (instantJudge.value && !result.value) submit()
 }
 
 function isOptionSelected(key) {
@@ -1001,6 +1109,10 @@ async function flushDraft() {
         }
         offlineRetryAvailable.value = false
       } catch (err) {
+        // A flush that was already in flight when the learner finished lands
+        // after the server closed the session. That is not a failure to report:
+        // the report is the outcome now, and the draft is gone.
+        if (isSessionCompleted(session.value)) return false
         if (isNetworkError(err)) {
           offlineNotice.value = t('ep.practice.draft_offline_notice')
           offlineRetryAvailable.value = true
@@ -1434,6 +1546,17 @@ async function submit() {
       fsrsRatingStatus.value = t('ui.k0615')
       if (sessionAnswers.value[qid]) {
         sessionAnswers.value[qid].selectedFsrsRating = 1
+      }
+    }
+    // Deferred feedback: the verdict is recorded, but the paper must not show
+    // it. Moving on is what the learner asked for by submitting, and the toast
+    // says where the answers went so the missing feedback is not a surprise.
+    if (deferredFeedback.value) {
+      notice.value = t('ep.practice.feedback_saved_deferred')
+      if (index.value < questions.value.length - 1) {
+        next()
+      } else {
+        complete()
       }
     }
   } catch (err) {
@@ -2049,6 +2172,205 @@ const showCompleteConfirmModal = ref(false)
 const practiceReport = ref(null)
 const reportLoadFailed = ref(false)
 const completing = ref(false)
+const reciteRevealed = ref(false)
+
+// The runner decisions frozen when the session started (P4 §17.2). An older
+// session without a config snapshot still has its mode and, if any, its global
+// limit, so the reader never invents a timer or a recite mode it was not given.
+const config = computed(() => runnerConfig(session.value))
+const isRecite = computed(() => isReciteSession(session.value))
+const deferredFeedback = computed(() => isDeferredFeedback(session.value))
+
+// Deferred feedback is a session decision (P4 §17.2): the verdict is recorded
+// at submit, but nothing is revealed inside the paper. A revealed answer here
+// would turn delayed feedback into instant feedback, which is why the feedback
+// block is gated on it rather than styled by it.
+const feedbackVisible = computed(() => Boolean(result.value) && !deferredFeedback.value)
+
+const { prefs: practicePrefs } = usePracticePreferences()
+
+// Mode and timer rules belong to the session (frozen at start, read by the
+// server); whether the ordinary clock is shown belongs to the person (FN-516).
+// The clock is on by default — the learner needs to know how long a question is
+// taking — and turning it off hides the chrome only; the real time is still
+// recorded. A session with a countdown always shows it: hiding a deadline would
+// change the exercise, not just the chrome.
+const timerVisible = computed(() => Boolean(session.value) && !isRecite.value
+  && (config.value.timeLimitSeconds > 0 || practicePrefs.value.showTimer))
+
+// Click-to-judge is opt-in for single and judge questions (Q-201); multi-choice
+// and free text always keep the explicit submit so the paper is never settled
+// by a mis-tap.
+const instantJudge = computed(() => {
+  if (!practicePrefs.value.instantJudge) return false
+  // Recite never settles an answer, a formal exam has its own runner and
+  // answer sheet, and deferred feedback must not reveal the verdict it just
+  // withheld: none of those may be turned into click-to-judge from here.
+  if (isRecite.value || deferredFeedback.value || session.value?.mode === 'EXAM') return false
+  const type = String(question.value?.type || '').toUpperCase()
+  return type === 'SINGLE' || type === 'JUDGE'
+})
+const timerRemaining = computed(() => {
+  if (!config.value.timeLimitSeconds) return null
+  return Math.max(0, config.value.timeLimitSeconds - elapsedSeconds.value)
+})
+const timerWarn = computed(() => timerRemaining.value !== null && timerRemaining.value <= 60)
+const timerText = computed(() => {
+  const seconds = timerRemaining.value === null ? elapsedSeconds.value : timerRemaining.value
+  const minutes = Math.floor(seconds / 60)
+  return `${String(minutes).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`
+})
+
+/** Reveal resets whenever the runner moves to another question. */
+watch(() => question.value?.id, () => {
+  reciteRevealed.value = false
+})
+
+watch(timerRemaining, value => {
+  if (value === 0 && !completing.value && !practiceReport.value) complete()
+})
+
+/** Recite advance marks the question read, then moves on. */
+function reciteAdvance() {
+  if (!isRecite.value) return
+  if (!reciteRevealed.value) {
+    reciteRevealed.value = true
+    return
+  }
+  if (index.value < questions.value.length - 1) next()
+  else complete()
+}
+
+function statusLabelOf(status) {
+  const map = {
+    CORRECT: t('ep.practice.report_correct'),
+    PARTIAL: t('ep.practice.report_partial'),
+    INCORRECT: t('ep.practice.report_wrong'),
+    UNANSWERED: t('ep.practice.report_blank'),
+  }
+  return map[status] || t('ep.practice.report_blank')
+}
+
+const reportRows = computed(() => {
+  const report = practiceReport.value
+  if (!report) return []
+  const snapshots = report.question_snapshots || {}
+  const answers = report.answers || {}
+  const ids = Object.keys(snapshots).length ? Object.keys(snapshots) : Object.keys(answers)
+  return ids.map((qid, idx) => {
+    const snapshot = snapshots[qid] || {}
+    const answer = answers[qid] || {}
+    const status = String(answer.correctness || 'UNANSWERED').toUpperCase()
+    const subjective = ['FILL', 'ESSAY', 'SHORT_ANSWER', 'SUBJECTIVE'].includes(String(snapshot.type || '').toUpperCase())
+    return {
+      qid,
+      number: String(idx + 1).padStart(2, '0'),
+      stem: snapshot.stem || t('ep.practice.report_question_missing'),
+      typeLabel: formatType(snapshot.type),
+      // A free-text answer is stored but not graded; calling it "wrong" would
+      // invent a judgement the server never made.
+      status: subjective && status === 'UNANSWERED' && answer.user_answer ? 'PARTIAL' : status.toLowerCase(),
+      statusLabel: subjective && status === 'UNANSWERED' && answer.user_answer
+        ? t('ep.practice.report_ungraded')
+        : statusLabelOf(status),
+      statusTagClass: status === 'CORRECT' ? 'ok' : status === 'INCORRECT' ? 'bad' : status === 'PARTIAL' ? 'warn' : '',
+      correctAnswer: snapshot.answer || answer.correct_answer || '',
+      userAnswer: formatUserAnswer(answer.user_answer !== undefined ? answer.user_answer : null),
+      explanation: snapshot.explanation || answer.explanation || '',
+    }
+  })
+})
+
+const wrongQuestionIds = computed(() => reportRows.value
+  .filter(row => row.status === 'incorrect')
+  .map(row => row.qid))
+
+const reportScope = computed(() => practiceReport.value?.scope || null)
+const reportScopeLabel = computed(() => {
+  const scope = reportScope.value
+  if (!scope) return ''
+  const parts = []
+  const typeKeys = {
+    objective: 'ep.brush.type_objective',
+    subjective: 'ep.brush.type_subjective',
+    SINGLE: 'ep.question_types.single',
+    MULTI: 'ep.question_types.multi',
+    JUDGE: 'ep.question_types.judge',
+  }
+  // The server echoes the normalized (upper-case) family name; the client map
+  // is keyed by the UI tokens, so match case-insensitively in both directions.
+  const typeKey = value => typeKeys[value] || typeKeys[String(value).toLowerCase()] || typeKeys[String(value).toUpperCase()] || 'ep.brush.type_all'
+  if (scope.types?.length) parts.push(scope.types.map(typeKey).map(key => t(key)).join('/'))
+  if (scope.difficulties?.length) parts.push(t('ep.practice.report_scope_difficulty', { values: scope.difficulties.join('/') }))
+  if (scope.chapter_ids?.length) parts.push(t('ep.practice.report_scope_chapters', { count: scope.chapter_ids.length }))
+  if (scope.tag_ids?.length) parts.push(t('ep.practice.report_scope_tags', { count: scope.tag_ids.length }))
+  return parts.join(' · ')
+})
+
+/**
+ * "Redo wrong" starts a fresh ordinary practice limited to this report's wrong
+ * questions, through the same guarded start entry as every other button: an
+ * unfinished practice in this mode must be resolved first, never stacked.
+ */
+async function restartWrong() {
+  const ids = wrongQuestionIds.value
+  if (!ids.length || !practiceReport.value) return
+  const report = practiceReport.value
+  const payload = {
+    bank_id: report.bank_id,
+    ...(Array.isArray(report.bank_ids) && report.bank_ids.length > 1 ? { bank_ids: report.bank_ids } : {}),
+    mode: 'PRACTICE',
+    question_ids: ids,
+  }
+  const result = await startStudy(payload, {
+    navigate: fresh => {
+      practiceReport.value = null
+      if (router) router.push(`/practice/${fresh.id}`)
+    },
+  })
+  if (result?.blocked?.length) {
+    blockedSessions.value = result.blocked
+    blockedPayload = payload
+    showStartPanel.value = true
+  } else if (result?.error) {
+    offlineNotice.value = result.error.detail || result.error.message || t('api_errors.REQUEST_FAILED')
+  }
+}
+
+const showStartPanel = ref(false)
+const blockedSessions = ref([])
+let blockedPayload = null
+
+const {
+  start: startStudy,
+  endAndStart: endBlockedAndStart,
+} = useStartStudy(() => authToken.value)
+
+function closeStartPanel() {
+  showStartPanel.value = false
+  blockedSessions.value = []
+  blockedPayload = null
+}
+
+function continueBlocked() {
+  const [blocked] = blockedSessions.value
+  closeStartPanel()
+  if (blocked && router) router.push(`/practice/${blocked.id}`)
+}
+
+async function restartBlockedAndStart() {
+  const sessions = blockedSessions.value
+  const payload = blockedPayload
+  closeStartPanel()
+  if (!payload) return
+  const result = await endBlockedAndStart(sessions, payload, fresh => {
+    practiceReport.value = null
+    if (router) router.push(`/practice/${fresh.id}`)
+  })
+  if (result?.error) {
+    offlineNotice.value = result.error.detail || result.error.message || t('api_errors.REQUEST_FAILED')
+  }
+}
 
 /**
  * Older sessions predate the persisted report. The runner cannot be replayed
@@ -2074,6 +2396,12 @@ async function retryLoadReport() {
 }
 
 function complete() {
+  // Quick recite records reading, not answers: a blank "unanswered" warning
+  // would describe a failure the learner never had a chance to make.
+  if (isRecite.value) {
+    handleConfirmComplete()
+    return
+  }
   const total = questions.value.length
   const answered = answeredCount.value
   const unanswered = Math.max(0, total - answered)
@@ -2112,6 +2440,11 @@ async function handleConfirmComplete() {
     const report = await completeSessionWithRetry()
     practiceReport.value = report
     session.value = { ...(session.value || {}), is_completed: true }
+    // A draft flush that raced the close may have written a banner about a
+    // session that now has an outcome. The report is the truth; drop the stale
+    // notice so it does not read as a failure next to a finished practice.
+    offlineNotice.value = ''
+    offlineRetryAvailable.value = false
     clearLocalDraft()
     clientAttemptIds.value = {}
     draftConflicts.value = []
@@ -2667,6 +3000,19 @@ kbd {
 }
 .sheet-dialog { width: min(100%, 540px); }
 .report-dialog { width: min(100%, 560px); }
+.focus-timer {
+  display: inline-flex;
+  align-items: center;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  font-size: 12.5px;
+  color: var(--ink-2);
+  letter-spacing: .04em;
+  flex: none;
+}
+.focus-timer.is-warn { color: var(--warn); border-color: var(--warn-line); background: var(--warn-soft); }
+.instant-judge-hint { max-width: 22ch; line-height: 1.45; }
 .dialog-head {
   display: flex;
   align-items: flex-start;
@@ -2722,6 +3068,39 @@ kbd {
 .report-body { padding: 22px 20px; }
 .report-stats { margin-bottom: 18px; }
 .report-counts { display: flex; flex-wrap: wrap; gap: 8px; }
+.report-deferred-note { margin: 12px 0 0; }
+.report-review { margin-top: 20px; border-top: 1px solid var(--line); padding-top: 14px; }
+.report-review-head {
+  display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+  margin-bottom: 8px;
+}
+.report-review-list { display: flex; flex-direction: column; }
+.report-review-row {
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+.report-review-row:last-child { border-bottom: 0; }
+.report-review-top {
+  display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap;
+}
+.report-review-no { font-size: 12px; color: var(--ink-4); flex: none; }
+.report-review-stem {
+  flex: 1; min-width: 0; font-family: var(--font-serif); font-size: 14px; line-height: 1.6; color: var(--ink);
+}
+.report-review-detail { padding-left: 44px; }
+.report-review-detail .answer-line { padding-bottom: 8px; border-bottom: 0; }
+.report-review-explain { margin: 4px 0 0; color: var(--ink-3); line-height: 1.6; }
+.report-review-row.is-incorrect .report-review-stem { color: var(--ink); }
+
+/* ---------- quick recite ---------- */
+.recite-block { margin-top: 28px; padding-top: 22px; border-top: 1px solid var(--line-strong); }
+.recall-box {
+  display: flex; flex-direction: column; gap: 10px; align-items: flex-start;
+  padding: 18px; border: 1px dashed var(--line-strong); background: var(--surface-2);
+}
+.recall-box .hint { margin: 0; font-size: 12.5px; color: var(--ink-3); }
+.recite-block .answer-line { padding-bottom: 16px; }
+.recite-block .explain-block { padding-top: 16px; }
 .help-body { padding: 18px 20px 22px; display: flex; flex-direction: column; gap: 20px; }
 .help-keys { display: flex; flex-direction: column; gap: 8px; margin-top: 9px; }
 .help-keys span { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; font-size: 12px; color: var(--ink-2); }
@@ -2832,6 +3211,12 @@ kbd {
   margin-bottom: 18px;
 }
 .focus-offline .btn { margin-left: auto; }
+.focus-notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 18px;
+}
 .reading-hint {
   display: flex;
   align-items: center;

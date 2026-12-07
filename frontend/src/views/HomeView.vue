@@ -6,87 +6,158 @@
         <span>{{ weekLine }}</span>
         <span class="byline">{{ user?.username }} · {{ t('ep.brand.sub') }}</span>
       </div>
-      <div class="masthead-row">
-        <div>
-          <h1 class="masthead-title">{{ t('ep.today.title') }}</h1>
-          <div class="od-row masthead-actions">
-            <button type="button" class="btn btn-primary" :disabled="!actionsReady" @click="startToday">
-              <LinearIcon name="play" :size="15" />{{ todayActionLabel }}
+
+      <div class="brush-hero">
+        <div class="brush-hero-copy">
+          <div class="brush-kicker">
+            <span class="brush-eyebrow">{{ t('ep.brush.eyebrow') }}</span>
+            <span class="brush-kicker-text">{{ t(heroTitleKey) }}</span>
+          </div>
+          <h1 class="masthead-title brush-hero-title">{{ heroHeadline }}</h1>
+          <p class="brush-hero-desc">{{ heroDescription }}</p>
+          <div class="od-row masthead-actions brush-hero-actions">
+            <button type="button" class="btn btn-primary btn-lg" :disabled="!actionsReady || startingSession" @click="heroAction">
+              <LinearIcon name="play" :size="15" />{{ heroActionLabel }}
             </button>
-            <button v-if="dueMistakesCount" type="button" class="btn" @click="router.push('/review')">
-              {{ t('ep.today.figure_due') }} {{ dueMistakesCount }}
+            <button type="button" class="btn btn-sm" :disabled="!actionsReady" @click="openSetup(heroPreset)">
+              {{ t('ep.brush.board_setup') }}
             </button>
           </div>
+          <div class="brush-hero-meta tiny dim">{{ heroMeta }}</div>
         </div>
-        <div class="masthead-figures">
-          <div class="mf"><div class="mf-n">{{ summary?.attempts ?? '—' }}</div><div class="mf-c">{{ t('ep.today.figure_attempts') }}</div></div>
-          <div class="mf"><div class="mf-n">{{ dueMistakesCount }}</div><div class="mf-c">{{ t('ep.today.figure_due') }}</div></div>
-          <div class="mf"><div class="mf-n">{{ accuracyText }}</div><div class="mf-c">{{ t('ep.today.figure_accuracy') }}</div></div>
-          <div class="mf"><div class="mf-n">{{ mistakesCount }}</div><div class="mf-c">{{ t('ep.today.figure_mistakes') }}</div></div>
+
+        <div class="brush-hero-figures">
+          <div class="brush-fact">
+            <div class="mf-n">{{ figureCoverage }}</div>
+            <div class="mf-c">{{ t('ep.brush.figure_coverage') }}</div>
+            <div class="tiny dim">{{ t('ep.brush.figure_coverage_caption', { done: coveredCount, total: bankQuestionTotal }) }}</div>
+          </div>
+          <div class="brush-fact">
+            <div class="mf-n">{{ figureToday }}</div>
+            <div class="mf-c">{{ t('ep.brush.figure_today') }}</div>
+            <div class="tiny dim">{{ todayAttempts ? t('ep.brush.mode_count', { count: todayAttempts }) : t('ep.brush.figure_no_attempts') }}</div>
+          </div>
+          <div class="brush-fact">
+            <div class="mf-n">{{ figureAccuracy }}</div>
+            <div class="mf-c">{{ t('ep.brush.figure_accuracy') }}</div>
+            <div class="tiny dim">{{ t('ep.brush.figure_total', { count: Number(summary?.attempts) || 0 }) }}</div>
+          </div>
         </div>
       </div>
     </header>
 
     <p v-if="error" class="error">{{ error }}</p>
 
+    <section v-if="activeSessions.length" class="resume-card brush-resume">
+      <div class="resume-kicker"><LinearIcon name="play" :size="13" />{{ t('ep.today.active_badge') }}</div>
+      <div class="resume-title">{{ activeSessions[0].bank_name }}</div>
+      <div class="resume-meta">
+        {{ t('ep.brush.resume_meta', {
+          bank: activeSessions[0].bank_name,
+          mode: formatSessionMode(activeSessions[0].mode),
+          remaining: remainingInSession(activeSessions[0]),
+        }) }}
+      </div>
+      <div class="progress"><div class="progress-fill" :style="{ width: sessionPercent(activeSessions[0]) + '%' }"></div></div>
+      <div class="od-row resume-meta-row">
+        <span class="tiny dim">{{ activeSessions[0].answered_count }} / {{ activeSessions[0].total_questions }} {{ t('ep.exam.answered') }}</span>
+        <span class="tiny mono">{{ sessionPercent(activeSessions[0]) }}%</span>
+      </div>
+      <div class="resume-actions">
+        <button type="button" class="btn btn-primary btn-sm" @click="handleResume(activeSessions[0])">{{ t('ep.today.resume_action') }}</button>
+        <button v-if="activeSessions.length > 1" type="button" class="btn btn-sm btn-quiet" @click="showActiveSessionsModal = true">
+          {{ t('ep.today.view_all', { count: activeSessions.length }) }}
+        </button>
+        <button type="button" class="btn btn-sm btn-quiet" :disabled="abandoningSession" @click="handleAbandonSession(activeSessions[0].id)">
+          {{ t('ep.today.abandon') }}
+        </button>
+      </div>
+    </section>
+
+    <section class="mode-strip" :aria-label="t('ep.brush.eyebrow')">
+      <button v-for="card in modeCards" :key="card.key" type="button" class="mode-card" :data-mode="card.key" @click="card.action">
+        <span class="mode-ico"><LinearIcon :name="card.icon" :size="16" /></span>
+        <span class="mode-body">
+          <span class="mode-title">{{ t(card.labelKey) }}</span>
+          <span class="mode-desc">{{ t(card.descKey, card.descParams || {}) }}</span>
+        </span>
+        <LinearIcon name="arrow-right" :size="15" class="mode-arrow" />
+      </button>
+    </section>
+
     <div class="today-grid">
       <div class="today-main">
-        <div v-if="activeSessions.length" class="resume-card">
-          <div class="resume-kicker"><LinearIcon name="play" :size="13" />{{ t('ep.today.active_badge') }}</div>
-          <div class="resume-title">{{ activeSessions[0].bank_name }}</div>
-          <div class="resume-meta">
-            {{ t('ep.today.active_one', {
-              bank: activeSessions[0].bank_name,
-              mode: formatSessionMode(activeSessions[0].mode),
-              answered: activeSessions[0].answered_count,
-              total: activeSessions[0].total_questions,
-            }) }}
+        <section class="section today-section brush-board">
+          <div class="section-head brush-board-head">
+            <div>
+              <span class="section-title">{{ t('ep.brush.board_title') }}</span>
+              <span class="section-note brush-board-note">{{ t('ep.brush.board_desc') }}</span>
+            </div>
+            <div class="segmented brush-budget" role="group" :aria-label="t('ep.brush.budget_label')">
+              <button
+                v-for="minutes in BUDGETS"
+                :key="minutes"
+                type="button"
+                class="segment"
+                :class="{ 'is-active': budget === minutes }"
+                :aria-pressed="budget === minutes"
+                :data-budget="minutes"
+                @click="budget = minutes"
+              >
+                {{ t('ep.brush.budget_minutes', { minutes }) }}
+              </button>
+            </div>
           </div>
-          <div class="progress"><div class="progress-fill" :style="{ width: sessionPercent(activeSessions[0]) + '%' }"></div></div>
-          <div class="od-row resume-meta-row">
-            <span class="tiny dim">{{ activeSessions[0].answered_count }} / {{ activeSessions[0].total_questions }} {{ t('ep.exam.answered') }}</span>
-            <span class="tiny mono">{{ sessionPercent(activeSessions[0]) }}%</span>
-          </div>
-          <div class="resume-actions">
-            <button type="button" class="btn btn-primary btn-sm" @click="handleResume(activeSessions[0])">{{ t('ep.today.resume_action') }}</button>
-            <button v-if="activeSessions.length > 1" type="button" class="btn btn-sm btn-quiet" @click="showActiveSessionsModal = true">
-              {{ t('ep.today.view_all', { count: activeSessions.length }) }}
-            </button>
-            <button type="button" class="btn btn-sm btn-quiet" :disabled="abandoningSession" @click="handleAbandonSession(activeSessions[0].id)">
-              {{ t('ep.today.abandon') }}
-            </button>
-          </div>
-        </div>
 
-        <section class="section today-section">
-          <div class="section-head">
-            <span class="section-title">{{ t('ep.today.plan') }}</span>
-            <span class="section-note">{{ t('ep.today.quick_due_hint') }}</span>
+          <div class="brush-board-summary">
+            <span class="brush-board-total">{{ t('ep.brush.board_total', { count: arrangement.total, minutes: arrangement.minutes }) }}</span>
+            <span class="tiny dim">
+              {{ t('ep.brush.board_summary', {
+                due: counts.due,
+                mistakes: counts.mistakes,
+                weak: counts.weak,
+                new: counts.new,
+              }) }}
+            </span>
           </div>
-          <button type="button" class="plan-row" @click="router.push('/review')">
-            <span class="plan-mark">01</span>
-            <span class="list-main">
-              <span class="plan-title">{{ t('ep.today.plan_due') }}</span>
-              <span class="plan-sub">{{ t('ep.review.due_count', { count: dueMistakesCount }) }}</span>
+
+          <div v-if="arrangement.parts.length" class="brush-chips">
+            <span v-for="part in arrangement.parts" :key="part.key" class="tag brush-chip" :class="'is-' + part.key">
+              {{ t(chipKey(part.key)) }} {{ part.count }}
             </span>
-            <span class="plan-cta"><LinearIcon name="arrow-right" :size="15" /></span>
-          </button>
-          <button type="button" class="plan-row" @click="router.push('/review?tab=mistakes')">
-            <span class="plan-mark">02</span>
-            <span class="list-main">
-              <span class="plan-title">{{ t('ep.today.plan_mistakes') }}</span>
-              <span class="plan-sub">{{ t('ep.review.mistakes_count', { count: mistakesCount }) }}</span>
-            </span>
-            <span class="plan-cta"><LinearIcon name="arrow-right" :size="15" /></span>
-          </button>
-          <button type="button" class="plan-row" @click="startSprint">
-            <span class="plan-mark">03</span>
-            <span class="list-main">
-              <span class="plan-title">{{ t('ep.today.plan_new') }}</span>
-              <span class="plan-sub">{{ todayPlanCount ? t('ep.today.plan_items', { count: todayPlanCount }) : t('ep.today.plan_empty') }}</span>
-            </span>
-            <span class="plan-cta"><LinearIcon name="arrow-right" :size="15" /></span>
-          </button>
+          </div>
+
+          <div v-if="arrangement.parts.length" class="brush-board-rows">
+            <div v-for="(part, idx) in arrangement.parts" :key="part.key" class="plan-row brush-board-row">
+              <span class="plan-mark">{{ String(idx + 1).padStart(2, '0') }}</span>
+              <span class="list-main">
+                <span class="plan-title">{{ t(partModeKey(part.key)) }}</span>
+                <span class="plan-sub">
+                  {{ t('ep.brush.mode_count', { count: part.count }) }} ·
+                  {{ t('ep.brush.budget_minutes', { minutes: part.minutes }) }}
+                </span>
+              </span>
+              <span class="plan-cta"><LinearIcon name="arrow-right" :size="15" /></span>
+            </div>
+          </div>
+          <div v-else class="brush-board-empty">
+            <p class="tiny dim">{{ t('ep.brush.board_empty') }}</p>
+            <div class="empty-actions">
+              <button type="button" class="btn btn-primary btn-sm" :disabled="!banks.length" @click="startSprint">
+                {{ t('ep.today.plan_new') }}
+              </button>
+              <button v-if="!banks.length" type="button" class="btn btn-sm" @click="openCreateBankDialog">
+                {{ t('ep.today.create_bank') }}
+              </button>
+            </div>
+          </div>
+
+          <div v-if="arrangement.total" class="brush-board-foot">
+            <button type="button" class="btn btn-primary" :disabled="startingSession" @click="startArrangement">
+              {{ t('ep.brush.board_start', { count: arrangement.total }) }}
+            </button>
+            <button type="button" class="btn btn-sm" @click="openSetup('custom')">{{ t('ep.brush.board_setup') }}</button>
+          </div>
         </section>
 
         <section class="section today-section">
@@ -128,29 +199,70 @@
       </div>
 
       <aside class="today-rail">
-        <div class="rail-block">
-          <div class="rail-title">{{ t('ep.today.plan') }}</div>
-          <div v-if="planDays.length" class="d-week-bars" aria-hidden="true">
+        <div class="rail-block brush-review-block">
+          <div class="rail-title">{{ t('ep.nav.review') }}</div>
+          <button type="button" class="rail-link" @click="router.push('/review?tab=due')">
+            <span class="list-main">
+              <span class="rail-link-title">{{ t('ep.brush.review_due') }}</span>
+              <span class="rail-note">{{ t('ep.brush.review_due_desc', { count: counts.due }) }}</span>
+            </span>
+            <span class="rail-link-n">{{ counts.due }}</span>
+          </button>
+          <button type="button" class="rail-link" @click="router.push('/review?tab=mistakes')">
+            <span class="list-main">
+              <span class="rail-link-title">{{ t('ep.brush.review_mistakes') }}</span>
+              <span class="rail-note">{{ t('ep.brush.review_mistakes_desc', { count: counts.mistakes }) }}</span>
+            </span>
+            <span class="rail-link-n">{{ counts.mistakes }}</span>
+          </button>
+          <button type="button" class="rail-link" @click="router.push('/review?source=weak')">
+            <span class="list-main">
+              <span class="rail-link-title">{{ t('ep.brush.review_weak') }}</span>
+              <span class="rail-note">{{ t('ep.brush.review_weak_desc', { count: counts.weak }) }}</span>
+            </span>
+            <span class="rail-link-n">{{ counts.weak }}</span>
+          </button>
+          <button type="button" class="rail-link" @click="router.push('/review?tab=diagnosis')">
+            <span class="list-main">
+              <span class="rail-link-title">{{ t('ep.brush.review_progress') }}</span>
+              <span class="rail-note">{{ t('ep.brush.review_progress_desc', { count: todayAttempts }) }}</span>
+            </span>
+            <span class="rail-link-n">{{ percentText(todayRow.accuracy) }}</span>
+          </button>
+        </div>
+
+        <div v-if="planDays.length" class="rail-block">
+          <div class="rail-title">{{ t('ep.brush.plan_title') }}</div>
+          <div class="d-week-bars" aria-hidden="true">
             <div v-for="day in planDays" :key="day.day_number" class="d-week-bar" :title="`${day.day_number}: ${day.question_count}`">
               <i :style="{ height: planBarHeight(day.question_count) }"></i>
               <em>{{ day.day_number }}</em>
             </div>
           </div>
-          <div v-else class="rail-note">{{ t('ep.today.plan_empty') }}</div>
           <div v-if="todayPlan" class="rail-note weekly-plan-note">
             {{ todayPlan.question_count || 0 }} {{ t('ui.k0101') }} · {{ todayPlan.planned_minutes || 0 }} {{ t('ui.k0231') }}
           </div>
-        </div>
-        <div class="rail-block">
-          <div class="rail-title">{{ t('ep.today.next') }}</div>
-          <button v-for="bank in banks.slice(0, 3)" :key="bank.id" type="button" class="rail-link" @click="router.push(`/banks/${bank.id}`)">
-            <span class="list-main"><span class="rail-link-title">{{ bank.name }}</span><span class="rail-note">{{ t('ep.banks.questions', { count: bank.question_count || 0 }) }}</span></span>
+          <button type="button" class="rail-link" @click="router.push('/review?tab=diagnosis')">
+            <span class="list-main"><span class="rail-link-title">{{ t('ep.brush.plan_open') }}</span></span>
             <span class="rail-link-n">→</span>
           </button>
-          <div v-if="!banks.length" class="rail-note">{{ t('ep.today.no_next') }}</div>
+        </div>
+
+        <div class="rail-block">
+          <div class="rail-title">{{ t('ep.brush.goal_title') }}</div>
+          <p class="rail-note">{{ t('ep.brush.goal_none') }}</p>
+          <button type="button" class="btn btn-sm btn-block" @click="router.push('/exams')">{{ t('ep.brush.goal_open') }}</button>
         </div>
       </aside>
     </div>
+
+    <PracticeSetupDialog
+      v-model:open="showSetupDialog"
+      :token="token"
+      :banks="banks"
+      :initial-preset="setupPreset"
+      @started="onSetupStarted"
+    />
 
     <!-- Create bank -->
     <AppDialog
@@ -475,11 +587,12 @@ import { useRoute, useRouter } from 'vue-router'
 import LinearIcon from '../components/LinearIcon.vue'
 import AppDialog from '../components/AppDialog.vue'
 import StartStudyPanel from '../components/StartStudyPanel.vue'
+import PracticeSetupDialog from '../components/PracticeSetupDialog.vue'
 import { listBanks, createBank, createQuestion, addBankMember, listBankMembers, removeBankMember, copyQuestionToBank } from '../api/banks'
 import { startExam, listProfiles, getBlueprint } from '../api/exams'
 import { listActiveSessions, getSession, abandonSession, abandonAllSessions } from '../api/practice'
-import { listDueMistakes, listMistakes } from '../api/mistakes'
-import { getLearningSummary, getLearningTrends, getStudyPlan } from '../api/learning'
+import { listDueMistakes, listMistakes, listWeakMistakes } from '../api/mistakes'
+import { getLearningSummary, getLearningTrends, getStudyPlan, getTodayLearning } from '../api/learning'
 import { getAiBatchStatus, startAiBatchGenerate, stopAiBatchGenerate } from '../api/ai'
 import { triggerSyncEvent } from '../api/sync'
 import { useLocale } from '../composables/useLocale.js'
@@ -487,6 +600,15 @@ import { useStartStudy } from '../composables/useStartStudy.js'
 import { useConfirm } from '../composables/useConfirm.js'
 import { useToast } from '../composables/useToast.js'
 import { notifyBanksChanged } from '../utils/shellEvents.js'
+import {
+  BUDGETS,
+  presetConfig,
+  sessionPayload,
+  heroState,
+  todayArrangement,
+  remainingInSession,
+  percentText,
+} from '../domain/brushHome.js'
 
 const route = useRoute()
 const router = useRouter()
@@ -504,6 +626,8 @@ const abandoningSession = ref(false)
 const showStartStudyPanel = ref(false)
 const startStudySessions = ref([])
 const pendingStartStudyPayload = ref(null)
+const showSetupDialog = ref(false)
+const setupPreset = ref('custom')
 // One start entry: it asks the server for unfinished work first and only POSTs
 // when the user has decided what to do with it.
 const {
@@ -518,12 +642,17 @@ const loading = ref(true)
 // be misread as "no banks" and open the create dialog instead of practice.
 const actionsReady = ref(false)
 const error = ref('')
+const startingSession = ref(false)
 
 const dueMistakesCount = ref(0)
 const mistakesCount = ref(0)
+const weakCount = ref(0)
 const summary = ref(null)
 const trends = ref(null)
 const todayPlan = ref(null)
+const todayRow = ref({})
+const budget = ref(45)
+const arrangement = ref({ parts: [], total: 0, minutes: 0, capacity: 0 })
 
 const dateLine = computed(() => {
   try {
@@ -540,14 +669,130 @@ const weekLine = computed(() => {
   return locale.value === 'en-US' ? `Week ${week}` : `第 ${week} 周`
 })
 
-const accuracyText = computed(() => {
-  const rate = trends.value?.recent?.correct_rate
-  return Number.isFinite(rate) ? `${Math.round(rate)}%` : '—'
+const todayAttempts = computed(() => Number(todayRow.value?.attempts) || 0)
+const bankQuestionTotal = computed(() => banks.value.reduce((sum, bank) => sum + (Number(bank.question_count) || 0), 0))
+const coveredCount = computed(() => Number(trends.value?.attempted_questions) || 0)
+const figureCoverage = computed(() => percentText(trends.value?.coverage_percent))
+const figureToday = computed(() => (todayAttempts.value ? percentText(todayRow.value?.accuracy) : '—'))
+const figureAccuracy = computed(() => {
+  // All-time accuracy is a fact from the summary; the trailing trend is the
+  // fallback for accounts that have not produced a summary yet, so the card
+  // never claims "0%" when there is simply no attempt to average.
+  const attempts = Number(summary.value?.attempts) || 0
+  if (attempts > 0) return percentText((Number(summary.value?.correct) || 0) / attempts * 100)
+  return percentText(trends.value?.recent?.correct_rate)
 })
+
+const counts = computed(() => ({
+  due: dueMistakesCount.value,
+  mistakes: mistakesCount.value,
+  weak: weakCount.value,
+  new: Math.max(0, Number(todayPlanCount.value) || 0),
+}))
+
+const todayPlanCount = computed(() => {
+  const day = todayPlan.value?.days?.[0]
+  if (!day) return 0
+  const tasks = Array.isArray(day.bank_tasks) ? day.bank_tasks : []
+  const planned = tasks.reduce((sum, task) => sum + (Array.isArray(task?.question_ids) ? task.question_ids.length : 0), 0)
+  return planned || Number(day.question_count) || 0
+})
+
+const hero = computed(() => heroState({
+  activeSession: activeSessions.value[0] || null,
+  planCount: todayPlanCount.value,
+  due: counts.value.due,
+  mistakes: counts.value.mistakes,
+  weak: counts.value.weak,
+  hasBanks: banks.value.some(bank => (Number(bank.question_count) || 0) > 0),
+}))
+
+const heroTitleKey = computed(() => {
+  if (hero.value.kind === 'resume') return 'ep.brush.hero_kicker_resume'
+  if (hero.value.kind === 'review') return 'ep.brush.hero_kicker_review'
+  return 'ep.brush.hero_kicker_today'
+})
+
+const heroHeadline = computed(() => {
+  if (hero.value.kind === 'resume') {
+    return activeSessions.value[0]?.bank_name || t('ep.brush.hero_resume_title')
+  }
+  return t(hero.value.titleKey)
+})
+
+const heroDescription = computed(() => t(hero.value.descKey, {
+  due: counts.value.due,
+  mistakes: counts.value.mistakes,
+  weak: counts.value.weak,
+}))
+
+const heroPreset = computed(() => (hero.value.kind === 'review' ? 'due' : 'today'))
 
 const todayActionLabel = computed(() => (
   activeSessions.value.length ? t('ep.today.continue') : t('ep.today.start_practice')
 ))
+const heroActionLabel = computed(() => (hero.value.kind === 'empty' ? t('ep.today.create_bank') : todayActionLabel.value))
+
+const heroMeta = computed(() => {
+  if (hero.value.kind === 'empty') return t('ep.today.banks_empty_hint')
+  if (hero.value.kind === 'resume') {
+    const session = activeSessions.value[0]
+    return t('ep.brush.resume_meta', {
+      bank: session?.bank_name || '',
+      mode: formatSessionMode(session?.mode),
+      remaining: remainingInSession(session),
+    })
+  }
+  return t('ep.brush.board_total', { count: arrangement.value.total, minutes: arrangement.value.minutes })
+})
+
+const modeCards = computed(() => [
+  {
+    key: 'sequential',
+    icon: 'list',
+    labelKey: 'ep.brush.mode_sequential',
+    descKey: 'ep.brush.mode_sequential_desc',
+    action: () => startBankPractice(banks.value.find(bank => (Number(bank.question_count) || 0) > 0)),
+  },
+  {
+    key: 'recite',
+    icon: 'note',
+    labelKey: 'ep.brush.mode_recite',
+    descKey: 'ep.brush.mode_recite_desc',
+    action: () => openSetup('recite'),
+  },
+  {
+    key: 'custom',
+    icon: 'filter',
+    labelKey: 'ep.brush.mode_custom',
+    descKey: 'ep.brush.mode_custom_desc',
+    action: () => openSetup('custom'),
+  },
+  {
+    key: 'mistakes',
+    icon: 'review',
+    labelKey: 'ep.brush.mode_mistakes',
+    descKey: 'ep.brush.mode_mistakes_desc',
+    descParams: { count: counts.value.mistakes },
+    action: () => openSetup('mistakes'),
+  },
+  {
+    key: 'due',
+    icon: 'clock',
+    labelKey: 'ep.brush.mode_due',
+    descKey: 'ep.brush.mode_due_desc',
+    descParams: { count: counts.value.due },
+    action: () => openSetup('due'),
+  },
+  {
+    key: 'weak',
+    icon: 'flag',
+    labelKey: 'ep.brush.mode_weak',
+    descKey: 'ep.brush.mode_weak_desc',
+    descParams: { count: counts.value.weak },
+    action: () => openSetup('weak'),
+  },
+])
 
 const planDays = computed(() => {
   const days = Array.isArray(todayPlan.value?.days) ? todayPlan.value.days.slice(0, 7) : []
@@ -564,12 +809,31 @@ function planBarHeight(questionCount) {
   return value ? `${Math.max(8, Math.round((value / maxPlanQuestions.value) * 34))}px` : '2px'
 }
 
-const difficultyOptions = computed(() => [1, 2, 3, 4, 5].map(value => ({ value, label: t('ep.difficulty.' + value) })))
+// The board's part keys are a closed set; resolve them to real keys here so the
+// template never concatenates a translation prefix.
+const CHIP_KEYS = {
+  due: 'ep.brush.chip_due',
+  mistakes: 'ep.brush.chip_mistakes',
+  weak: 'ep.brush.chip_weak',
+  new: 'ep.brush.chip_new',
+}
 
-const todayPlanCount = computed(() => {
-  const day = todayPlan.value?.days?.[0]
-  return day?.question_count || 0
-})
+function chipKey(partKey) {
+  return CHIP_KEYS[partKey] || 'ep.brush.chip_new'
+}
+
+const MODE_KEYS = {
+  due: 'ep.brush.mode_due',
+  mistakes: 'ep.brush.mode_mistakes',
+  weak: 'ep.brush.mode_weak',
+  new: 'ep.brush.mode_sequential',
+}
+
+function partModeKey(partKey) {
+  return MODE_KEYS[partKey] || 'ep.brush.mode_sequential'
+}
+
+const difficultyOptions = computed(() => [1, 2, 3, 4, 5].map(value => ({ value, label: t('ep.difficulty.' + value) })))
 
 const aiBatchPercent = computed(() => {
   const total = aiBatchStatus.value?.total || 0
@@ -577,20 +841,39 @@ const aiBatchPercent = computed(() => {
   return total ? Math.min(100, Math.round((processed / total) * 100)) : 0
 })
 
+watch(budget, () => {
+  refreshArrangement()
+})
+
+function refreshArrangement() {
+  arrangement.value = todayArrangement({
+    due: counts.value.due,
+    mistakes: counts.value.mistakes,
+    weak: counts.value.weak,
+    planItems: counts.value.new,
+    budget: budget.value,
+  })
+}
+
 async function refreshLearningStats() {
   if (!props.token) return
-  const [dueRes, misRes, summaryRes, trendsRes, planRes] = await Promise.allSettled([
+  const [dueRes, misRes, weakRes, summaryRes, trendsRes, planRes, todayRes] = await Promise.allSettled([
     listDueMistakes(props.token),
     listMistakes(props.token),
+    listWeakMistakes(props.token),
     getLearningSummary(props.token),
     getLearningTrends(props.token, { window_days: 7 }),
     getStudyPlan(props.token, { days: 7, minutes_per_day: 30 }),
+    getTodayLearning(props.token),
   ])
   dueMistakesCount.value = dueRes.status === 'fulfilled' && Array.isArray(dueRes.value) ? dueRes.value.length : 0
   mistakesCount.value = misRes.status === 'fulfilled' && Array.isArray(misRes.value) ? misRes.value.length : 0
+  weakCount.value = weakRes.status === 'fulfilled' && Array.isArray(weakRes.value) ? weakRes.value.length : 0
   summary.value = summaryRes.status === 'fulfilled' ? summaryRes.value : null
   trends.value = trendsRes.status === 'fulfilled' ? trendsRes.value : null
   todayPlan.value = planRes.status === 'fulfilled' ? planRes.value : null
+  todayRow.value = todayRes.status === 'fulfilled' ? (todayRes.value || {}) : {}
+  refreshArrangement()
 }
 
 function sessionPercent(session) {
@@ -609,8 +892,12 @@ function formatSessionMode(mode) {
   return map[mode] || mode || t('ep.nav.review')
 }
 
-async function startToday() {
-  if (!actionsReady.value) return
+async function heroAction() {
+  if (!actionsReady.value || startingSession.value) return
+  if (hero.value.kind === 'empty') {
+    openCreateBankDialog()
+    return
+  }
   if (activeSessions.value.length) {
     await handleResume(activeSessions.value[0])
     return
@@ -621,9 +908,6 @@ async function startToday() {
   else openCreateBankDialog()
 }
 
-// The recommendation row and the masthead both start the same way: through
-// useStartStudy, so unfinished work surfaces the 继续/结束并新建 panel instead
-// of a second session. The parent's `start` event is no longer needed here.
 async function startBankPractice(bank) {
   if (!bank || startingStudy.value) return
   const payload = { bank_id: bank.id, mode: 'PRACTICE' }
@@ -684,13 +968,40 @@ async function startSprint() {
   else if (result?.error) error.value = result.error.detail || result.error.message
 }
 
+/**
+ * The board's "start these N" button. The arrangement decides how many
+ * questions of each kind fit the budget, so a single session cannot honour it
+ * by preset alone: the first slice (due → mistakes → weak → new) is started
+ * with the matching scope, and the remainder stays visible for the next start.
+ */
+async function startArrangement() {
+  const first = arrangement.value.parts[0]
+  if (!first) return
+  const presetMap = { due: 'due', mistakes: 'mistakes', weak: 'weak', new: 'today' }
+  await openSetupAndStart(presetMap[first.key] || 'today')
+}
+
+async function openSetupAndStart(presetKey) {
+  setupPreset.value = presetKey
+  showSetupDialog.value = true
+}
+
+function openSetup(presetKey) {
+  setupPreset.value = presetKey
+  showSetupDialog.value = true
+}
+
+function onSetupStarted(session) {
+  showSetupDialog.value = false
+  if (session?.id) navigateToSession(session)
+}
+
 function navigateToSession(session) {
   if (!session?.id) return
   router.push(session.mode === 'EXAM' ? `/exam/${session.id}` : `/practice/${session.id}`)
 }
 
 function openStartStudyPanel(sessions, payload) {
-  // The list Home already loaded is the honest picture of what is unfinished.
   startStudySessions.value = sessions?.length ? sessions : activeSessions.value
   pendingStartStudyPayload.value = payload
   showStartStudyPanel.value = true
@@ -1280,7 +1591,16 @@ onUnmounted(() => {
   window.removeEventListener('easyexam:action', handleEasyExamAction)
 })
 
-defineExpose({ openCreateBankDialog, showCreateDialog, closeAllModals })
+defineExpose({
+  openCreateBankDialog,
+  showCreateDialog,
+  closeAllModals,
+  openExamSetup,
+  onExamProfileChange,
+  selectedProfileId,
+  selectedProfileBlueprintSummary,
+  showSetupDialog,
+})
 </script>
 
 <style scoped>
@@ -1288,11 +1608,41 @@ defineExpose({ openCreateBankDialog, showCreateDialog, closeAllModals })
   padding-top: 0;
 }
 
+/* ---- Brush hero: an editorial statement plus three facts (P4 §11.1) ---- */
+.brush-hero {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 312px;
+  gap: 40px;
+  align-items: start;
+  padding: 20px 0 4px;
+  border-bottom: 1px solid var(--line);
+}
+.brush-hero-copy { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.brush-kicker {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  font-size: 12px; letter-spacing: .06em; color: var(--ink-3);
+}
+.brush-eyebrow {
+  font-size: 11px; font-weight: 600; letter-spacing: .16em; text-transform: uppercase;
+  color: var(--brand);
+}
+.brush-hero-title { max-width: 20ch; text-wrap: balance; }
+.brush-hero-desc {
+  font-family: var(--font-serif); font-size: 15px; line-height: 1.75; color: var(--ink-2);
+  max-width: 46ch;
+}
 .masthead-actions { margin-top: 0; flex-wrap: wrap; gap: 8px; }
+.brush-hero-meta { font-size: 12px; }
 
-.today-section { margin-top: 36px; }
-.today-section:first-child { margin-top: 0; }
+.brush-hero-figures { display: flex; flex-direction: column; border: 1px solid var(--line); background: var(--surface-2); }
+.brush-fact { padding: 13px 16px 12px; border-top: 1px solid var(--line); }
+.brush-fact:first-child { border-top: 0; }
+.brush-fact .mf-n { font-family: var(--font-mono); font-size: 24px; font-weight: 500; line-height: 1.1; letter-spacing: -.03em; }
+.brush-fact .mf-c { margin-top: 3px; }
+.brush-fact .tiny { margin-top: 2px; }
 
+/* ---- Resume entry ---- */
+.brush-resume { margin-top: 26px; }
 .resume-kicker {
   display: flex;
   align-items: center;
@@ -1302,10 +1652,69 @@ defineExpose({ openCreateBankDialog, showCreateDialog, closeAllModals })
   text-transform: uppercase;
   color: var(--ink-3);
 }
-
 .resume-meta { color: var(--ink-3); font-size: 12.5px; margin: 4px 0 12px; }
 .resume-meta-row { justify-content: space-between; margin-top: 6px; }
 .resume-actions { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+
+/* ---- Mode strip: direct entries, not a hidden menu ---- */
+.mode-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 0;
+  margin-top: 22px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.mode-card {
+  display: flex; align-items: flex-start; gap: 12px;
+  padding: 14px 16px; min-height: 74px;
+  border: 0; border-left: 1px solid var(--line); border-bottom: 1px solid var(--line);
+  background: none; text-align: left; color: inherit; cursor: pointer;
+}
+.mode-strip .mode-card:nth-child(3n + 1) { border-left: 0; }
+.mode-strip .mode-card:nth-last-child(-n + 3) { border-bottom: 0; }
+.mode-card:hover { background: var(--surface-2); }
+.mode-card:focus-visible { outline: 2px solid var(--brand); outline-offset: -2px; }
+.mode-ico { color: var(--ink-3); margin-top: 2px; flex: none; }
+.mode-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
+.mode-title { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.mode-desc { font-size: 12px; line-height: 1.55; color: var(--ink-3); }
+.mode-arrow { color: var(--ink-4); margin-top: 4px; flex: none; }
+
+/* ---- Today's arrangement ---- */
+.today-section { margin-top: 36px; }
+.today-section:first-child { margin-top: 0; }
+.brush-board-note { display: block; margin-top: 3px; }
+.brush-board-head { align-items: flex-start; }
+.brush-board-head > div:first-child { min-width: 0; }
+.brush-budget { display: inline-flex; border: 1px solid var(--line-strong); flex: none; }
+.brush-budget .segment {
+  display: flex; align-items: center; height: 30px; padding: 0 11px;
+  border: 0; border-left: 1px solid var(--line); background: none;
+  color: var(--ink-2); font-size: 12px; cursor: pointer;
+}
+.brush-budget .segment:first-child { border-left: 0; }
+.brush-budget .segment:hover { background: var(--surface-2); color: var(--ink); }
+.brush-budget .segment.is-active { background: var(--brand-soft); color: var(--brand); font-weight: 600; }
+.brush-board-summary {
+  display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap;
+  margin-top: 12px; font-size: 12.5px; color: var(--ink-3);
+}
+.brush-board-total { font-size: 15px; font-weight: 600; color: var(--ink); }
+.brush-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.brush-chip.is-due { color: var(--brand); border-color: var(--brand-line); background: var(--brand-soft); }
+.brush-chip.is-mistakes { color: var(--bad); border-color: var(--bad-line); background: var(--bad-soft); }
+.brush-chip.is-weak { color: var(--warn); border-color: var(--warn-line); background: var(--warn-soft); }
+.brush-board-rows { margin-top: 12px; border-top: 1px solid var(--line); }
+.brush-board-row { grid-template-columns: 26px minmax(0, 1fr) auto; }
+.brush-board-empty {
+  margin-top: 14px; border: 1px dashed var(--line); padding: 18px 16px;
+  display: flex; flex-direction: column; gap: 10px;
+}
+.brush-board-foot { display: flex; gap: 8px; align-items: center; margin-top: 16px; flex-wrap: wrap; }
+
+.brush-review-block .rail-link { align-items: center; }
+.brush-review-block .rail-link-n { font-size: 14px; color: var(--ink); }
 
 .today-bank-list { border-top: 1px solid var(--line); }
 .today-bank-row {
@@ -1382,11 +1791,34 @@ defineExpose({ openCreateBankDialog, showCreateDialog, closeAllModals })
 .spacer { flex: 1; }
 .weekly-plan-note { margin-top: 9px; }
 
+@media (max-width: 1100px) {
+  .brush-hero { grid-template-columns: minmax(0, 1fr); gap: 22px; }
+  .brush-hero-figures { flex-direction: row; }
+  .brush-fact { flex: 1; border-top: 0; border-left: 1px solid var(--line); padding: 12px 14px; }
+  .brush-fact:first-child { border-left: 0; }
+  .mode-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .mode-strip .mode-card:nth-child(3n + 1) { border-left: 1px solid var(--line); }
+  .mode-strip .mode-card:nth-child(2n + 1) { border-left: 0; }
+  .mode-strip .mode-card:nth-last-child(-n + 3) { border-bottom: 1px solid var(--line); }
+  .mode-strip .mode-card:nth-last-child(-n + 2) { border-bottom: 0; }
+}
+
 @media (max-width: 900px) {
   .today-grid { gap: 30px; }
 }
 
 @media (max-width: 768px) {
+  .brush-hero { padding-top: 16px; }
+  .brush-hero-figures { flex-direction: column; }
+  .brush-fact { border-left: 0; border-top: 1px solid var(--line); }
+  .brush-fact:first-child { border-top: 0; }
+  .mode-strip { grid-template-columns: minmax(0, 1fr); }
+  .mode-strip .mode-card { border-left: 0; border-bottom: 1px solid var(--line); min-height: 64px; }
+  .mode-strip .mode-card:nth-last-child(-n + 2) { border-bottom: 1px solid var(--line); }
+  .mode-strip .mode-card:last-child { border-bottom: 0; }
+  .brush-board-head { flex-direction: column; gap: 10px; }
+  .brush-budget { width: 100%; }
+  .brush-budget .segment { flex: 1; justify-content: center; }
   .session-row { flex-direction: column; align-items: flex-start; }
 }
 </style>

@@ -276,6 +276,12 @@ class RecordingPolicyFailClosedTests(unittest.TestCase):
     def test_unknown_mode_fails_closed(self):
         self.assertEqual(resolve_recording_policy("TYPO", "{}"), (False, "unknown_session_mode"))
 
+    def test_weak_is_a_learning_status_not_a_session_mode(self):
+        # P4 has never defined a WEAK session mode: weakness is a mastery/flag
+        # state. Treating the word as an unknown mode is the fail-closed answer;
+        # weak reviews start as FSRS sessions.
+        self.assertEqual(resolve_recording_policy("WEAK", "{}"), (False, "unknown_session_mode"))
+
     def test_known_modes_and_exam_defaults_still_record(self):
         for mode in ("PRACTICE", "ALL", "ELIMINATION", "MISTAKE", "FSRS"):
             self.assertEqual(resolve_recording_policy(mode, "{}"), (True, "practice_default"))

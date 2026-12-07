@@ -7,6 +7,9 @@
         <p class="page-sub">{{ t('ep.review.sub') }}</p>
       </div>
       <div class="page-actions">
+        <button type="button" class="btn" data-testid="review-build-set" @click="openSetup">
+          <LinearIcon name="filter" :size="14" />{{ t('ep.review.free_build') }}
+        </button>
         <button type="button" class="btn btn-primary" :disabled="!dueReviews.length || starting" @click="startDueAll">
           <LinearIcon name="play" :size="14" />{{ t('ep.review.start_due') }}
         </button>
@@ -142,6 +145,10 @@
           <select v-model="mistakeCause" class="select">
             <option value="">{{ t('ep.review.filter_cause') }}</option>
             <option v-for="c in causes" :key="c.key" :value="c.key">{{ c.label }}</option>
+          </select>
+          <select v-model="mistakeType" class="select" data-testid="review-type-filter">
+            <option value="">{{ t('ep.review.filter_type') }}</option>
+            <option v-for="option in typeFilters" :key="option.key" :value="option.key">{{ t(option.label) }}</option>
           </select>
           <div class="spacer"></div>
           <span class="small dim">{{ t('ep.review.mistakes_count', { count: filteredMistakes.length }) }}</span>
@@ -303,7 +310,7 @@
             </div>
             <div class="stat">
               <div class="stat-num">{{ trends.coverage_percent ?? 0 }}<span class="unit">%</span></div>
-              <div class="stat-cap">{{ t('ep.library.title') }} · {{ t('ep.review.diagnosis_trend') }}</div>
+              <div class="stat-cap">{{ t('ep.brush.figure_coverage') }} · {{ t('ep.review.diagnosis_trend') }}</div>
             </div>
             <div class="stat">
               <div class="stat-num">{{ trends.due_reviews ?? 0 }}</div>
@@ -320,7 +327,7 @@
                 <div v-for="(point, idx) in trends.weak_points" :key="idx" class="list-row">
                   <span class="rank mono">{{ String(idx + 1).padStart(2, '0') }}</span>
                   <span class="list-main">
-                    <span class="list-title">{{ point.name }}</span>
+                    <span class="list-title">{{ weakPointLabel(point) }}</span>
                     <span class="list-meta">{{ point.mistakes }} {{ t('ep.review.tab_mistakes') }}</span>
                   </span>
                 </div>
@@ -358,7 +365,7 @@
             </section>
           </div>
 
-          <section class="panel">
+          <section class="panel" data-testid="review-recommendations">
             <div class="panel-head">
               <span class="panel-title">{{ t('ep.review.diagnosis_recommend') }}</span>
               <span class="section-note">{{ recommendations.length }} {{ t('ep.practice.index') }}</span>
@@ -390,8 +397,48 @@
           <div class="empty-title">{{ t('ep.review.diagnosis_empty') }}</div>
           <div class="empty-desc">{{ t('ep.review.diagnosis_empty_hint') }}</div>
         </div>
+
+        <!-- History: finished sessions are read as the reports they stored,
+             never re-scored. Opening one shows the report it recorded. It does
+             not depend on the trend analysis, so it stays when that fails. -->
+        <section class="panel">
+          <div class="panel-head">
+            <span class="panel-title">{{ t('ep.review.history_title') }}</span>
+            <span class="section-note">{{ history.length }} {{ t('ep.practice.index') }}</span>
+          </div>
+          <div v-if="history.length" class="list">
+            <div v-for="row in history" :key="row.id" class="list-row review-history-row" :data-session-id="row.id">
+              <span class="list-main">
+                <span class="list-title">{{ row.bank_name || t('ep.common.none') }}</span>
+                <span class="list-meta">
+                  <span>{{ formatSessionMode(row.mode) }}</span>
+                  <span>{{ formatHistoryDate(row.completed_at) }}</span>
+                  <span v-if="row.answered_count">{{ t('ep.review.history_answered', { answered: row.answered_count, total: row.total_questions }) }}</span>
+                </span>
+              </span>
+              <span class="list-side review-history-side">
+                <span class="mono">{{ historyAccuracy(row) }}</span>
+                <button type="button" class="btn btn-sm btn-quiet" :disabled="!row.has_report" @click="openHistoryReport(row)">
+                  {{ t('ep.review.history_open') }}
+                </button>
+              </span>
+            </div>
+          </div>
+          <div v-else class="empty" style="padding: 24px 0">
+            <div class="empty-desc">{{ t('ep.review.history_empty') }}</div>
+          </div>
+        </section>
       </section>
     </template>
+
+    <!-- Free question building (P4 §11.5): the real scope configurator. -->
+    <PracticeSetupDialog
+      v-model:open="showSetupDialog"
+      :token="token"
+      :banks="banks"
+      initial-preset="custom"
+      @started="onSetupStarted"
+    />
 
     <StartStudyPanel
       :show="showStartPanel"
@@ -414,8 +461,11 @@ import { listDueMistakes, listMistakes, listWeakMistakes, updateMistakeCause as 
 import { listKills, killQuestion, unkillQuestion } from '../api/kills'
 import { useStartStudy } from '../composables/useStartStudy.js'
 import { getLearningTrends, getStudyPlan, getRecommendations } from '../api/learning'
+import { listSessionHistory } from '../api/practice'
 import StartStudyPanel from '../components/StartStudyPanel.vue'
+import PracticeSetupDialog from '../components/PracticeSetupDialog.vue'
 import { mergeReviewQueue, filterReviewRows, reviewReasonLabelKey } from '../domain/reviewQueue.js'
+import { matchesType } from '../domain/scopeFilters.js'
 import { readQueryEnum, readQueryString, replaceQueryState } from '../utils/routeQuery.js'
 
 const props = defineProps({ token: { type: String, required: true } })
@@ -429,6 +479,9 @@ const { t } = useLocale()
 const REVIEW_TAB_KEYS = ['due', 'mistakes', 'killed', 'diagnosis', 'all']
 const REVIEW_SOURCE_TABS = { all: 'all', due: 'due', mistakes: 'mistakes', killed: 'killed', weak: 'all' }
 const DEFAULT_TAB = 'all'
+// The mistake tab's type filter is part of the page's addressable state so a
+// link can open "my 主观题 mistakes" directly.
+const TYPE_FILTER_KEYS = ['objective', 'subjective', 'SINGLE', 'MULTI', 'JUDGE']
 const reasonFilters = [
   { key: 'all', label: 'ep.review.reason_all' },
   { key: 'due', label: 'ep.review.tab_due' },
@@ -453,11 +506,24 @@ const weakList = ref([])
 const trends = ref(null)
 const plan = ref(null)
 const recommendations = ref([])
+const history = ref([])
 const loading = ref(true)
 const loadError = ref(false)
 const notice = ref('')
 const mistakeBank = ref(readQueryString(route.query?.bank))
 const mistakeCause = ref(readQueryString(route.query?.cause))
+const mistakeType = ref(readQueryEnum(route.query?.type, TYPE_FILTER_KEYS, ''))
+const showSetupDialog = ref(false)
+
+// The type filter uses the same family semantics as the configurator and the
+// server (P4 §17.4): "主观题" matches fill/essay, "选择题" the objective family.
+const typeFilters = [
+  { key: 'objective', label: 'ep.brush.type_objective' },
+  { key: 'subjective', label: 'ep.brush.type_subjective' },
+  { key: 'SINGLE', label: 'ep.question_types.single' },
+  { key: 'MULTI', label: 'ep.question_types.multi' },
+  { key: 'JUDGE', label: 'ep.question_types.judge' },
+]
 // The unified queue's own URL state: ?q= is a stem filter and ?scope= narrows
 // it to one bank (`all` means every bank). Both survive a reload and a pasted
 // link, and neither pushes a history entry per keystroke.
@@ -529,6 +595,7 @@ const filteredMistakes = computed(() => {
   let list = mistakes.value
   if (mistakeBank.value) list = list.filter(m => m.bank_id === mistakeBank.value)
   if (mistakeCause.value) list = list.filter(m => m.mistake_cause === mistakeCause.value)
+  if (mistakeType.value) list = list.filter(m => matchesType(m, [mistakeType.value]))
   return list
 })
 
@@ -581,6 +648,56 @@ function reasonSummary(group) {
   return reasons.slice(0, 2).join(' · ')
 }
 
+// History rows are a compact read of what each finished session recorded. The
+// report itself opens in the runner's report surface, which is also where a
+// historical session is read (no question is answered again from here).
+function formatHistoryDate(value) {
+  if (!value) return ''
+  return String(value).slice(0, 16).replace('T', ' ')
+}
+
+function formatSessionMode(mode) {
+  const map = {
+    EXAM: 'ep.nav.exams',
+    PRACTICE: 'ep.practice.setup',
+    MISTAKE: 'ep.review.tab_mistakes',
+    FSRS: 'ep.review.tab_due',
+    ELIMINATION: 'ep.review.tab_killed',
+  }
+  return t(map[String(mode || '').toUpperCase()] || 'ep.practice.setup')
+}
+
+// A weak point is either a tag/chapter name or a raw question type. The type
+// arrives as a machine token (SINGLE / MULTI / JUDGE), which must not surface
+// as English chrome in a Chinese interface.
+const QUESTION_TYPE_KEYS = {
+  SINGLE: 'ep.question_types.single',
+  MULTI: 'ep.question_types.multi',
+  JUDGE: 'ep.question_types.judge',
+  FILL: 'ep.question_types.fill',
+  ESSAY: 'ep.question_types.essay',
+  SHORT_ANSWER: 'ep.question_types.essay',
+  SUBJECTIVE: 'ep.question_types.essay',
+}
+
+function weakPointLabel(point) {
+  const name = String(point?.name || '')
+  return QUESTION_TYPE_KEYS[name.toUpperCase()] ? t(QUESTION_TYPE_KEYS[name.toUpperCase()]) : name
+}
+
+function historyAccuracy(row) {
+  const value = row?.accuracy
+  if (value === null || value === undefined || value === '') return '—'
+  const number = Number(value)
+  return Number.isFinite(number) ? `${Math.round(number)}%` : '—'
+}
+
+function openHistoryReport(row) {
+  if (!row?.id) return
+  if (row.mode === 'EXAM') router.push(`/exam/${row.id}`)
+  else router.push(`/practice/${row.id}`)
+}
+
 const REVIEW_QUERY_DEFAULTS = { tab: DEFAULT_TAB }
 
 // Toolbar state lives in the URL so a refresh, a browser Back or a pasted link
@@ -623,9 +740,16 @@ watch(() => route.query?.cause, value => {
   if (next !== mistakeCause.value) mistakeCause.value = next
 })
 
+watch(() => route.query?.type, value => {
+  const next = readQueryEnum(value, TYPE_FILTER_KEYS, '')
+  if (next !== mistakeType.value) mistakeType.value = next
+})
+
 watch(mistakeBank, value => syncReviewQuery({ bank: value }))
 
 watch(mistakeCause, value => syncReviewQuery({ cause: value }))
+
+watch(mistakeType, value => syncReviewQuery({ type: value }))
 
 // The queue filters write with replace, never push: typing must not create one
 // history entry per keystroke, and Back must leave the page rather than undo a
@@ -677,8 +801,9 @@ async function load() {
     getLearningTrends(props.token, { window_days: 14 }),
     getStudyPlan(props.token, { days: 7, minutes_per_day: 30 }),
     getRecommendations(props.token, {}),
+    listSessionHistory(props.token, { limit: 10 }),
   ])
-  const [bankRes, dueRes, mistakeRes, killRes, weakRes, trendRes, planRes, recRes] = results
+  const [bankRes, dueRes, mistakeRes, killRes, weakRes, trendRes, planRes, recRes, historyRes] = results
   // Only the lists the page is about may blank it. A supplementary source
   // (weak flags, plan, trends) failing must not hide mistakes that loaded fine.
   loadError.value = [bankRes, dueRes, mistakeRes, killRes].some(result => result.status === 'rejected')
@@ -690,6 +815,7 @@ async function load() {
   trends.value = trendRes.status === 'fulfilled' ? (trendRes.value || null) : null
   plan.value = planRes.status === 'fulfilled' ? (planRes.value || null) : null
   recommendations.value = recRes.status === 'fulfilled' ? (recRes.value || []) : []
+  history.value = historyRes.status === 'fulfilled' && Array.isArray(historyRes.value) ? historyRes.value : []
   // A link can name a bank this account can no longer see. Fall back to every
   // bank and repair the address instead of leaving a dead filter in the URL.
   if (queueScope.value !== 'all' && !banks.value.some(b => b.id === queueScope.value)) {
@@ -715,6 +841,17 @@ const starting = computed(() => startPending.value)
 
 function navigateToSession(session) {
   emit('start-session', session)
+}
+
+/** Free question building (P4 §11.5): the review page opens the same
+ *  configurator the brush home uses, so scope × order × mode rules stay in one
+ *  place instead of being re-implemented here. */
+function openSetup() {
+  showSetupDialog.value = true
+}
+
+function onSetupStarted(session) {
+  if (session) emit('start-session', session)
 }
 
 async function start(mode, bankId, questionIds, bankIds = null) {
@@ -907,6 +1044,8 @@ onMounted(load)
 .diagnosis-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; margin: 4px 0 24px; }
 .rank, .day-no { font-size: 12px; color: var(--ink-4); width: 28px; flex: none; }
 .plan-row .list-side { margin-left: 12px; }
+.review-history-side { gap: 12px; }
+.review-history-side .mono { min-width: 42px; text-align: right; color: var(--ink-2); }
 @media (max-width: 1280px) {
   .review-layout { gap: 40px; }
 }
