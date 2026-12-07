@@ -43,24 +43,6 @@
       "removed": "self.assertIsNotNone(audit)",
       "added": "self.assertIsNone(conn.execute(",
       "reason": "The QUESTION_REGRADED audit row must no longer exist; the assertion is inverted to None as the new oracle for the retired path."
-    },
-    {
-      "file": "tests/test_v1_architecture.py",
-      "removed": "self.assertTrue(refreshed[\"evaluated_any_attempts\"])",
-      "added": "self.assertFalse(refreshed[\"evaluated_any_attempts\"])",
-      "reason": "P4 privacy contract: refresh-learning-state now returns only the caller's own learning feedback. The teacher is not the learner, so the content-correction response must report no evaluation; the student's own current adjudication is still asserted separately below."
-    },
-    {
-      "file": "tests/test_v1_architecture.py",
-      "removed": "self.assertTrue(refreshed[\"changed_adjudications\"])",
-      "added": "self.assertFalse(refreshed[\"changed_adjudications\"])",
-      "reason": "Same privacy contract: whether another learner's grading changed is that learner's personal data and must not appear in the editor's response."
-    },
-    {
-      "file": "tests/test_v1_architecture.py",
-      "removed": "self.assertTrue(refreshed[\"wrong_state_changed\"])",
-      "added": "self.assertFalse(refreshed[\"wrong_state_changed\"])",
-      "reason": "Same privacy contract: the editor's response must not reveal that another learner's wrong state changed."
     }
   ]
 }
