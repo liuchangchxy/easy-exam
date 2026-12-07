@@ -442,7 +442,6 @@ class BankManagementCompletionTests(unittest.TestCase):
                 "tags": [],
                 "chapter_id": None,
                 "base_version_number": 1,
-                "regrade_history": False,
             },
         )
         self.assertEqual(update.status_code, 200, update.text)

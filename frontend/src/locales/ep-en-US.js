@@ -530,7 +530,6 @@ export default {
     edit_explanation: 'Explanation',
     edit_tags: 'Tags',
     edit_tags_placeholder: 'Comma separated',
-    edit_regrade: 'Regrade past attempts',
     conflict_title: 'The question changed elsewhere',
     conflict_version: 'v{version}',
     time_unit: 's',

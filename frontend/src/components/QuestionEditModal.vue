@@ -212,17 +212,40 @@
           <input id="edit-answer" v-model.trim="answer" type="text" class="input" :disabled="readOnly || saving" />
         </label>
 
-        <div v-if="regradeAvailable" class="regrade-choice notice">
+        <div v-if="learningRefreshAvailable" class="regrade-choice notice">
           <div class="regrade-head">{{ t('bank_manage.regrade_title') }}</div>
           <label class="check-row">
-            <input v-model="regradeHistory" type="checkbox" :disabled="readOnly || saving" />
+            <input v-model="refreshStateEnabled" type="checkbox" class="refresh-learning-state" :disabled="readOnly || saving" />
             <span>{{ t('bank_manage.regrade_offer') }}</span>
           </label>
-          <p class="hint">{{ regradeHistory ? t('bank_manage.regrade_warning') : t('bank_manage.regrade_hint') }}</p>
-          <label v-if="regradeHistory" class="check-row">
-            <input v-model="regradeFsrs" type="checkbox" :disabled="readOnly || saving" />
+          <p class="hint">{{ t('bank_manage.regrade_hint') }}</p>
+          <label v-if="refreshStateEnabled" class="check-row">
+            <input v-model="refreshFsrs" type="checkbox" :disabled="readOnly || saving" />
             <span>{{ t('bank_manage.regrade_fsrs') }}</span>
           </label>
+        </div>
+
+        <div v-if="refreshError" class="notice bad refresh-learning-error" role="alert" data-testid="refresh-learning-error">
+          <LinearIcon name="alert" size="15" />
+          <span class="hint bad-text">{{ refreshError }}</span>
+          <button
+            v-if="pendingRefresh && !refreshStale"
+            type="button"
+            class="btn btn-sm refresh-retry"
+            :disabled="saving"
+            @click="retryLearningRefresh"
+          >
+            {{ t('ep.common.retry') }}
+          </button>
+          <button
+            v-else-if="refreshStale"
+            type="button"
+            class="btn btn-sm refresh-reload"
+            :disabled="saving"
+            @click="handleReloadLatest"
+          >
+            {{ t('bank_manage.reload_latest') }}
+          </button>
         </div>
 
         <label class="field" for="edit-explanation">
@@ -271,10 +294,11 @@
 import { ref, computed, watch } from 'vue'
 import AppDialog from './AppDialog.vue'
 import LinearIcon from './LinearIcon.vue'
-import { updateQuestion, getQuestion, getQuestionConflict, listQuestionVersions, deleteQuestionVersion } from '../api/questions'
+import { updateQuestion, getQuestion, getQuestionConflict, listQuestionVersions, deleteQuestionVersion, refreshLearningState } from '../api/questions'
 import { useLocale } from '../composables/useLocale'
 import { useDirtyGuard } from '../composables/useDirtyGuard'
 import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
 import {
   validateQuestionEdit,
   sanitizeAnswerOnOptionRemove,
@@ -309,6 +333,7 @@ const emit = defineEmits(['close', 'saved', 'conflict', 'reloaded'])
 
 const { t } = useLocale()
 const { confirm: confirmAction } = useConfirm()
+const toast = useToast()
 
 const stem = ref('')
 const type = ref('SINGLE')
@@ -323,8 +348,14 @@ const errorMsg = ref('')
 const isConflict = ref(false)
 const baseVersion = ref(1)
 const original = ref({ type: 'SINGLE', answer: '' })
-const regradeHistory = ref(false)
-const regradeFsrs = ref(true)
+const refreshStateEnabled = ref(false)
+const refreshFsrs = ref(false)
+// Set when the version edit was saved but the follow-up learning-state refresh
+// did not complete. The dialog stays open so the user can retry the refresh
+// without saving a second version.
+const refreshError = ref('')
+const refreshStale = ref(false)
+const pendingRefresh = ref(null)
 const showVersionHistory = ref(false)
 const versions = ref([])
 const versionsLoading = ref(false)
@@ -337,7 +368,7 @@ const isChoiceType = computed(() => {
   return ['SINGLE', 'MULTI', 'JUDGE'].includes(type.value)
 })
 
-const regradeAvailable = computed(() => {
+const learningRefreshAvailable = computed(() => {
   if (props.readOnly) return false
   return shouldOfferRegrade(original.value, { type: type.value, answer: answer.value })
 })
@@ -420,8 +451,11 @@ watch(
       tagsInput.value = Array.isArray(q.tags) ? q.tags.join(', ') : ''
       baseVersion.value = q.version_number || 1
       original.value = { type: q.type || 'SINGLE', answer: q.answer || '' }
-      regradeHistory.value = false
-      regradeFsrs.value = true
+      refreshStateEnabled.value = false
+      refreshFsrs.value = false
+      refreshError.value = ''
+      refreshStale.value = false
+      pendingRefresh.value = null
       showVersionHistory.value = false
       versions.value = []
       versionPreview.value = null
@@ -549,7 +583,13 @@ async function handleReloadLatest() {
       }
       tagsInput.value = Array.isArray(latestQ.tags) ? latestQ.tags.join(', ') : ''
       original.value = { type: latestQ.type || 'SINGLE', answer: latestQ.answer || '' }
-      regradeHistory.value = false
+      refreshStateEnabled.value = false
+      refreshFsrs.value = false
+      // The pending refresh targeted a version that is no longer effective;
+      // drop it so the user re-confirms against the reloaded version.
+      refreshError.value = ''
+      refreshStale.value = false
+      pendingRefresh.value = null
       versions.value = []
       versionPreview.value = null
       isConflict.value = false
@@ -625,7 +665,6 @@ function buildPayload({ allowStaleBranch = false, rejectStale = true } = {}) {
   const parsedTags = tagsInput.value
     ? tagsInput.value.split(/[,，\s]+/).map(tag => tag.trim()).filter(Boolean)
     : []
-  const regrade = regradeAvailable.value && regradeHistory.value
   return {
     stem: stem.value.trim(),
     type: type.value,
@@ -636,8 +675,6 @@ function buildPayload({ allowStaleBranch = false, rejectStale = true } = {}) {
     tags: parsedTags,
     chapter_id: chapterId.value ? chapterId.value : null,
     base_version_number: baseVersion.value,
-    regrade_history: regrade,
-    apply_fsrs: regrade ? regradeFsrs.value : true,
     allow_stale_branch: allowStaleBranch,
     reject_stale: rejectStale,
   }
@@ -646,8 +683,40 @@ function buildPayload({ allowStaleBranch = false, rejectStale = true } = {}) {
 async function submitPayload(options = {}) {
   saving.value = true
   errorMsg.value = ''
+  refreshError.value = ''
+  refreshStale.value = false
   try {
+    // Capture the opt-in before the saved version resets the answer baseline.
+    const wantsRefresh = refreshStateEnabled.value && learningRefreshAvailable.value
     const updated = await updateQuestion(props.token, props.question.id, buildPayload(options))
+    // The version now on the server is the baseline for any later edit, even
+    // if the optional learning-state refresh below does not complete.
+    baseVersion.value = updated.version_number || baseVersion.value
+    original.value = { type: updated.type || type.value, answer: updated.answer ?? answer.value }
+    baselineSnapshot.value = draftSnapshot()
+    // The edit itself only creates a version. Historical attempts and their
+    // adjudications are refreshed by a separate, explicit request.
+    let learningRefresh = null
+    if (wantsRefresh) {
+      try {
+        learningRefresh = await refreshLearningState(
+          props.token,
+          props.question.id,
+          {
+            apply_fsrs: refreshFsrs.value,
+            expected_question_version_id: updated.version_id,
+          },
+        )
+        reportLearningRefresh(learningRefresh)
+      } catch (refreshErr) {
+        // Content is saved; only the current-state update failed. Report the
+        // new version so the list is not stale, but keep the dialog open with
+        // an explicit retry instead of pretending the refresh worked.
+        keepRefreshFailure(updated, refreshErr)
+        emit('saved', { ...updated, learning_refresh_pending: true })
+        return
+      }
+    }
     let conflictInfo = null
     try {
       const confRes = await getQuestionConflict(props.token, props.question.id)
@@ -657,7 +726,9 @@ async function submitPayload(options = {}) {
     } catch {
       // Non-blocking conflict lookup
     }
-    emit('saved', conflictInfo ? { ...updated, conflict: conflictInfo } : updated)
+    const payload = conflictInfo ? { ...updated, conflict: conflictInfo } : updated
+    if (learningRefresh) payload.learning_refresh = learningRefresh
+    emit('saved', payload)
     emit('close')
   } catch (err) {
     if (err?.status === 409 || err?.detail?.error === 'version_conflict') {
@@ -667,6 +738,62 @@ async function submitPayload(options = {}) {
     } else {
       errorMsg.value = err?.detail?.message || err?.detail || err?.message || t('bank_manage.save_error', { error: 'Request failed' })
     }
+  } finally {
+    saving.value = false
+  }
+}
+
+function refreshErrorMessage(err) {
+  const detail = err?.detail
+  if (detail && typeof detail === 'object' && detail.message) return detail.message
+  if (typeof detail === 'string' && detail) return detail
+  return err?.message || 'Request failed'
+}
+
+function keepRefreshFailure(updated, err) {
+  const stale = err?.status === 409 || err?.detail?.error === 'stale_question_version'
+  refreshStale.value = stale
+  pendingRefresh.value = {
+    question: updated,
+    expected_question_version_id: updated.version_id,
+    apply_fsrs: refreshFsrs.value,
+  }
+  refreshError.value = stale
+    ? t('bank_manage.regrade_refresh_stale')
+    : t('bank_manage.regrade_refresh_failed', { error: refreshErrorMessage(err) })
+}
+
+// Messages must match what the server actually did: a partial or refused FSRS
+// replay never claims the whole schedule was recomputed.
+function reportLearningRefresh(result) {
+  if (!result) return
+  const status = result.fsrs_status
+  if (status === 'refused') {
+    toast.error(t('bank_manage.regrade_fsrs_refused'))
+  } else if (status === 'partial') {
+    toast.error(t('bank_manage.regrade_fsrs_partial'))
+  } else if (status === 'not_applicable') {
+    toast.success(t('bank_manage.regrade_fsrs_not_applicable'))
+  }
+}
+
+async function retryLearningRefresh() {
+  if (!pendingRefresh.value || saving.value) return
+  saving.value = true
+  refreshError.value = ''
+  try {
+    const result = await refreshLearningState(props.token, props.question.id, {
+      apply_fsrs: pendingRefresh.value.apply_fsrs,
+      expected_question_version_id: pendingRefresh.value.expected_question_version_id,
+    })
+    reportLearningRefresh(result)
+    const payload = { ...pendingRefresh.value.question, learning_refresh: result }
+    pendingRefresh.value = null
+    refreshStale.value = false
+    emit('saved', payload)
+    emit('close')
+  } catch (err) {
+    keepRefreshFailure(pendingRefresh.value.question, err)
   } finally {
     saving.value = false
   }
@@ -736,6 +863,7 @@ async function saveAsBranch() {
 .version-row:focus-visible { outline: 2px solid var(--brand); outline-offset: 1px; }
 .version-row.is-current { color: var(--ink); }
 .version-error { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+.refresh-learning-error { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .discard-prompt-error { margin-top: 10px; }
 .locked-question-note { display: flex; flex-direction: column; gap: 4px; }
 .version-meta { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; flex-wrap: wrap; }

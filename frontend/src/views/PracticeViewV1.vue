@@ -248,10 +248,6 @@
               <span class="label">{{ t('ep.practice.edit_tags') }}</span>
               <input v-model="editTags" class="input" :placeholder="t('ep.practice.edit_tags_placeholder')" />
             </label>
-            <label v-if="canEditQuestion" class="edit-check">
-              <input v-model="editRegradeHistory" type="checkbox" />
-              <span>{{ t('ep.practice.edit_regrade') }}</span>
-            </label>
             <div class="edit-panel-actions">
               <button type="button" class="btn" @click="isEditingQuestion = false">{{ t('ep.common.cancel') }}</button>
               <button type="button" class="btn btn-primary" @click="saveQuestionEdit">{{ t('ep.practice.edit_save') }}</button>
@@ -804,7 +800,6 @@ const editAnswer = ref('')
 const editExplanation = ref('')
 const editDifficulty = ref(3)
 const editTags = ref('')
-const editRegradeHistory = ref(false)
 const offlineNotice = ref('')
 const offlineRetryAvailable = ref(false)
 const editSaveError = ref('')
@@ -1176,7 +1171,6 @@ function resetQuestionEditForm() {
   editExplanation.value = ''
   editTags.value = ''
   editDifficulty.value = 3
-  editRegradeHistory.value = false
   editSaveError.value = ''
 }
 
@@ -1789,7 +1783,6 @@ function toggleEditQuestion() {
     editExplanation.value = question.value.explanation || ''
     editDifficulty.value = question.value.difficulty ?? 3
     editTags.value = Array.isArray(question.value.tags) ? question.value.tags.join(', ') : (question.value.tags || '')
-    editRegradeHistory.value = false
   }
 }
 
@@ -1821,8 +1814,6 @@ async function saveQuestionEdit() {
     difficulty: Number(editDifficulty.value) || 3,
     tags: tagsList,
     base_version_number: question.value.version_number,
-    regrade_history: editRegradeHistory.value,
-    apply_fsrs: true,
     allow_stale_branch: true,
   }
   const uid = currentUserKey.value
@@ -1861,7 +1852,6 @@ async function saveQuestionEdit() {
   triggerSyncEvent('QUESTION_UPDATED', 'QUESTION', updated.id, { version_number: updated.version_number })
   isEditingQuestion.value = false
   editSaveError.value = ''
-  editRegradeHistory.value = false
   questions.value[index.value] = updated
   const queue = loadEditQueue().filter(item => !(item.blocked && item.questionId === updated.id))
   saveEditQueue(queue)
@@ -1929,7 +1919,6 @@ async function processOfflineQueue() {
         editExplanation.value = item.payload.explanation ?? ''
         editDifficulty.value = item.payload.difficulty ?? 3
         editTags.value = (item.payload.tags ?? []).join(', ')
-        editRegradeHistory.value = canEditQuestion.value && Boolean(item.payload.regrade_history)
         isEditingQuestion.value = true
         editSaveError.value = item.error
       }

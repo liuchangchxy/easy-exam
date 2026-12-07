@@ -3,7 +3,7 @@
 Covers the review findings around:
 - kill state: only a wrong answer inside the elimination queue revives a killed
   question; stale/offline sessions from any other mode must never do so;
-- regrade: no fabricated FSRS ratings and no mistakes for sessions that opted
+- refresh: no fabricated FSRS ratings and no mistakes for sessions that opted
   out of mistake recording;
 - archiving: archived questions leave due/mistake/kill queues and statistics
   without destroying the underlying learning data;
@@ -60,6 +60,15 @@ class _Base(unittest.TestCase):
             "answer": answer,
         })
 
+    def _current_version_id(self, question_id):
+        return self.questions.get_for_user(question_id, self.user_id)["version_id"]
+
+    def _refresh(self, question_id, apply_fsrs=False):
+        return self.questions.refresh_learning_state(
+            self.user_id, question_id, apply_fsrs=apply_fsrs,
+            expected_question_version_id=self._current_version_id(question_id),
+        )
+
     def _killed_ids(self, user_id=None):
         return {row["question_id"] for row in self.practices.list_killed(user_id or self.user_id)}
 
@@ -111,7 +120,7 @@ class KillStateSafetyTests(_Base):
         self.assertIn(q["id"], mistake_ids, "解除斩杀后题目应重新进入错题队列")
 
 
-class RegradeIntegrityTests(_Base):
+class LearningStateRefreshIntegrityTests(_Base):
     def _card(self, question_id, user_id=None):
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
@@ -120,7 +129,7 @@ class RegradeIntegrityTests(_Base):
                 (user_id or self.user_id, question_id),
             ).fetchone())
 
-    def test_regrade_does_not_fabricate_an_fsrs_rating_for_an_unrated_attempt(self):
+    def test_refresh_does_not_fabricate_an_fsrs_rating_for_an_unrated_attempt(self):
         # The attempt is submitted without an explicit rating. save_attempt may
         # auto-schedule the card, but the attempt itself has fsrs_rating = NULL.
         q = self._question(answer="A")
@@ -140,25 +149,26 @@ class RegradeIntegrityTests(_Base):
         card_before = self._card(q["id"])
         # The answer changes to B, so the old answer now scores CORRECT. A
         # fabricated "Good(3)" replay would visibly reschedule the card; the
-        # truthful behaviour is to leave the existing card untouched.
+        # truthful behaviour is to refuse the replay and leave the card untouched.
         self.questions.create_next_version(self.user_id, q["id"], {
             "stem": "State question",
             "type": "SINGLE",
             "options": [{"key": "A", "content": "A"}, {"key": "B", "content": "B"}],
             "answer": "B",
-            "regrade_history": True,
-            "apply_fsrs": True,
         })
+        result = self._refresh(q["id"], apply_fsrs=True)
+        self.assertFalse(result["fsrs_replayed"])
+        self.assertEqual(result["fsrs_refused_reason"], "no_rated_attempts")
         self.assertEqual(self._card(q["id"]), card_before, "无评级作答重判不得伪造 FSRS 评级或重排卡片")
 
-    def test_regrade_still_replays_rated_history(self):
+    def test_refresh_still_replays_rated_history(self):
         q = self._question(answer="A")
         self.practices.mark_weak(self.user_id, q["id"])
         review = self.practice_service.review_answer(self.user_id, q["id"], "A", 3)
         self.assertEqual(review["fsrs_rating"], 3)
 
         # Move the stored card off its truthful state so the replay is visible:
-        # a rated history regrade must rebuild it from the pre-attempt snapshot.
+        # a rated history refresh must rebuild it from the pre-attempt snapshot.
         with sqlite3.connect(self.db_path) as conn:
             conn.execute(
                 "UPDATE fsrs_cards SET state = 0, stability = 99.0, difficulty = 5.0, last_review_at = NULL "
@@ -166,12 +176,14 @@ class RegradeIntegrityTests(_Base):
                 (self.user_id, q["id"]),
             )
 
-        self.questions.regrade_question_history(self.user_id, q["id"], apply_fsrs=True)
+        result = self._refresh(q["id"], apply_fsrs=True)
+        self.assertTrue(result["fsrs_replayed"])
+        self.assertIsNone(result["fsrs_refused_reason"])
         card = self._card(q["id"])
         self.assertIsNotNone(card["last_review_at"], "有评级的历史重判仍应能够正常重放")
         self.assertNotEqual(card["stability"], 99.0, "有评级的历史必须基于真实快照重新调度")
 
-    def test_regrade_never_creates_mistakes_for_record_mistakes_false_sessions(self):
+    def test_refresh_never_creates_mistakes_for_record_mistakes_false_sessions(self):
         q = self._question()
         session = self.practice_service.start_session(
             self.user_id, self.bank_id, mode="EXAM", total_questions=1,
@@ -187,7 +199,7 @@ class RegradeIntegrityTests(_Base):
             ).fetchone()[0]
         self.assertEqual(before, 0)
 
-        self.questions.regrade_question_history(self.user_id, q["id"], apply_fsrs=True)
+        self._refresh(q["id"], apply_fsrs=True)
         with sqlite3.connect(self.db_path) as conn:
             after = conn.execute(
                 "SELECT COUNT(*) FROM mistake_records WHERE user_id = ? AND question_id = ?",

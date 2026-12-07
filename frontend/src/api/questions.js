@@ -29,8 +29,12 @@ export const resolveQuestionConflict = (token, questionId, adoptVersionNumber) =
   body: JSON.stringify({ adopt_version_number: adoptVersionNumber }),
 })
 
-export const regradeQuestion = (token, questionId, payload = { apply_fsrs: true }) => request(`/questions/${questionId}/regrade`, {
+export const refreshLearningState = (token, questionId, payload = { apply_fsrs: false }) => request(`/questions/${questionId}/refresh-learning-state`, {
   method: 'POST',
   headers: authHeaders(token),
   body: JSON.stringify(payload),
+})
+
+export const listCurrentAdjudications = (token, questionId) => request(`/questions/${questionId}/current-adjudications`, {
+  headers: authHeaders(token),
 })

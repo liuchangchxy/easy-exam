@@ -330,7 +330,7 @@ class TestAdversarialReviewFixes(unittest.TestCase):
             self.assertTrue(v["explanation"].startswith("深度解析A"))
 
     def test_adv2_002_member_cannot_modify_or_regrade_or_resolve(self):
-        """发现 ADV2-002: 共享题库只读/普通成员 MEMBER 禁止修改题目、重判历史及解决冲突"""
+        """发现 ADV2-002: 共享题库只读/普通成员 MEMBER 禁止修改题目、刷新学习状态及解决冲突"""
         u2_info = self.auth_service.register("member_user", "Password123")
         u2 = u2_info["id"]
         self.banks.add_member(self.bank_id, self.user_id, "member_user", "MEMBER")
@@ -346,9 +346,9 @@ class TestAdversarialReviewFixes(unittest.TestCase):
         with self.assertRaises(PermissionError):
             self.questions.create_next_version(u2, q["id"], {"stem": "被篡改题干", "type": "SINGLE", "options": [{"key": "A", "content": "A"}, {"key": "B", "content": "B"}], "answer": "A"})
 
-        # 2. 尝试重判历史 -> 必须 403 / PermissionError
+        # 2. 尝试刷新学习状态 -> 必须 403 / PermissionError
         with self.assertRaises(PermissionError):
-            self.questions.regrade_question_history(u2, q["id"])
+            self.questions.refresh_learning_state(u2, q["id"])
 
         # 3. 尝试解决冲突 -> 必须 403 / PermissionError
         with self.assertRaises(PermissionError):

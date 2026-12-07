@@ -292,7 +292,8 @@ export function findNextUnansweredIndex(questions, answers, currentIndex = 0) {
 
 export function formatVerdictTitle(questionType, correctness, isObjective) {
   const type = String(questionType || 'SINGLE').toUpperCase()
-  if (!isObjective || type === 'ESSAY' || type === 'SHORT_ANSWER' || type === 'SUBJECTIVE') {
+  // P4 I3: the subjective family (including fill-in blanks) is never graded.
+  if (!isObjective || type === 'FILL' || type === 'ESSAY' || type === 'SHORT_ANSWER' || type === 'SUBJECTIVE') {
     return t('ui.k0055')
   }
   if (correctness === 'CORRECT') {

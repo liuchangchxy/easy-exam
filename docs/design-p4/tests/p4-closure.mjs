@@ -144,21 +144,27 @@ async function main() {
   await send('Network.setCacheDisabled', { cacheDisabled: true })
 
   const evaluate = makeEval(send)
+  // See p4-assertions.mjs: a cold runner can outlast a single 15s poll, and
+  // proceeding anyway crashes on `window.EE.saveNow`. Retry the navigation and
+  // fail loudly instead of running against a half-booted page.
+  const waitForBoot = async () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      for (let i = 0; i < 60; i++) {
+        const ok = await evaluate("document.readyState === 'complete' && !!window.EE && !!window.EE.state")
+        if (ok === true) return true
+        await new Promise((r) => setTimeout(r, 250))
+      }
+      await send('Page.navigate', { url: BASE })
+    }
+    throw new Error('prototype did not boot: window.EE.state never appeared')
+  }
   const goto = async () => {
     await send('Page.navigate', { url: BASE })
-    for (let i = 0; i < 60; i++) {
-      const ok = await evaluate("document.readyState === 'complete' && !!window.EE && !!window.EE.state")
-      if (ok === true) break
-      await new Promise((r) => setTimeout(r, 250))
-    }
+    await waitForBoot()
     await evaluate(HELPERS)
     await evaluate('window.__p4.fresh()')
     await send('Page.navigate', { url: BASE })
-    for (let i = 0; i < 60; i++) {
-      const ok = await evaluate("document.readyState === 'complete' && !!window.EE && !!window.EE.state")
-      if (ok === true) break
-      await new Promise((r) => setTimeout(r, 250))
-    }
+    await waitForBoot()
     await evaluate(HELPERS)
     await new Promise((r) => setTimeout(r, 150))
   }

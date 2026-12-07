@@ -134,7 +134,6 @@ class BankContentManagementTests(unittest.TestCase):
                 "difficulty": 1,
                 "tags": ["math", "arithmetic"],
                 "base_version_number": 1,
-                "regrade_history": False,
             },
             headers=admin_headers,
         )

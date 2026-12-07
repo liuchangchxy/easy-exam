@@ -619,7 +619,10 @@ class ImportService:
                         (progress, total, imported, job_id),
                     )
 
-            if self.jobs.is_cancel_requested(job_id):
+            # A cancel that lands after the final batch committed has nothing
+            # left to stop: reporting CANCELLED would claim the file was cut
+            # short when every row was in fact imported.
+            if progress < total and self.jobs.is_cancel_requested(job_id):
                 self.jobs.finish_async(job_id, "CANCELLED", imported, "已取消", progress=progress, total=total)
                 return
             self.jobs.finish_async(job_id, "COMPLETED", imported, None, progress=total, total=total)

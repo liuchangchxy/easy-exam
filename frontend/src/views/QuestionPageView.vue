@@ -172,7 +172,7 @@
         :question="question"
         :chapters="chapters"
         :token="token"
-        @close="editing = false"
+        @close="handleEditClosed"
         @saved="handleSaved"
       />
 
@@ -526,9 +526,27 @@ async function copyQuestion() {
   }
 }
 
-function handleSaved() {
+let savedWhileEditing = false
+
+function handleSaved(payload) {
+  // Content is saved either way. When the follow-up learning-state refresh
+  // failed, the modal stays open with an inline retry; reloading the question
+  // now would reset that retry, so defer the reload until the dialog closes.
+  if (payload?.learning_refresh_pending) {
+    savedWhileEditing = true
+    return
+  }
+  savedWhileEditing = false
   editing.value = false
   load()
+}
+
+function handleEditClosed() {
+  editing.value = false
+  if (savedWhileEditing) {
+    savedWhileEditing = false
+    load()
+  }
 }
 
 function backToBanks() {

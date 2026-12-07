@@ -1747,6 +1747,9 @@ function handleQuestionSaved(updatedQ) {
   if (idx !== -1) questions.value[idx] = updatedQ
   else questions.value.unshift(updatedQ)
   pruneSelectionToVisible()
+  // The edit dialog stays open when the learning-state refresh failed; its
+  // inline notice is the accurate status, so do not also flash a plain success.
+  if (updatedQ.learning_refresh_pending) return
   if (updatedQ.conflict) {
     conflictAlert.value = t('bank_manage.conflict_detected')
     successToast.value = ''

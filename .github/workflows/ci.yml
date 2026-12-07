@@ -54,7 +54,12 @@ jobs:
       - name: Run Guard Tests
         shell: bash
         run: |
-          python scripts/guard_test_tampering.py
+          # The anti-tampering gate must judge what the review judges: the PR's
+          # committed base..head diff. `git diff HEAD` alone never sees a
+          # committed assertion deletion, which made the gate vacuous in CI.
+          python scripts/guard_test_tampering.py \
+            --base "${{ github.event.pull_request.base.sha }}" \
+            --head "${{ github.event.pull_request.head.sha || github.sha }}"
           python scripts/scan_hardcoded_paths.py
           python -m unittest discover -s tests -p test_guard_checks.py -v
 
