@@ -19,7 +19,9 @@ with AI or heuristics beyond exact identity.
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Tuple
 
-SUBJECTIVE_TYPES = frozenset({"ESSAY", "SHORT_ANSWER", "SUBJECTIVE"})
+# P4 I3 (DOMAIN-CONTRACT 129-130): FILL belongs to the subjective family, so a
+# fill-in attempt is ungraded and can never be re-scored by an answer change.
+SUBJECTIVE_TYPES = frozenset({"FILL", "ESSAY", "SHORT_ANSWER", "SUBJECTIVE"})
 
 
 @dataclass(frozen=True)
@@ -154,9 +156,6 @@ def _translate(
             # An empty/ambiguous judgement stays unanswered rather than guessed.
             return (True, user_answer) if not str(user_answer or "").strip() else (False, None)
         return True, judged
-
-    if type_name == "FILL":
-        return True, user_answer
 
     text = str(user_answer).strip() if user_answer is not None else ""
     if not text:

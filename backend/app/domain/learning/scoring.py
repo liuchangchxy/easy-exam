@@ -24,7 +24,10 @@ def _judge(value: Any) -> str:
 
 def score_answer(question_type: str, user_answer: Any, correct_answer: Any) -> Dict[str, Any]:
     type_name = str(question_type or "SINGLE").upper()
-    if type_name in {"ESSAY", "SHORT_ANSWER", "SUBJECTIVE"}:
+    # P4 I3: FILL belongs to the subjective family. A blank is answerable but
+    # cannot be auto-graded, so it never becomes wrong, never enters the mistake
+    # set, never raises objective accuracy and never schedules FSRS.
+    if type_name in {"FILL", "ESSAY", "SHORT_ANSWER", "SUBJECTIVE"}:
         return {
             "score_ratio": 0.0,
             "correctness": "UNANSWERED",

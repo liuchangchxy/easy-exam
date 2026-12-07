@@ -72,6 +72,9 @@ test('formatVerdictTitle accurately differentiates single choice wrong from mult
 
   // Subjective
   assert.equal(formatVerdictTitle('ESSAY', 'UNANSWERED', false), '作答已保存（主观题）')
+  // P4 I3: a fill-in blank is subjective too, and is never auto-graded.
+  assert.equal(formatVerdictTitle('FILL', 'UNANSWERED', false), '作答已保存（主观题）')
+  assert.equal(formatVerdictTitle('FILL', 'INCORRECT', true), '作答已保存（主观题）')
 })
 
 test('findNextUnansweredIndex finds next unanswered from current position with wrap-around', () => {

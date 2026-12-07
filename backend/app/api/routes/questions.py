@@ -65,9 +65,15 @@ def refresh_learning_state(question_id: str, payload: RefreshLearningStatePayloa
 
     Historical attempts and historical reports are never rewritten; only the
     current adjudication and current learning state are recomputed.
+
+    The response is scoped to the caller. An editor learns the content
+    correction — which version the refresh ran against — and, only if the
+    caller is also the learner, that learner's own feedback. Whether anyone
+    else answered, and whether grading changed for them, is personal learning
+    data and is never disclosed.
     """
     try:
-        return request.app.state.services.questions.refresh_learning_state(
+        result = request.app.state.services.questions.refresh_learning_state(
             user["id"], question_id,
             apply_fsrs=payload.apply_fsrs,
             expected_question_version_id=payload.expected_question_version_id,
@@ -80,6 +86,22 @@ def refresh_learning_state(question_id: str, payload: RefreshLearningStatePayloa
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    own = result.get("per_user", {}).get(user["id"], {})
+    return {
+        "question_id": result["question_id"],
+        "based_on_version_number": result["based_on_version_number"],
+        "evaluated_any_attempts": bool(own.get("evaluated_any_attempts", False)),
+        "changed_adjudications": bool(own.get("changed_adjudications", False)),
+        "wrong_state_changed": bool(own.get("wrong_state_changed", False)),
+        "incompatible_evidence": bool(own.get("incompatible_evidence", False)),
+        "missing_historical_evidence": bool(own.get("missing_historical_evidence", False)),
+        "fsrs_status": own.get(
+            "fsrs_status", "not_requested" if not payload.apply_fsrs else "not_applicable",
+        ),
+        "fsrs_replayed": bool(own.get("fsrs_replayed", False)),
+        "fsrs_refused_reason": own.get("fsrs_refused_reason"),
+    }
 
 
 @router.get("/{question_id}/current-adjudications")

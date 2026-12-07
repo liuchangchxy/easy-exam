@@ -342,7 +342,8 @@ class PracticeService:
             raise LookupError("practice session not found")
         return flags
 
-    _SUBJECTIVE_TYPES = {"ESSAY", "SHORT_ANSWER", "SUBJECTIVE"}
+    # P4 I3: the subjective family includes fill-in blanks.
+    _SUBJECTIVE_TYPES = {"FILL", "ESSAY", "SHORT_ANSWER", "SUBJECTIVE"}
 
     def _schedule_exam_reviews(self, user_id: str, session: dict, attempts: list[dict]) -> None:
         """Send a completed exam's objective mistakes into the FSRS queue.
@@ -465,9 +466,9 @@ class PracticeService:
                     "explanation": question.get("explanation"),
                 }
         if questions_in_session:
-            objective_total = sum(1 for q in questions_in_session if str(q.get("type", "SINGLE")).upper() not in {"ESSAY", "SHORT_ANSWER", "SUBJECTIVE"})
+            objective_total = sum(1 for q in questions_in_session if str(q.get("type", "SINGLE")).upper() not in self._SUBJECTIVE_TYPES)
         else:
-            subjective_attempts = sum(1 for a in attempts if str(a.get("type", "SINGLE")).upper() in {"ESSAY", "SHORT_ANSWER", "SUBJECTIVE"})
+            subjective_attempts = sum(1 for a in attempts if str(a.get("type", "SINGLE")).upper() in self._SUBJECTIVE_TYPES)
             objective_total = max(0, int(session.get("total_questions", 0)) - subjective_attempts)
 
         accuracy = round(correct_count / max(1, objective_total) * 100, 2) if objective_total > 0 else 0.0

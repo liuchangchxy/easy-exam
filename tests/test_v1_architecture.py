@@ -1646,9 +1646,14 @@ class TestV1Architecture(unittest.TestCase):
         )
         self.assertEqual(refresh.status_code, 200)
         refreshed = refresh.json()
-        self.assertTrue(refreshed["evaluated_any_attempts"])
-        self.assertTrue(refreshed["changed_adjudications"])
-        self.assertTrue(refreshed["wrong_state_changed"])
+        # P4 privacy: the refresh response is scoped to the caller. The teacher
+        # is not the learner, so it reports the content correction only — never
+        # whether the student answered, nor whether grading changed for them.
+        self.assertEqual(refreshed["based_on_version_number"], 2)
+        self.assertFalse(refreshed["evaluated_any_attempts"])
+        self.assertFalse(refreshed["changed_adjudications"])
+        self.assertFalse(refreshed["wrong_state_changed"])
+        self.assertEqual(refreshed["fsrs_status"], "not_requested")
 
         # T2: the current interpretation is stored separately from the attempt.
         with sqlite3.connect(self.db_path) as conn:

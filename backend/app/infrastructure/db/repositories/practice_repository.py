@@ -16,7 +16,32 @@ from backend.app.infrastructure.learning.fsrs_adapter import FSRS5
 # collapse, but a user legitimately changing A→B→A must still get a fresh row
 # instead of colliding with the historical A attempt.
 _ATTEMPT_NAMESPACE = uuid.UUID("5b0f3c2a-9d1e-4c7b-8a21-6f4e2d9c1b77")
-_SUBJECTIVE_TYPES = {"ESSAY", "SHORT_ANSWER", "SUBJECTIVE"}
+# P4 I3: the subjective family (never auto-scored) includes fill-in blanks.
+_SUBJECTIVE_TYPES = {"FILL", "ESSAY", "SHORT_ANSWER", "SUBJECTIVE"}
+
+
+def _parse_iso_time(value) -> datetime | None:
+    if not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
+def _card_advanced_past_attempt(card_row, attempt_time: datetime | None) -> bool:
+    """Whether the stored FSRS card was already reviewed after this attempt.
+
+    Card identity is ``(user_id, question_id)``, so a card can be newer than an
+    attempt made in another session (or be advanced by the exam's completion
+    scheduling). Rescheduling from that attempt's pre-attempt snapshot would
+    roll the newer card back; the caller must freeze instead.
+    """
+    if card_row is None or attempt_time is None:
+        return False
+    reviewed = _parse_iso_time(card_row["last_review_at"])
+    return reviewed is not None and reviewed > attempt_time
 
 
 def _canonical_answer(question_type: str, value: Any) -> tuple:
@@ -164,6 +189,28 @@ class PracticeRepository:
             (session_id, question_id),
         ).fetchall()
 
+    def _latest_attempt_across_sessions(self, conn, user_id: str, question_id: str):
+        """The newest attempt for this learner and question, in any session.
+
+        The FSRS card is keyed by ``(user_id, question_id)``, so "the latest
+        attempt" must use the same axis. A session-scoped lookup would let an
+        old session settle a late rating from a snapshot a newer session had
+        already superseded.
+
+        Ordering is by insertion (rowid), not by the stored clock: ``created_at``
+        is the event time used for replay, but which attempt superseded which is
+        the order in which the learner actually recorded them. A backdated or
+        clock-skewed row must not make an older attempt look newest; if its
+        snapshot really is older than the card, the staleness freeze catches it.
+        """
+        return conn.execute(
+            f"""SELECT {self._ATTEMPT_COLUMNS}
+                FROM answer_attempts
+                WHERE user_id = ? AND question_id = ?
+                ORDER BY rowid DESC LIMIT 1""",
+            (user_id, question_id),
+        ).fetchone()
+
     def _find_replay_attempt(
         self,
         conn,
@@ -203,19 +250,23 @@ class PracticeRepository:
         question: dict,
         existing,
         latest,
+        global_latest,
         fsrs_rating: int | None,
         mistake_cause: str | None,
         result: dict,
     ) -> dict:
         """Return the existing attempt for a replay instead of inserting again.
 
-        A replay that matches the *latest* attempt may still carry a new FSRS
-        rating/mistake cause (the two-step practice flow), so those attributes
-        are updated on that attempt. A replay that matches an older attempt is
-        stale (e.g. an offline queue drained after a newer manual answer); it
-        must not mutate history or roll the card back.
+        A replay that matches the learner's *latest* attempt may still carry a
+        new FSRS rating/mistake cause (the two-step practice flow), so those
+        attributes are updated on that attempt. A replay that matches an older
+        attempt is stale (e.g. an offline queue drained after a newer manual
+        answer, possibly from another session); it must not mutate history or
+        roll the card back.
         """
-        is_latest = latest is not None and latest["id"] == existing["id"]
+        # "Latest" is the learner's latest attempt on this question, not the
+        # latest in this session: the FSRS card is keyed by (user, question).
+        is_latest = global_latest is not None and global_latest["id"] == existing["id"]
         current_rating = existing["fsrs_rating"]
         current_cause = existing["mistake_cause"]
         if is_latest:
@@ -224,47 +275,49 @@ class PracticeRepository:
                 current_rating = fsrs_rating
                 if result.get("is_objective", True):
                     existing_dict = dict(existing)
-                    snapshot = json.loads(existing_dict["card_snapshot_json"]) if existing_dict.get("card_snapshot_json") else None
-                    if snapshot is None:
-                        card_row = conn.execute(
-                            "SELECT state, stability, difficulty, due_at, last_review_at FROM fsrs_cards WHERE user_id = ? AND question_id = ?",
-                            (user_id, question["id"]),
-                        ).fetchone()
-                        # 存量/无快照记录安全策略：
-                        # 检查该存量作答是否已在历史上完成过 FSRS 调度
-                        already_scheduled = (
-                            existing_dict.get("fsrs_rating") is not None
-                            or (
-                                card_row is not None
-                                and card_row["last_review_at"] is not None
-                                and existing_dict.get("created_at") is not None
-                                and str(card_row["last_review_at"]).strip() == str(existing_dict["created_at"]).strip()
+                    attempt_time = _parse_iso_time(existing_dict.get("created_at")) or datetime.now(timezone.utc)
+                    card_row = conn.execute(
+                        "SELECT state, stability, difficulty, due_at, last_review_at FROM fsrs_cards WHERE user_id = ? AND question_id = ?",
+                        (user_id, question["id"]),
+                    ).fetchone()
+                    if _card_advanced_past_attempt(card_row, attempt_time):
+                        # The card already reflects a later review (another
+                        # session, or the exam's completion scheduling). Rolling
+                        # it back to this attempt's baseline would erase that
+                        # review, so only the rating is recorded on the attempt.
+                        snapshot = None
+                    else:
+                        snapshot = json.loads(existing_dict["card_snapshot_json"]) if existing_dict.get("card_snapshot_json") else None
+                        if snapshot is None:
+                            # 存量/无快照记录安全策略：
+                            # 检查该存量作答是否已在历史上完成过 FSRS 调度
+                            already_scheduled = (
+                                existing_dict.get("fsrs_rating") is not None
+                                or (
+                                    card_row is not None
+                                    and card_row["last_review_at"] is not None
+                                    and existing_dict.get("created_at") is not None
+                                    and str(card_row["last_review_at"]).strip() == str(existing_dict["created_at"]).strip()
+                                )
                             )
-                        )
-                        if not already_scheduled:
-                            # 未调度过的存量作答（如迁移的未评级作答）：当前卡片（或初始新卡）确为该次作答的初始基准
-                            if card_row:
-                                snapshot = dict(card_row)
-                            else:
-                                snapshot = {"state": 0, "stability": 0.0, "difficulty": 5.0, "due_at": None, "last_review_at": None}
-                            conn.execute(
-                                "UPDATE answer_attempts SET card_snapshot_json = ? WHERE id = ?",
-                                (json.dumps(snapshot, ensure_ascii=False), existing["id"]),
-                            )
-                        # 若 already_scheduled 为 True：
-                        # 该作答此前已在卡片上触发过调度，且无作答前快照。
-                        # 严禁在已被该作答更新过的卡片上二次叠加调度，亦严禁用默认值重置卡片。
-                        # 保持 snapshot 为 None，冻结保护卡片现有状态，仅记录用户评级反馈。
+                            if not already_scheduled:
+                                # 未调度过的存量作答（如迁移的未评级作答）：当前卡片（或初始新卡）确为该次作答的初始基准
+                                if card_row:
+                                    snapshot = dict(card_row)
+                                else:
+                                    snapshot = {"state": 0, "stability": 0.0, "difficulty": 5.0, "due_at": None, "last_review_at": None}
+                                conn.execute(
+                                    "UPDATE answer_attempts SET card_snapshot_json = ? WHERE id = ?",
+                                    (json.dumps(snapshot, ensure_ascii=False), existing["id"]),
+                                )
+                            # 若 already_scheduled 为 True：
+                            # 该作答此前已在卡片上触发过调度，且无作答前快照。
+                            # 严禁在已被该作答更新过的卡片上二次叠加调度，亦严禁用默认值重置卡片。
+                            # 保持 snapshot 为 None，冻结保护卡片现有状态，仅记录用户评级反馈。
 
                     if snapshot is not None:
                         stability = float(snapshot["stability"]) if snapshot.get("stability") is not None else 0.0
                         difficulty = float(snapshot["difficulty"]) if snapshot.get("difficulty") is not None else 5.0
-                        if existing_dict.get("created_at"):
-                            attempt_time = datetime.fromisoformat(existing_dict["created_at"])
-                            if attempt_time.tzinfo is None:
-                                attempt_time = attempt_time.replace(tzinfo=timezone.utc)
-                        else:
-                            attempt_time = datetime.now(timezone.utc)
                         elapsed_days = 0.0
                         if snapshot.get("last_review_at"):
                             last_review = datetime.fromisoformat(snapshot["last_review_at"])
@@ -347,8 +400,10 @@ class PracticeRepository:
                 conn, question.get("type"), canonical_answer, client_key, attempt_id, latest,
             )
             if existing is not None:
+                global_latest = self._latest_attempt_across_sessions(conn, user_id, question["id"])
                 return self._settle_duplicate_attempt(
-                    conn, user_id, session, question, existing, latest, fsrs_rating, mistake_cause, result,
+                    conn, user_id, session, question, existing, latest, global_latest,
+                    fsrs_rating, mistake_cause, result,
                 )
 
             now = datetime.now(timezone.utc)
@@ -964,7 +1019,7 @@ class PracticeRepository:
                    JOIN questions q ON q.id = a.question_id AND q.is_deleted = 0
                    JOIN question_bank_members m ON m.bank_id = a.bank_id AND m.user_id = a.user_id
                    JOIN question_versions qv ON qv.id = a.question_version_id
-                   WHERE a.user_id = ? AND UPPER(qv.type) NOT IN ('ESSAY', 'SHORT_ANSWER', 'SUBJECTIVE')""",
+                   WHERE a.user_id = ? AND UPPER(qv.type) NOT IN ('FILL', 'ESSAY', 'SHORT_ANSWER', 'SUBJECTIVE')""",
                 (user_id,),
             ).fetchone()
             questions = conn.execute(
@@ -1015,7 +1070,7 @@ class PracticeRepository:
                    JOIN questions q ON q.id = a.question_id AND q.is_deleted = 0
                    JOIN question_bank_members m ON m.bank_id = a.bank_id AND m.user_id = a.user_id
                    JOIN question_versions qv ON qv.id = a.question_version_id
-                   WHERE a.user_id = ? AND UPPER(qv.type) NOT IN ('ESSAY', 'SHORT_ANSWER', 'SUBJECTIVE')""" + attempt_bank_filter + " AND a.created_at >= datetime('now', ?)" ,
+                   WHERE a.user_id = ? AND UPPER(qv.type) NOT IN ('FILL', 'ESSAY', 'SHORT_ANSWER', 'SUBJECTIVE')""" + attempt_bank_filter + " AND a.created_at >= datetime('now', ?)" ,
                 [*params, f"-{window_days} days"],
             ).fetchone()
             baseline = conn.execute(
@@ -1028,7 +1083,7 @@ class PracticeRepository:
                    JOIN questions q ON q.id = a.question_id AND q.is_deleted = 0
                    JOIN question_bank_members m ON m.bank_id = a.bank_id AND m.user_id = a.user_id
                    JOIN question_versions qv ON qv.id = a.question_version_id
-                   WHERE a.user_id = ? AND UPPER(qv.type) NOT IN ('ESSAY', 'SHORT_ANSWER', 'SUBJECTIVE')""" + attempt_bank_filter + " AND a.created_at < datetime('now', ?)" ,
+                   WHERE a.user_id = ? AND UPPER(qv.type) NOT IN ('FILL', 'ESSAY', 'SHORT_ANSWER', 'SUBJECTIVE')""" + attempt_bank_filter + " AND a.created_at < datetime('now', ?)" ,
                 [*params, f"-{window_days} days"],
             ).fetchone()
             due_filter = " AND i.bank_id = ?" if bank_id else ""

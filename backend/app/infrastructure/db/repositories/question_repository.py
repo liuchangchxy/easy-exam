@@ -8,6 +8,14 @@ from backend.app.infrastructure.db.connection import transaction
 
 BANK_MEMBERSHIP_TRIGGER_MESSAGE = "question already belongs to a bank"
 
+# Mirrors ``score_answer``'s correctness -> mastery mapping so a verdict kept
+# from an unreinterpretable attempt is read the same way a fresh score would be.
+_MASTERY_BY_CORRECTNESS = {
+    "CORRECT": "MASTERED",
+    "PARTIAL": "PARTIAL",
+    "INCORRECT": "WEAK",
+}
+
 
 def _parsed_attempt_time(value) -> datetime:
     """Order attempts by their real time, not by string comparison."""
@@ -903,16 +911,30 @@ class QuestionRepository:
         version is confirmed inside the same write transaction.
 
         Historical Attempt rows are never touched (CORE-INVARIANTS I2). A changed
-        interpretation is stored as a CurrentAdjudication, the current wrong
-        state is recomputed per learner from the effective correctness sequence,
-        and FSRS is replayed only when every participating attempt still carries
-        complete, compatible evidence. Learners whose sessions opted out of
-        mistake recording never enter the learning domain, and an attempt whose
-        historical version cannot be safely re-scored produces no adjudication
-        and is excluded from the state derivation instead of being guessed.
+        interpretation is stored as a CurrentAdjudication, and the current wrong
+        state is recomputed per learner from that learner's *complete* effective
+        verdict sequence:
 
-        The response carries booleans only: an editor must not learn how many
-        learners answered a question, nor which of them did.
+        - an attempt that can be re-scored contributes its new verdict;
+        - an attempt whose historical version cannot be re-scored still
+          contributes the verdict that currently applies to it — its existing
+          adjudication, else the verdict recorded at the time. Dropping such an
+          attempt would let the surviving rows look complete and silently clear
+          a mistake the learner really made;
+        - an attempt whose provenance says the retired regrade path may have
+          rewritten its stored verdict is not evidence at all: that learner's
+          state is left untouched and FSRS refuses, because no faithful replay
+          can be guaranteed.
+
+        FSRS is replayed only from real review events (time, the user's own
+        rating, the pre-attempt snapshot) of every auto-scored attempt. A
+        subjective question is never replayed, and evidence that cannot be
+        trusted refuses instead of being filtered out.
+
+        ``per_user`` is the internal accounting view, keyed by learner. The API
+        must project the caller's own entry: an editor must not learn whether
+        other learners answered a question, nor whether grading changed for
+        them.
         """
         with transaction(self.db_path) as conn:
             # Serialise the version check and the state update: two editors who
@@ -938,7 +960,7 @@ class QuestionRepository:
                 """SELECT a.id, a.user_id, a.session_id, a.question_version_id, a.user_answer_json,
                           a.score_ratio, a.correctness, a.mastery_status, a.fsrs_rating,
                           a.card_snapshot_json, a.created_at, a.session_mode, a.history_provenance,
-                          a.rowid AS attempt_rowid,
+                          a.evaluator_at_time, a.rowid AS attempt_rowid,
                           s.mode AS joined_mode, s.config_json, s.blueprint_id
                    FROM answer_attempts a
                    LEFT JOIN practice_sessions s ON s.id = a.session_id
@@ -947,14 +969,23 @@ class QuestionRepository:
                 (question_id,),
             ).fetchall()
 
-            evaluated_any = False
-            changed_adjudications = False
-            incompatible_evidence = False
-            missing_historical_evidence = False
-            participating_by_user: dict[str, list[dict]] = {}
+            per_user_stats: dict[str, dict] = {}
+            state_rows_by_user: dict[str, list[dict]] = {}
+            fsrs_rows_by_user: dict[str, list[dict]] = {}
+            untrusted_users: set[str] = set()
             now = datetime.now(timezone.utc).isoformat()
 
+            def stats_for(owner_id: str) -> dict:
+                return per_user_stats.setdefault(owner_id, {
+                    "evaluated_any_attempts": False,
+                    "changed_adjudications": False,
+                    "wrong_state_changed": False,
+                    "incompatible_evidence": False,
+                    "missing_historical_evidence": False,
+                })
+
             for att in attempts:
+                owner_id = att["user_id"]
                 # Evidence eligibility comes first: a session that never recorded
                 # mistakes must not gain an adjudication or learning state here.
                 if not self._session_records_mistakes_on_conn(conn, {
@@ -973,115 +1004,177 @@ class QuestionRepository:
                 ok, reason, translated = reinterpret_attempt(
                     historical, target, user_ans, att["history_provenance"],
                 )
-                if not ok:
-                    if reason in {"missing_historical_version", "historical_evidence_untrusted"}:
-                        missing_historical_evidence = True
-                    else:
-                        incompatible_evidence = True
-                    # No fabricated adjudication and no state guess; the attempt
-                    # keeps its historical record and its previous interpretation.
+                if reason == "historical_evidence_untrusted":
+                    # The stored verdict itself may have been rewritten by the
+                    # retired regrade path, so neither it nor any other row of
+                    # this learner's sequence can be trusted. Leave the state
+                    # exactly as it is instead of recomputing from a guess.
+                    stats_for(owner_id)["missing_historical_evidence"] = True
+                    untrusted_users.add(owner_id)
                     continue
 
-                scored = score_answer(target["type"], translated, target["answer"])
-                if not scored["is_objective"]:
-                    continue
-                evaluated_any = True
-
-                same = (
-                    scored["correctness"] == att["correctness"]
-                    and float(scored["score_ratio"]) == float(att["score_ratio"])
-                )
-                existing = conn.execute(
-                    "SELECT current_correctness, current_score_ratio FROM current_adjudications WHERE attempt_id = ?",
-                    (att["id"],),
-                ).fetchone()
-                if same:
-                    if existing is not None:
-                        conn.execute("DELETE FROM current_adjudications WHERE attempt_id = ?", (att["id"],))
-                        changed_adjudications = True
-                else:
-                    # A repeated refresh against the same version is a no-op: it
-                    # must not rewrite adjudicated_at (the time the current
-                    # interpretation was first established) nor report a change.
-                    already_current = (
-                        existing is not None
-                        and existing["current_correctness"] == scored["correctness"]
-                        and float(existing["current_score_ratio"]) == float(scored["score_ratio"])
-                        and conn.execute(
-                            "SELECT 1 FROM current_adjudications WHERE attempt_id = ? AND based_on_question_version_id = ?",
-                            (att["id"], target["id"]),
-                        ).fetchone() is not None
+                if ok:
+                    scored = score_answer(target["type"], translated, target["answer"])
+                    if not scored["is_objective"]:
+                        # Defensive: compatibility already rejects subjective
+                        # types on either side, so this is unreachable.
+                        stats_for(owner_id)["incompatible_evidence"] = True
+                        continue
+                    stats_for(owner_id)["evaluated_any_attempts"] = True
+                    same = (
+                        scored["correctness"] == att["correctness"]
+                        and float(scored["score_ratio"]) == float(att["score_ratio"])
                     )
-                    if not already_current:
-                        conn.execute(
-                            """INSERT INTO current_adjudications(
-                                 attempt_id, user_id, question_id, based_on_question_version_id,
-                                 current_correctness, current_score_ratio, previous_correctness_at_time,
-                                 reason, adjudicated_at
-                               ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ANSWER_CHANGED', ?)
-                               ON CONFLICT(attempt_id) DO UPDATE SET
-                                 based_on_question_version_id=excluded.based_on_question_version_id,
-                                 current_correctness=excluded.current_correctness,
-                                 current_score_ratio=excluded.current_score_ratio,
-                                 previous_correctness_at_time=excluded.previous_correctness_at_time,
-                                 reason=excluded.reason,
-                                 adjudicated_at=excluded.adjudicated_at""",
-                            (
-                                att["id"], att["user_id"], question_id, target["id"],
-                                scored["correctness"], scored["score_ratio"], att["correctness"], now,
-                            ),
+                    existing = conn.execute(
+                        "SELECT current_correctness, current_score_ratio FROM current_adjudications WHERE attempt_id = ?",
+                        (att["id"],),
+                    ).fetchone()
+                    if same:
+                        if existing is not None:
+                            conn.execute("DELETE FROM current_adjudications WHERE attempt_id = ?", (att["id"],))
+                            stats_for(owner_id)["changed_adjudications"] = True
+                    else:
+                        # A repeated refresh against the same version is a no-op:
+                        # it must not rewrite adjudicated_at (the time the current
+                        # interpretation was first established) nor report a change.
+                        already_current = (
+                            existing is not None
+                            and existing["current_correctness"] == scored["correctness"]
+                            and float(existing["current_score_ratio"]) == float(scored["score_ratio"])
+                            and conn.execute(
+                                "SELECT 1 FROM current_adjudications WHERE attempt_id = ? AND based_on_question_version_id = ?",
+                                (att["id"], target["id"]),
+                            ).fetchone() is not None
                         )
-                        changed_adjudications = True
+                        if not already_current:
+                            conn.execute(
+                                """INSERT INTO current_adjudications(
+                                     attempt_id, user_id, question_id, based_on_question_version_id,
+                                     current_correctness, current_score_ratio, previous_correctness_at_time,
+                                     reason, adjudicated_at
+                                   ) VALUES (?, ?, ?, ?, ?, ?, ?, 'ANSWER_CHANGED', ?)
+                                   ON CONFLICT(attempt_id) DO UPDATE SET
+                                     based_on_question_version_id=excluded.based_on_question_version_id,
+                                     current_correctness=excluded.current_correctness,
+                                     current_score_ratio=excluded.current_score_ratio,
+                                     previous_correctness_at_time=excluded.previous_correctness_at_time,
+                                     reason=excluded.reason,
+                                     adjudicated_at=excluded.adjudicated_at""",
+                                (
+                                    att["id"], att["user_id"], question_id, target["id"],
+                                    scored["correctness"], scored["score_ratio"], att["correctness"], now,
+                                ),
+                            )
+                            stats_for(owner_id)["changed_adjudications"] = True
+                    effective = {
+                        "correctness": scored["correctness"],
+                        "score_ratio": scored["score_ratio"],
+                        "mastery_status": scored["mastery_status"],
+                    }
+                else:
+                    if reason == "missing_historical_version":
+                        stats_for(owner_id)["missing_historical_evidence"] = True
+                    else:
+                        stats_for(owner_id)["incompatible_evidence"] = True
+                    # No fabricated adjudication and no state guess: the attempt
+                    # still counts with the verdict that currently applies to it.
+                    effective = self._effective_verdict_on_conn(conn, att)
 
-                participating_by_user.setdefault(att["user_id"], []).append({
+                row = {
                     "id": att["id"],
-                    "correctness": scored["correctness"],
-                    "score_ratio": scored["score_ratio"],
-                    "mastery_status": scored["mastery_status"],
+                    "correctness": effective["correctness"],
+                    "score_ratio": effective["score_ratio"],
+                    "mastery_status": effective["mastery_status"],
                     "fsrs_rating": att["fsrs_rating"],
                     "card_snapshot_json": att["card_snapshot_json"],
                     "created_at": att["created_at"],
                     "attempt_rowid": att["attempt_rowid"],
-                })
+                }
+                state_rows_by_user.setdefault(owner_id, []).append(row)
+                # A subjective attempt was never auto-scored, so it never
+                # scheduled a review and is not part of the card's history.
+                # Leaving it out is faithful, not a filtered replay.
+                if att["evaluator_at_time"] != "UNGRADED" and reason != "subjective_attempt":
+                    fsrs_rows_by_user.setdefault(owner_id, []).append(row)
 
-            wrong_state_changed = False
-            for owner_id, rows in participating_by_user.items():
-                # A learner with no compatible evidence is skipped entirely, so a
-                # refresh never zeroes records it could not explain.
+            for owner_id, rows in state_rows_by_user.items():
+                if owner_id in untrusted_users:
+                    # Not even a partial recompute: the untrusted row could be
+                    # the one that explains the stored mistake.
+                    continue
                 rows.sort(key=lambda row: (
                     _parsed_attempt_time(row.get("created_at")), int(row.get("attempt_rowid") or 0),
                 ))
                 if self._recompute_learning_state_on_conn(conn, owner_id, question_id, access[0], rows):
-                    wrong_state_changed = True
+                    stats_for(owner_id)["wrong_state_changed"] = True
 
-            fsrs_status, fsrs_refused_reason = self._refresh_fsrs_status(
-                conn, question_id, participating_by_user, fsrs, apply_fsrs,
+            fsrs_status, fsrs_refused_reason, fsrs_by_user = self._refresh_fsrs_status(
+                conn, question_id, fsrs_rows_by_user, untrusted_users, fsrs, apply_fsrs,
             )
             fsrs_replayed = fsrs_status == "completed"
+
+            fallback_fsrs = {
+                "fsrs_status": "not_requested" if not apply_fsrs else "not_applicable",
+                "fsrs_replayed": False,
+                "fsrs_refused_reason": None,
+            }
+            per_user = {
+                owner_id: {**entry, **fsrs_by_user.get(owner_id, fallback_fsrs)}
+                for owner_id, entry in per_user_stats.items()
+            }
+
+            def any_user(key: str) -> bool:
+                return any(entry[key] for entry in per_user.values())
 
             conn.execute(
                 """INSERT INTO audit_logs(id, user_id, action, entity_type, entity_id, details_json)
                    VALUES (?, ?, 'LEARNING_STATE_REFRESHED', 'QUESTION', ?, ?)""",
                 (str(uuid.uuid4()), user_id, question_id, json.dumps({
+                    # Content facts only: the audit trail must not disclose
+                    # another learner's evidence or learning state.
                     "based_on_version_number": target["version_number"],
                     "apply_fsrs": apply_fsrs,
-                    "fsrs_status": fsrs_status,
-                    "fsrs_refused_reason": fsrs_refused_reason,
                 }, ensure_ascii=False)),
             )
 
             return {
                 "question_id": question_id,
                 "based_on_version_number": target["version_number"],
-                "evaluated_any_attempts": evaluated_any,
-                "changed_adjudications": changed_adjudications,
-                "wrong_state_changed": wrong_state_changed,
-                "incompatible_evidence": incompatible_evidence,
-                "missing_historical_evidence": missing_historical_evidence,
+                "evaluated_any_attempts": any_user("evaluated_any_attempts"),
+                "changed_adjudications": any_user("changed_adjudications"),
+                "wrong_state_changed": any_user("wrong_state_changed"),
+                "incompatible_evidence": any_user("incompatible_evidence"),
+                "missing_historical_evidence": any_user("missing_historical_evidence"),
                 "fsrs_status": fsrs_status,
                 "fsrs_replayed": fsrs_replayed,
                 "fsrs_refused_reason": fsrs_refused_reason,
+                "per_user": per_user,
             }
+
+    @staticmethod
+    def _effective_verdict_on_conn(conn, att) -> dict:
+        """The verdict that currently applies to an attempt we cannot re-score.
+
+        The attempt still happened and still counts. Its current adjudication is
+        our own latest re-scoring of it; otherwise the verdict recorded at the
+        time is the only fact held. Both are used as-is — never re-guessed, and
+        never dropped because the question changed.
+        """
+        adjudication = conn.execute(
+            "SELECT current_correctness, current_score_ratio FROM current_adjudications WHERE attempt_id = ?",
+            (att["id"],),
+        ).fetchone()
+        if adjudication is not None:
+            correctness = adjudication["current_correctness"]
+            score_ratio = adjudication["current_score_ratio"]
+        else:
+            correctness = att["correctness"]
+            score_ratio = att["score_ratio"]
+        return {
+            "correctness": correctness,
+            "score_ratio": float(score_ratio or 0.0),
+            "mastery_status": _MASTERY_BY_CORRECTNESS.get(correctness, "UNSEEN"),
+        }
 
     @staticmethod
     def _confirm_refresh_version(conn, question_id: str, expected_version_id: str | None) -> dict:
@@ -1162,28 +1255,69 @@ class QuestionRepository:
         return result
 
     @staticmethod
-    def _refresh_fsrs_status(conn, question_id: str, participating_by_user: dict, fsrs, apply_fsrs: bool) -> tuple[str, str | None]:
-        """Aggregate one status that matches what actually happened per learner."""
+    def _refresh_fsrs_status(conn, question_id: str, fsrs_rows_by_user: dict,
+                             untrusted_users: set, fsrs, apply_fsrs: bool):
+        """Replay each learner's review history and aggregate one honest status.
+
+        A learner is refused when the review sequence cannot be replayed
+        faithfully: either some attempt's provenance is untrustworthy
+        (``incomplete_evidence``) or a participating row carries missing or
+        invalid evidence. Filtering the difficult rows out and replaying the
+        rest would make an incomplete history look complete, so a refusal
+        leaves the card untouched instead.
+
+        Returns ``(status, refused_reason, per_user_outcomes)``.
+        """
+        owners = set(fsrs_rows_by_user) | untrusted_users
+        outcomes: dict[str, dict] = {}
         if not apply_fsrs:
-            return "not_requested", None
-        if not participating_by_user:
-            return "not_applicable", None
+            for owner_id in owners:
+                outcomes[owner_id] = {
+                    "fsrs_status": "not_requested",
+                    "fsrs_replayed": False,
+                    "fsrs_refused_reason": None,
+                }
+            return "not_requested", None, outcomes
 
         replayed = 0
         refused_reason = None
-        for owner_id, rows in participating_by_user.items():
+        for owner_id in untrusted_users:
+            outcomes[owner_id] = {
+                "fsrs_status": "refused",
+                "fsrs_replayed": False,
+                "fsrs_refused_reason": "incomplete_evidence",
+            }
+        if untrusted_users:
+            refused_reason = "incomplete_evidence"
+
+        for owner_id, rows in fsrs_rows_by_user.items():
+            if owner_id in untrusted_users:
+                continue
             ok, reason = QuestionRepository._replay_fsrs_on_conn(conn, owner_id, question_id, rows, fsrs)
             if ok:
                 replayed += 1
-            elif reason and refused_reason is None:
-                refused_reason = reason
+                outcomes[owner_id] = {
+                    "fsrs_status": "completed",
+                    "fsrs_replayed": True,
+                    "fsrs_refused_reason": None,
+                }
+            else:
+                outcomes[owner_id] = {
+                    "fsrs_status": "refused",
+                    "fsrs_replayed": False,
+                    "fsrs_refused_reason": reason,
+                }
+                if refused_reason is None:
+                    refused_reason = reason
 
-        total = len(participating_by_user)
+        total = len(owners)
+        if total == 0:
+            return "not_applicable", None, outcomes
         if replayed == total:
-            return "completed", None
+            return "completed", None, outcomes
         if replayed == 0:
-            return "refused", refused_reason
-        return "partial", refused_reason
+            return "refused", refused_reason, outcomes
+        return "partial", refused_reason, outcomes
 
     def list_current_adjudications(self, user_id: str, question_id: str) -> List[dict]:
         """Current interpretations of this user's attempts on the question.
