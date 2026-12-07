@@ -60,6 +60,15 @@ class _Base(unittest.TestCase):
             "answer": answer,
         })
 
+    def _current_version_id(self, question_id):
+        return self.questions.get_for_user(question_id, self.user_id)["version_id"]
+
+    def _refresh(self, question_id, apply_fsrs=False):
+        return self.questions.refresh_learning_state(
+            self.user_id, question_id, apply_fsrs=apply_fsrs,
+            expected_question_version_id=self._current_version_id(question_id),
+        )
+
     def _killed_ids(self, user_id=None):
         return {row["question_id"] for row in self.practices.list_killed(user_id or self.user_id)}
 
@@ -147,7 +156,7 @@ class LearningStateRefreshIntegrityTests(_Base):
             "options": [{"key": "A", "content": "A"}, {"key": "B", "content": "B"}],
             "answer": "B",
         })
-        result = self.questions.refresh_learning_state(self.user_id, q["id"], apply_fsrs=True)
+        result = self._refresh(q["id"], apply_fsrs=True)
         self.assertFalse(result["fsrs_replayed"])
         self.assertEqual(result["fsrs_refused_reason"], "no_rated_attempts")
         self.assertEqual(self._card(q["id"]), card_before, "无评级作答重判不得伪造 FSRS 评级或重排卡片")
@@ -167,7 +176,7 @@ class LearningStateRefreshIntegrityTests(_Base):
                 (self.user_id, q["id"]),
             )
 
-        result = self.questions.refresh_learning_state(self.user_id, q["id"], apply_fsrs=True)
+        result = self._refresh(q["id"], apply_fsrs=True)
         self.assertTrue(result["fsrs_replayed"])
         self.assertIsNone(result["fsrs_refused_reason"])
         card = self._card(q["id"])
@@ -190,7 +199,7 @@ class LearningStateRefreshIntegrityTests(_Base):
             ).fetchone()[0]
         self.assertEqual(before, 0)
 
-        self.questions.refresh_learning_state(self.user_id, q["id"], apply_fsrs=True)
+        self._refresh(q["id"], apply_fsrs=True)
         with sqlite3.connect(self.db_path) as conn:
             after = conn.execute(
                 "SELECT COUNT(*) FROM mistake_records WHERE user_id = ? AND question_id = ?",

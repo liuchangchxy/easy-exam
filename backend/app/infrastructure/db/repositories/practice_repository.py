@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict
 
+from backend.app.domain.learning.recording_policy import resolve_recording_policy
 from backend.app.infrastructure.db.connection import transaction
 from backend.app.infrastructure.learning.fsrs_adapter import FSRS5
 
@@ -357,6 +358,9 @@ class PracticeRepository:
             ).fetchone()
             card_snapshot = dict(before_card) if before_card else {"state": 0, "stability": 0.0, "difficulty": 5.0, "due_at": None, "last_review_at": None}
             card_snapshot_json = json.dumps(card_snapshot, ensure_ascii=False)
+            # evaluator_at_time records the evaluator KIND, not a timestamp: the
+            # objective scorer ran, or the answer is answered-but-ungraded.
+            evaluator_kind = "AUTO_RULE" if result.get("is_objective", True) else "UNGRADED"
 
             try:
                 conn.execute(
@@ -368,7 +372,7 @@ class PracticeRepository:
                     (
                         attempt_id, user_id, session["id"], question["bank_id"], question["id"], question["version_id"],
                         json.dumps(user_answer, ensure_ascii=False), result["score_ratio"], result["correctness"], result["mastery_status"], fsrs_rating, mistake_cause, card_snapshot_json, now.isoformat(),
-                        now.isoformat(), session.get("mode"),
+                        evaluator_kind, session.get("mode"),
                     ),
                 )
             except sqlite3.IntegrityError:
@@ -408,18 +412,16 @@ class PracticeRepository:
                 consecutive = 0
             is_exam = session.get("mode") == "EXAM"
             is_elimination = session.get("mode") == "ELIMINATION"
-            # EE-002: Respect record_mistakes configuration for every session mode
-            # (the field is stored in config_json; exam blueprints may also carry it).
-            record_mistakes = True
-            cfg = json.loads(session.get("config_json") or "{}")
-            if "record_mistakes" in cfg:
-                record_mistakes = bool(cfg["record_mistakes"])
-            elif is_exam and session.get("blueprint_id"):
-                bp_row = conn.execute("SELECT blueprint_json FROM exam_blueprints WHERE id = ?", (session["blueprint_id"],)).fetchone()
-                if bp_row:
-                    bp_dict = json.loads(bp_row[0] or "{}")
-                    if "record_mistakes" in bp_dict:
-                        record_mistakes = bool(bp_dict["record_mistakes"])
+            # EE-002: the recording policy is the one frozen when the session
+            # started (its own config snapshot, else the pinned blueprint row),
+            # never a blueprint that may have been edited since. Undeterminable
+            # policy fails closed and does not participate in learning state.
+            record_mistakes, _policy_reason = resolve_recording_policy(
+                session.get("mode"),
+                session.get("config_json"),
+                session.get("blueprint_id"),
+                lambda bp_id: self._blueprint_config_on_conn(conn, bp_id),
+            )
 
             if result["correctness"] == "CORRECT":
                 consecutive += 1
@@ -691,32 +693,37 @@ class PracticeRepository:
             return cur.rowcount > 0
 
     def record_mistakes_for_session(self, user_id: str, session: dict) -> bool:
-        """Mirror save_attempt's record_mistakes resolution for a session.
+        """Return whether this session's outcome belongs in learning state.
 
-        The session config wins; an exam blueprint is the fallback. This keeps
-        completion-time review scheduling consistent with per-answer handling.
+        Shares one policy with per-answer handling: the session's own frozen
+        config wins, then the blueprint row the session pinned at start. A
+        missing or unreadable blueprint is undeterminable and fails closed.
         """
-        record_mistakes = True
-        try:
-            cfg = json.loads(session.get("config_json") or "{}")
-        except (TypeError, ValueError):
-            cfg = {}
-        if "record_mistakes" in cfg:
-            return bool(cfg["record_mistakes"])
-        if session.get("mode") == "EXAM" and session.get("blueprint_id"):
+        def _lookup(blueprint_id: str):
             with transaction(self.db_path) as conn:
-                bp_row = conn.execute(
-                    "SELECT blueprint_json FROM exam_blueprints WHERE id = ?",
-                    (session["blueprint_id"],),
-                ).fetchone()
-            if bp_row:
-                try:
-                    bp_dict = json.loads(bp_row[0] or "{}")
-                except (TypeError, ValueError):
-                    bp_dict = {}
-                if "record_mistakes" in bp_dict:
-                    return bool(bp_dict["record_mistakes"])
-        return record_mistakes
+                return self._blueprint_config_on_conn(conn, blueprint_id)
+
+        records, _reason = resolve_recording_policy(
+            session.get("mode"),
+            session.get("config_json"),
+            session.get("blueprint_id"),
+            _lookup,
+        )
+        return records
+
+    def _blueprint_config_on_conn(self, conn, blueprint_id: str) -> dict | None:
+        """Load one immutable blueprint row's stored config, or None."""
+        row = conn.execute(
+            "SELECT blueprint_json FROM exam_blueprints WHERE id = ?",
+            (blueprint_id,),
+        ).fetchone()
+        if not row:
+            return None
+        try:
+            parsed = json.loads(row[0] or "{}")
+        except (TypeError, ValueError):
+            return None
+        return parsed if isinstance(parsed, dict) else None
 
     def learning_record(self, user_id: str, question_id: str) -> dict | None:
         with transaction(self.db_path) as conn:

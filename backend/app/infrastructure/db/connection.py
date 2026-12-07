@@ -488,11 +488,12 @@ MIGRATIONS = {
     -- immutable historical fact, and the current interpretation of that fact
     -- lives in a separate, recomputable CurrentAdjudication row.
     --
-    -- evaluator_at_time records which evaluator produced correctness at the
-    -- moment of the attempt. It is distinct from created_at only in intent:
-    -- created_at is when the row was written, evaluator_at_time is the
-    -- evaluation the attempt is bound to. Existing rows are backfilled with
-    -- created_at because that is the only truthful evidence available.
+    -- evaluator_at_time records the evaluator KIND that produced the
+    -- correctness at the moment of the attempt (AUTO_RULE, UNGRADED, HUMAN),
+    -- not a timestamp. created_at stays the write/submission time; the two are
+    -- different facts. Rows that predate this column carry no evidence of which
+    -- evaluator ran, so they are recorded as UNKNOWN_LEGACY rather than guessed
+    -- from created_at.
     ALTER TABLE answer_attempts ADD COLUMN evaluator_at_time TEXT;
     -- The session mode at attempt time, so a later mode change or a deleted
     -- session cannot change how the attempt is interpreted.
@@ -519,7 +520,7 @@ MIGRATIONS = {
         ON answer_attempts(question_id, created_at);
 
     UPDATE answer_attempts
-    SET evaluator_at_time = created_at
+    SET evaluator_at_time = 'UNKNOWN_LEGACY'
     WHERE evaluator_at_time IS NULL;
 
     UPDATE answer_attempts
@@ -538,6 +539,16 @@ MIGRATIONS = {
             AND al.entity_id = answer_attempts.question_id
             AND al.created_at >= answer_attempts.created_at
       );
+    """,
+    25: """
+    -- Migration 24 briefly stored created_at in evaluator_at_time, which is a
+    -- timestamp rather than the evaluator kind the column means. A database
+    -- that already applied that version must be normalised without inventing a
+    -- historical evaluator: any non-kind value becomes UNKNOWN_LEGACY.
+    UPDATE answer_attempts
+    SET evaluator_at_time = 'UNKNOWN_LEGACY'
+    WHERE evaluator_at_time IS NOT NULL
+      AND evaluator_at_time NOT IN ('AUTO_RULE', 'UNGRADED', 'HUMAN', 'UNKNOWN_LEGACY');
     """,
 }
 

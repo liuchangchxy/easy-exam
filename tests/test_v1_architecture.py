@@ -1622,6 +1622,7 @@ class TestV1Architecture(unittest.TestCase):
             },
         )
         self.assertEqual(updated_q.status_code, 200)
+        saved_version_id = updated_q.json()["version_id"]
 
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
@@ -1641,12 +1642,12 @@ class TestV1Architecture(unittest.TestCase):
         refresh = self.client.post(
             f"/api/v1/questions/{q['id']}/refresh-learning-state",
             headers=headers_t,
-            json={"apply_fsrs": False},
+            json={"apply_fsrs": False, "expected_question_version_id": saved_version_id},
         )
         self.assertEqual(refresh.status_code, 200)
         refreshed = refresh.json()
-        self.assertEqual(refreshed["evaluated_attempts"], 1)
-        self.assertEqual(refreshed["changed_adjudications"], 1)
+        self.assertTrue(refreshed["evaluated_any_attempts"])
+        self.assertTrue(refreshed["changed_adjudications"])
         self.assertTrue(refreshed["wrong_state_changed"])
 
         # T2: the current interpretation is stored separately from the attempt.
@@ -1674,11 +1675,19 @@ class TestV1Architecture(unittest.TestCase):
         self.assertEqual(report_item["correctness"], "INCORRECT")
         self.assertEqual(report_item["score_ratio"], 0.0)
 
-        # The auxiliary endpoint exposes the current interpretation separately.
-        aux = self.client.get(f"/api/v1/questions/{q['id']}/current-adjudications", headers=headers_t).json()
+        # The auxiliary endpoint exposes the current interpretation separately,
+        # and only to the learner whose attempt it re-interprets (§2): the
+        # teacher who triggered the refresh learns nothing about the student.
+        aux = self.client.get(f"/api/v1/questions/{q['id']}/current-adjudications", headers=headers_s).json()
         self.assertEqual(len(aux), 1)
         self.assertEqual(aux[0]["current_correctness"], "CORRECT")
         self.assertEqual(aux[0]["correctness_at_time"], "INCORRECT")
+        self.assertEqual(aux[0]["user_id"], self.client.get("/api/v1/auth/me", headers=headers_s).json()["id"])
+        self.assertEqual(
+            self.client.get(f"/api/v1/questions/{q['id']}/current-adjudications", headers=headers_t).json(),
+            [],
+            "编辑者读取当前判定不得看到他人的个人学习数据",
+        )
 
         # Atomic rollback: a crash while creating the version must leave every
         # historical and current-state table untouched.

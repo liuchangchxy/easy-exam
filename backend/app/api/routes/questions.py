@@ -4,7 +4,10 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from backend.app.dependencies import current_user
-from backend.app.infrastructure.db.repositories.question_repository import VersionConflictError
+from backend.app.infrastructure.db.repositories.question_repository import (
+    StaleQuestionVersionError,
+    VersionConflictError,
+)
 
 router = APIRouter(prefix="/questions", tags=["questions"])
 
@@ -25,6 +28,9 @@ class QuestionUpdate(BaseModel):
 
 class RefreshLearningStatePayload(BaseModel):
     apply_fsrs: bool = False
+    # The version the edit just created. Refreshing without it would let a
+    # concurrent edit silently change which answer the history is scored under.
+    expected_question_version_id: str = Field(min_length=1)
 
 
 class ResolveConflictPayload(BaseModel):
@@ -62,12 +68,18 @@ def refresh_learning_state(question_id: str, payload: RefreshLearningStatePayloa
     """
     try:
         return request.app.state.services.questions.refresh_learning_state(
-            user["id"], question_id, apply_fsrs=payload.apply_fsrs
+            user["id"], question_id,
+            apply_fsrs=payload.apply_fsrs,
+            expected_question_version_id=payload.expected_question_version_id,
         )
+    except StaleQuestionVersionError as exc:
+        raise HTTPException(status_code=409, detail=exc.to_dict()) from exc
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 @router.get("/{question_id}/current-adjudications")

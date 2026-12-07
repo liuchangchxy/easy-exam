@@ -77,6 +77,15 @@ class _Base(unittest.TestCase):
             "answer": answer,
         })
 
+    def _current_version_id(self, question_id, user_id=None):
+        return self.questions.get_for_user(question_id, user_id or self.user_id)["version_id"]
+
+    def _refresh(self, user_id, question_id, version_id, apply_fsrs=False):
+        return self.questions.refresh_learning_state(
+            user_id, question_id, apply_fsrs=apply_fsrs,
+            expected_question_version_id=version_id,
+        )
+
     def _row(self, sql, params):
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
@@ -109,10 +118,10 @@ class WrongStateRecomputeTests(_Base):
         attempts_before = self._attempt_rows(q["id"])
 
         self._change_answer(q["id"], "B")
-        result = self.questions.refresh_learning_state(self.user_id, q["id"], apply_fsrs=False)
+        result = self._refresh(self.user_id, q["id"], self._current_version_id(q["id"]))
 
-        self.assertEqual(result["evaluated_attempts"], 2)
-        self.assertEqual(result["changed_adjudications"], 2)
+        self.assertTrue(result["evaluated_any_attempts"])
+        self.assertTrue(result["changed_adjudications"])
         self.assertTrue(result["wrong_state_changed"])
 
         # Both attempts are now correct under the current answer, so the formal
@@ -167,7 +176,9 @@ class FsrsReplayTests(_Base):
         q = self._question(answer="A")
         attempt, when = self._rated_attempt_aged(q["id"], days_ago=60, rating=3)
 
-        result = self.questions.refresh_learning_state(self.user_id, q["id"], apply_fsrs=True)
+        result = self._refresh(
+            self.user_id, q["id"], self._current_version_id(q["id"]), apply_fsrs=True,
+        )
         self.assertTrue(result["fsrs_replayed"])
         self.assertIsNone(result["fsrs_refused_reason"])
 
@@ -195,7 +206,9 @@ class FsrsReplayTests(_Base):
             conn.execute("UPDATE answer_attempts SET card_snapshot_json = NULL WHERE question_id = ?", (q["id"],))
 
         self._change_answer(q["id"], "B")
-        result = self.questions.refresh_learning_state(self.user_id, q["id"], apply_fsrs=True)
+        result = self._refresh(
+            self.user_id, q["id"], self._current_version_id(q["id"]), apply_fsrs=True,
+        )
 
         self.assertFalse(result["fsrs_replayed"])
         self.assertEqual(result["fsrs_refused_reason"], "missing_card_snapshot")
@@ -214,7 +227,9 @@ class FsrsReplayTests(_Base):
         with sqlite3.connect(self.db_path) as conn:
             conn.execute("UPDATE answer_attempts SET created_at = '' WHERE question_id = ?", (q["id"],))
 
-        result = self.questions.refresh_learning_state(self.user_id, q["id"], apply_fsrs=True)
+        result = self._refresh(
+            self.user_id, q["id"], self._current_version_id(q["id"]), apply_fsrs=True,
+        )
         self.assertFalse(result["fsrs_replayed"])
         self.assertEqual(result["fsrs_refused_reason"], "missing_attempt_time")
 
@@ -222,7 +237,9 @@ class FsrsReplayTests(_Base):
         q = self._question(answer="A")
         self._attempt(q["id"], "A", rating=None)
 
-        result = self.questions.refresh_learning_state(self.user_id, q["id"], apply_fsrs=True)
+        result = self._refresh(
+            self.user_id, q["id"], self._current_version_id(q["id"]), apply_fsrs=True,
+        )
         self.assertFalse(result["fsrs_replayed"])
         self.assertEqual(result["fsrs_refused_reason"], "no_rated_attempts")
 
@@ -263,29 +280,66 @@ class HistoryMutationGuardTests(_Base):
 
 
 class RefreshPermissionTests(_Base):
-    def test_member_cannot_refresh_and_sees_only_their_own_adjudications(self):
-        self.auth.register("phase1_member", "Password123")
-        member_id = self.users.get_by_username("phase1_member")["id"]
-        self.banks.add_member(self.bank_id, self.user_id, "phase1_member", "MEMBER")
+    """§2: personal learning data stays private across every read path."""
+
+    def _add(self, username, role):
+        self.auth.register(username, "Password123")
+        member_id = self.users.get_by_username(username)["id"]
+        self.banks.add_member(self.bank_id, self.user_id, username, role)
+        return member_id
+
+    def test_editor_and_members_each_read_only_their_own_adjudications(self):
+        editor_id = self._add("phase1_editor", "EDITOR")
+        member_id = self._add("phase1_member", "MEMBER")
+        former_id = self._add("phase1_former", "MEMBER")
 
         q = self._question(answer="A")
-        self._attempt(q["id"], "B", user_id=member_id)
-        self._attempt(q["id"], "B")
+        self._attempt(q["id"], "B")                    # A: owner
+        self._attempt(q["id"], "B", user_id=editor_id)  # B: editor
+        self._attempt(q["id"], "B", user_id=member_id)  # C: member
+        self._attempt(q["id"], "B", user_id=former_id)  # D: member, later removed
+
+        # Losing bank access must not delete D's historical learning assets.
+        self.banks.remove_member(self.bank_id, self.user_id, former_id)
+        self.assertTrue(self._attempt_rows(q["id"]))
+        self.assertIsNotNone(self._row(
+            "SELECT * FROM learning_records WHERE user_id = ? AND question_id = ?",
+            (former_id, q["id"]),
+        ))
+
         self._change_answer(q["id"], "B")
+        version_id = self._current_version_id(q["id"])
 
+        # C (member) and D (no access) cannot trigger a correction.
         with self.assertRaises(PermissionError):
-            self.questions.refresh_learning_state(member_id, q["id"])
+            self._refresh(member_id, q["id"], version_id)
+        with self.assertRaises(PermissionError):
+            self._refresh(former_id, q["id"], version_id)
 
-        # The editor refreshes every learner's interpretation on the question.
-        result = self.questions.refresh_learning_state(self.user_id, q["id"], apply_fsrs=False)
-        self.assertEqual(result["evaluated_attempts"], 2)
-        self.assertEqual(result["changed_adjudications"], 2)
+        # The owner refreshes everyone's interpretation on the question.
+        result = self._refresh(self.user_id, q["id"], version_id)
+        self.assertTrue(result["evaluated_any_attempts"])
+        # The response carries booleans only: no learner counts, no identities.
+        for key in ("evaluated_any_attempts", "changed_adjudications", "wrong_state_changed",
+                    "incompatible_evidence", "missing_historical_evidence"):
+            self.assertIsInstance(result[key], bool, key)
 
-        editor_view = self.questions.list_current_adjudications(self.user_id, q["id"])
-        member_view = self.questions.list_current_adjudications(member_id, q["id"])
-        self.assertEqual(len(editor_view), 2)
-        self.assertEqual(len(member_view), 1)
-        self.assertEqual(member_view[0]["user_id"], member_id)
+        # Every reader sees their own adjudication and nobody else's.
+        for reader_id in (self.user_id, editor_id, member_id):
+            view = self.questions.list_current_adjudications(reader_id, q["id"])
+            self.assertEqual(len(view), 1)
+            self.assertEqual(view[0]["user_id"], reader_id)
+
+        # D lost bank access: no read path is open, and D's history is intact.
+        with self.assertRaises(PermissionError):
+            self.questions.list_current_adjudications(former_id, q["id"])
+        self.assertEqual(len(self._attempt_rows(q["id"])), 4)
+
+        # The editor can refresh too, and still learns nothing about others.
+        editor_result = self._refresh(editor_id, q["id"], self._current_version_id(q["id"], editor_id))
+        self.assertTrue(editor_result["evaluated_any_attempts"])
+        self.assertEqual(len(self.questions.list_current_adjudications(editor_id, q["id"])), 1)
+        self.assertEqual(len(self.questions.list_current_adjudications(self.user_id, q["id"])), 1)
 
 
 if __name__ == "__main__":
