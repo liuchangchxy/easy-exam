@@ -31,6 +31,18 @@ _DEFAULT_RECORDING_MODES = frozenset({"PRACTICE", "ALL", "ELIMINATION", "MISTAKE
 _TRUE_WORDS = frozenset({"true", "1", "yes"})
 _FALSE_WORDS = frozenset({"false", "0", "no"})
 
+# Reasons that carry a definite decision: either the learner/session said
+# something, or a known mode's default applies. Every other reason means the
+# policy could not be determined, and callers must treat the evidence as
+# incomplete rather than as an explicit opt-out — filtering unknown evidence
+# out and recomputing the rest would make an incomplete sequence look complete.
+_DETERMINATE_REASONS = frozenset({
+    "session_config",
+    "blueprint_snapshot",
+    "exam_default",
+    "practice_default",
+})
+
 
 def _loads(raw: Any) -> Optional[dict]:
     """Parse a config snapshot; ``None`` means unreadable, ``{}`` means empty.
@@ -114,3 +126,14 @@ def resolve_recording_policy(
     if mode_name in _DEFAULT_RECORDING_MODES:
         return True, "practice_default"
     return False, "unknown_session_mode"
+
+
+def recording_policy_is_determinate(reason: Any) -> bool:
+    """Whether a policy reason is a definite decision rather than a failure.
+
+    ``False`` with a determinate reason is a real opt-out: the evidence never
+    entered the learning domain, so excluding it is faithful. A ``False`` with
+    an undeterminable reason is not a decision at all — callers must leave the
+    learner's state untouched and refuse to replay, never silently drop the row.
+    """
+    return reason in _DETERMINATE_REASONS

@@ -953,6 +953,7 @@ class QuestionRepository:
 
             from backend.app.domain.learning.scoring import score_answer
             from backend.app.domain.learning.version_compatibility import reinterpret_attempt
+            from backend.app.domain.learning.recording_policy import recording_policy_is_determinate
             from backend.app.infrastructure.learning.fsrs_adapter import FSRS5 as FSRS
             fsrs = FSRS()
 
@@ -986,13 +987,23 @@ class QuestionRepository:
 
             for att in attempts:
                 owner_id = att["user_id"]
-                # Evidence eligibility comes first: a session that never recorded
-                # mistakes must not gain an adjudication or learning state here.
-                if not self._session_records_mistakes_on_conn(conn, {
+                # Evidence eligibility comes first, and the *reason* matters as
+                # much as the decision. A determinate opt-out means the outcome
+                # never entered the learning domain, so excluding it is
+                # faithful. An undeterminable policy is not an opt-out: the
+                # sequence cannot be trusted, so the learner's state is left
+                # untouched and FSRS refuses instead of replaying a filtered
+                # remainder that would look complete.
+                records, policy_reason = self._session_records_mistakes_on_conn(conn, {
                     "mode": att["session_mode"] or att["joined_mode"],
                     "config_json": att["config_json"],
                     "blueprint_id": att["blueprint_id"],
-                }):
+                })
+                if not records:
+                    if recording_policy_is_determinate(policy_reason):
+                        continue
+                    stats_for(owner_id)["missing_historical_evidence"] = True
+                    untrusted_users.add(owner_id)
                     continue
 
                 historical = self._historical_version_on_conn(conn, att["question_version_id"], question_id)
@@ -1549,11 +1560,13 @@ class QuestionRepository:
         return True, None
 
     @staticmethod
-    def _session_records_mistakes_on_conn(conn, session_row) -> bool:
-        """Whether this session participates in personal mistake/learning state.
+    def _session_records_mistakes_on_conn(conn, session_row) -> tuple[bool, str]:
+        """Whether this session participates in personal learning state, and why.
 
-        Uses the policy frozen at session start; see ``recording_policy``. A
-        missing session or undeterminable policy fails closed.
+        Uses the policy frozen at session start; see ``recording_policy``. The
+        reason is returned because a definite opt-out and an undeterminable
+        policy both resolve to ``False`` but mean opposite things to a caller
+        recomputing state: the first may be excluded, the second must not be.
         """
         from backend.app.domain.learning.recording_policy import resolve_recording_policy
 
@@ -1570,13 +1583,12 @@ class QuestionRepository:
                 return None
             return value if isinstance(value, dict) else None
 
-        records, _reason = resolve_recording_policy(
+        return resolve_recording_policy(
             session_row.get("mode"),
             session_row.get("config_json"),
             session_row.get("blueprint_id"),
             lookup,
         )
-        return records
 
     def get_active_conflict(self, question_id: str, user_id: str) -> dict | None:
         with transaction(self.db_path) as conn:

@@ -254,6 +254,7 @@ class PracticeRepository:
         fsrs_rating: int | None,
         mistake_cause: str | None,
         result: dict,
+        record_mistakes: bool,
     ) -> dict:
         """Return the existing attempt for a replay instead of inserting again.
 
@@ -263,6 +264,10 @@ class PracticeRepository:
         attempt is stale (e.g. an offline queue drained after a newer manual
         answer, possibly from another session); it must not mutate history or
         roll the card back.
+
+        ``record_mistakes`` is the session's frozen recording policy. When it is
+        False the replay may still record the rating on the attempt itself (a
+        session fact) but must not schedule a card or rewrite mistake state.
         """
         # "Latest" is the learner's latest attempt on this question, not the
         # latest in this session: the FSRS card is keyed by (user, question).
@@ -273,7 +278,7 @@ class PracticeRepository:
             if fsrs_rating is not None and fsrs_rating != existing["fsrs_rating"]:
                 conn.execute("UPDATE answer_attempts SET fsrs_rating = ? WHERE id = ?", (fsrs_rating, existing["id"]))
                 current_rating = fsrs_rating
-                if result.get("is_objective", True):
+                if record_mistakes and result.get("is_objective", True):
                     existing_dict = dict(existing)
                     attempt_time = _parse_iso_time(existing_dict.get("created_at")) or datetime.now(timezone.utc)
                     card_row = conn.execute(
@@ -343,7 +348,8 @@ class PracticeRepository:
                         )
             if mistake_cause is not None:
                 conn.execute("UPDATE answer_attempts SET mistake_cause = ? WHERE id = ?", (mistake_cause, existing["id"]))
-                conn.execute("UPDATE mistake_records SET mistake_cause = ? WHERE user_id = ? AND question_id = ?", (mistake_cause, user_id, question["id"]))
+                if record_mistakes:
+                    conn.execute("UPDATE mistake_records SET mistake_cause = ? WHERE user_id = ? AND question_id = ?", (mistake_cause, user_id, question["id"]))
                 current_cause = mistake_cause
 
         latest_row = latest or existing
@@ -390,6 +396,21 @@ class PracticeRepository:
             if current_session["is_completed"]:
                 raise ValueError("session already completed")
 
+            # EE-002: the recording policy is the one frozen when the session
+            # started (its own config snapshot, else the pinned blueprint row),
+            # never a blueprint that may have been edited since. It gates every
+            # write into the personal learning domain — including the replay
+            # settlement below, which can schedule a card — while the attempt
+            # row and the session's own answers are session facts and are always
+            # written. An undeterminable policy fails closed and produces no
+            # learning state at all.
+            record_mistakes, _policy_reason = resolve_recording_policy(
+                session.get("mode"),
+                session.get("config_json"),
+                session.get("blueprint_id"),
+                lambda bp_id: self._blueprint_config_on_conn(conn, bp_id),
+            )
+
             rows = self._attempt_rows(conn, session["id"], question["id"])
             latest = rows[0] if rows else None
             attempt_id = _attempt_id_for(
@@ -403,7 +424,7 @@ class PracticeRepository:
                 global_latest = self._latest_attempt_across_sessions(conn, user_id, question["id"])
                 return self._settle_duplicate_attempt(
                     conn, user_id, session, question, existing, latest, global_latest,
-                    fsrs_rating, mistake_cause, result,
+                    fsrs_rating, mistake_cause, result, record_mistakes=record_mistakes,
                 )
 
             now = datetime.now(timezone.utc)
@@ -442,8 +463,10 @@ class PracticeRepository:
                 ).fetchone()
                 if existing is None:
                     raise
+                global_latest = self._latest_attempt_across_sessions(conn, user_id, question["id"])
                 return self._settle_duplicate_attempt(
-                    conn, user_id, session, question, existing, latest, fsrs_rating, mistake_cause, result,
+                    conn, user_id, session, question, existing, latest, global_latest,
+                    fsrs_rating, mistake_cause, result, record_mistakes=record_mistakes,
                 )
             current_sess_row = conn.execute("SELECT answers_json FROM practice_sessions WHERE id = ?", (session["id"],)).fetchone()
             answers = json.loads((current_sess_row[0] if current_sess_row else session.get("answers_json")) or "{}")
@@ -467,16 +490,7 @@ class PracticeRepository:
                 consecutive = 0
             is_exam = session.get("mode") == "EXAM"
             is_elimination = session.get("mode") == "ELIMINATION"
-            # EE-002: the recording policy is the one frozen when the session
-            # started (its own config snapshot, else the pinned blueprint row),
-            # never a blueprint that may have been edited since. Undeterminable
-            # policy fails closed and does not participate in learning state.
-            record_mistakes, _policy_reason = resolve_recording_policy(
-                session.get("mode"),
-                session.get("config_json"),
-                session.get("blueprint_id"),
-                lambda bp_id: self._blueprint_config_on_conn(conn, bp_id),
-            )
+            # ``record_mistakes`` was resolved at the top of this transaction.
 
             if result["correctness"] == "CORRECT":
                 consecutive += 1
@@ -496,7 +510,7 @@ class PracticeRepository:
                 cleared = int(previous["is_cleared"]) if previous else 0
             mistake_cleared = int(cleared or mistakes == 0)
 
-            if not is_exam or record_mistakes:
+            if record_mistakes:
                 conn.execute(
                     """INSERT INTO learning_records(user_id, question_id, mistake_count, consecutive_correct, mastery_status, is_cleared, last_attempt_at)
                        VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -525,13 +539,13 @@ class PracticeRepository:
                     updated_at=CURRENT_TIMESTAMP""",
                     (user_id, question["id"], question["bank_id"], mistakes, consecutive, mistake_cleared, mistake_cause),
                 )
-            if not is_exam:
+            if not is_exam and record_mistakes:
                 if fsrs_rating is None:
                     if result["correctness"] in {"INCORRECT", "PARTIAL"}:
                         fsrs_rating = 1
                     elif result["correctness"] == "CORRECT" and previous and int(previous["mistake_count"]) > 0:
                         fsrs_rating = 3
-            if not is_exam and result.get("is_objective", True) and fsrs_rating is not None:
+            if not is_exam and record_mistakes and result.get("is_objective", True) and fsrs_rating is not None:
                 current_card = before_card
                 elapsed_days = 0.0
                 stability = float(current_card["stability"]) if current_card else 0.0
@@ -558,10 +572,11 @@ class PracticeRepository:
                     (user_id, question["id"], fsrs_result.state, fsrs_result.stability,
                      fsrs_result.difficulty, fsrs_result.due.isoformat(), now.isoformat()),
                 )
-            conn.execute(
-                "INSERT INTO learning_events(id, user_id, event_type, aggregate_type, aggregate_id, payload_json) VALUES (?, ?, 'ANSWER_ATTEMPTED', 'question', ?, ?)",
-                (str(uuid.uuid4()), user_id, question["id"], json.dumps(result, ensure_ascii=False)),
-            )
+            if record_mistakes:
+                conn.execute(
+                    "INSERT INTO learning_events(id, user_id, event_type, aggregate_type, aggregate_id, payload_json) VALUES (?, ?, 'ANSWER_ATTEMPTED', 'question', ?, ?)",
+                    (str(uuid.uuid4()), user_id, question["id"], json.dumps(result, ensure_ascii=False)),
+                )
         return {
             "id": attempt_id,
             "session_id": session["id"],
