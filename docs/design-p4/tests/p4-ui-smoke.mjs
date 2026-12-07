@@ -50,18 +50,22 @@ async function main() {
     if (r?.result?.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || r.result.exceptionDetails.text)
     return r?.result?.result?.value
   }
-  await send('Page.navigate', { url: BASE })
-  for (let i = 0; i < 60; i++) {
-    if ((await evaluate("document.readyState === 'complete' && !!window.EE")) === true) break
-    await new Promise((r) => setTimeout(r, 250))
+  // See p4-assertions.mjs: retry a cold first navigation and fail loudly rather
+  // than dereferencing window.EE.saveNow on a half-booted page.
+  const boot = async () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await send('Page.navigate', { url: BASE })
+      for (let i = 0; i < 60; i++) {
+        if ((await evaluate("document.readyState === 'complete' && !!window.EE")) === true) return true
+        await new Promise((r) => setTimeout(r, 250))
+      }
+    }
+    throw new Error('prototype did not boot: window.EE never appeared')
   }
+  await boot()
   // Fresh seed: the pagehide handler would rewrite old state, so mute it first.
   await evaluate("window.EE.saveNow = function(){}; localStorage.removeItem('easyexam.next.v2'); localStorage.removeItem('easyexam.next.prototype.v1'); true")
-  await send('Page.navigate', { url: BASE })
-  for (let i = 0; i < 60; i++) {
-    if ((await evaluate("document.readyState === 'complete' && !!window.EE")) === true) break
-    await new Promise((r) => setTimeout(r, 250))
-  }
+  await boot()
   errors.length = 0
 
   const views = ['home', 'review', 'bank', 'mock', 'profile', 'plan', 'import']

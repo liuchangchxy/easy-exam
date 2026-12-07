@@ -46,11 +46,16 @@ async function main() {
     return r?.result?.result?.value
   }
   const boot = async () => {
-    await send('Page.navigate', { url: BASE })
-    for (let i = 0; i < 60; i++) {
-      if ((await evaluate("document.readyState === 'complete' && !!window.EE && !!window.EE.state")) === true) break
-      await new Promise((r) => setTimeout(r, 250))
+    // See p4-assertions.mjs: retry a cold first navigation and fail loudly,
+    // because the next line dereferences window.EE.saveNow.
+    for (let attempt = 0; attempt < 3; attempt++) {
+      await send('Page.navigate', { url: BASE })
+      for (let i = 0; i < 60; i++) {
+        if ((await evaluate("document.readyState === 'complete' && !!window.EE && !!window.EE.state")) === true) return true
+        await new Promise((r) => setTimeout(r, 250))
+      }
     }
+    throw new Error('prototype did not boot: window.EE.state never appeared')
   }
   await boot()
   await evaluate("window.EE.saveNow = function(){}; localStorage.removeItem('easyexam.next.v2'); localStorage.removeItem('easyexam.next.prototype.v1'); true")

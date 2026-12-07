@@ -101,23 +101,31 @@ async function main() {
   await send('Network.setCacheDisabled', { cacheDisabled: true })
 
   const evaluate = makeEval(send)
+  // A cold CI runner can take longer than one 15s poll to boot the prototype
+  // (the very first navigation competes with Chrome's own startup). Proceeding
+  // after a failed poll used to crash later with "Cannot set properties of
+  // undefined (setting 'saveNow')"; instead, retry the navigation and fail
+  // loudly if the app never boots.
+  const waitForBoot = async () => {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      for (let i = 0; i < 60; i++) {
+        const ok = await evaluate("document.readyState === 'complete' && !!window.EE && !!window.EE.state")
+        if (ok === true) return true
+        await new Promise((r) => setTimeout(r, 250))
+      }
+      await send('Page.navigate', { url: BASE })
+    }
+    throw new Error('prototype did not boot: window.EE.state never appeared')
+  }
   const goto = async () => {
     await send('Page.navigate', { url: BASE })
-    for (let i = 0; i < 60; i++) {
-      const ok = await evaluate("document.readyState === 'complete' && !!window.EE && !!window.EE.state")
-      if (ok === true) break
-      await new Promise((r) => setTimeout(r, 250))
-    }
+    await waitForBoot()
     await evaluate(HELPERS)
     // Clear storage with the pagehide save disabled, then reload so the app
     // runs its real loadState()+normalize() path from the shipped seed.
     await evaluate('window.__p4.fresh()')
     await send('Page.navigate', { url: BASE })
-    for (let i = 0; i < 60; i++) {
-      const ok = await evaluate("document.readyState === 'complete' && !!window.EE && !!window.EE.state")
-      if (ok === true) break
-      await new Promise((r) => setTimeout(r, 250))
-    }
+    await waitForBoot()
     await evaluate(HELPERS)
     await new Promise((r) => setTimeout(r, 250))
   }
