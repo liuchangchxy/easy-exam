@@ -40,7 +40,7 @@
       </div>
     </div>
   </div>
-  <router-view v-else />
+  <router-view v-else :key="$route.meta?.remountOnParamChange ? $route.fullPath : undefined" />
 
   <!-- The two app-wide control surfaces, mounted once. ConfirmHost registers
        the dialog presenter; ToastHost owns the single transient channel. -->

@@ -109,7 +109,8 @@ class TestV1Import(unittest.TestCase):
             self.assertEqual(mapping["answer"], 3)
             self.assertEqual(mapping["explanation"], 4)
             self.assertEqual(mapping["difficulty"], 5)
-            self.assertEqual(mapping["tags"], 6)
+            self.assertEqual(mapping["chapter"], 6)
+            self.assertIsNone(mapping["tags"], "章节不得被误映射为标签")
 
             # 2. Upload with auto-detected mapping
             import_res = client.post(

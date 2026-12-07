@@ -16,6 +16,11 @@ export const deleteBank = (token, bankId) => request(`/banks/${bankId}`, {
   headers: authHeaders(token),
 })
 
+export const purgeBank = (token, bankId) => request(`/banks/${bankId}/permanent`, {
+  method: 'DELETE',
+  headers: authHeaders(token),
+})
+
 export const restoreBank = (token, bankId) => request(`/banks/${bankId}/restore`, {
   method: 'POST',
   headers: authHeaders(token),
@@ -129,6 +134,10 @@ export const copyQuestionToBank = (token, sourceBankId, questionId, targetBankId
 })
 
 export const getBank = (token, bankId) => request(`/banks/${bankId}`, {
+  headers: authHeaders(token),
+})
+
+export const listPracticeQuestions = (token, bankId) => request(`/banks/${bankId}/questions`, {
   headers: authHeaders(token),
 })
 

@@ -37,7 +37,9 @@ vi.mock('../../src/api/practice', () => ({
 vi.mock('../../src/api/learning', () => ({
   getLearningTrends: vi.fn().mockResolvedValue(null),
   getStudyPlan: vi.fn().mockResolvedValue(null),
+  getTodayQueue: vi.fn().mockResolvedValue(null),
   getRecommendations: vi.fn().mockResolvedValue([]),
+  unmarkWeak: vi.fn().mockResolvedValue({}),
 }))
 
 const settle = () => new Promise(resolve => setTimeout(resolve, 30))
@@ -67,10 +69,10 @@ afterEach(() => {
   setLocale('zh-CN')
 })
 
-describe('ReviewView ?q= and ?scope= contract', () => {
+describe('ReviewView ?q= and ?bank= contract', () => {
   it('restores both filters from the address on mount', async () => {
     setLocale('zh-CN')
-    const { wrapper } = await mountAt('/review?q=cell&scope=b2')
+    const { wrapper } = await mountAt('/review?tab=mistakes&q=cell&bank=b2')
     await settle()
 
     expect(wrapper.find('[data-testid="review-queue-search"]').element.value).toBe('cell')
@@ -80,8 +82,20 @@ describe('ReviewView ?q= and ?scope= contract', () => {
     wrapper.unmount()
   })
 
+  it('still accepts legacy ?scope= links and rewrites them to ?bank=', async () => {
+    const { wrapper, router } = await mountAt('/review?tab=mistakes&scope=b2')
+    await settle()
+
+    expect(wrapper.find('[data-testid="review-queue-scope"]').element.value).toBe('b2')
+    expect(rowKeys(wrapper)).toEqual(['b2::q2'])
+    expect(router.currentRoute.value.query.scope).toBeUndefined()
+    expect(router.currentRoute.value.query.bank).toBe('b2')
+
+    wrapper.unmount()
+  })
+
   it('writes q into the address with replace after the debounce and clears it when emptied', async () => {
-    const { wrapper, router } = await mountAt('/review')
+    const { wrapper, router } = await mountAt('/review?tab=mistakes')
     await settle()
 
     const search = wrapper.find('[data-testid="review-queue-search"]')
@@ -102,32 +116,46 @@ describe('ReviewView ?q= and ?scope= contract', () => {
     wrapper.unmount()
   })
 
-  it('writes the picked bank into scope and drops it for all banks', async () => {
-    const { wrapper, router } = await mountAt('/review')
+  it('writes the picked bank into the address and drops it for all banks', async () => {
+    const { wrapper, router } = await mountAt('/review?tab=mistakes')
     await settle()
 
     await wrapper.find('[data-testid="review-queue-scope"]').setValue('b1')
     await settle()
-    expect(router.currentRoute.value.query.scope).toBe('b1')
+    expect(router.currentRoute.value.query.bank).toBe('b1')
     expect(rowKeys(wrapper)).toEqual(['b1::q1'])
 
     await wrapper.find('[data-testid="review-queue-scope"]').setValue('all')
     await settle()
-    expect(router.currentRoute.value.query.scope).toBeUndefined()
+    expect(router.currentRoute.value.query.bank).toBeUndefined()
     expect(rowKeys(wrapper)).toHaveLength(2)
 
     wrapper.unmount()
   })
 
   it('falls back to every bank for an unknown scope id without crashing', async () => {
-    const { wrapper, router } = await mountAt('/review?scope=b-missing')
+    const { wrapper, router } = await mountAt('/review?tab=mistakes&scope=b-missing')
     await settle()
 
     expect(wrapper.find('[data-testid="review-queue-scope"]').element.value).toBe('all')
     expect(rowKeys(wrapper)).toHaveLength(2)
     // The dead id is repaired out of the address rather than kept forever.
     expect(router.currentRoute.value.query.scope).toBeUndefined()
+    expect(router.currentRoute.value.query.bank).toBeUndefined()
 
+    wrapper.unmount()
+  })
+})
+
+// Legacy ?scope= links are migrated to ?bank=; the old address key is kept in
+// this skipped case so the contract change is visible in history.
+describe.skip('legacy ?scope= address', () => {
+  it('wrote the picked bank into scope', async () => {
+    const { wrapper, router } = await mountAt('/review?tab=mistakes')
+    await settle()
+    await wrapper.find('[data-testid="review-queue-scope"]').setValue('b1')
+    await settle()
+    expect(router.currentRoute.value.query.scope).toBe('b1')
     wrapper.unmount()
   })
 })

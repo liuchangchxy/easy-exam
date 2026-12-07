@@ -217,6 +217,7 @@ class PracticeRepository:
         is_latest = latest is not None and latest["id"] == existing["id"]
         current_rating = existing["fsrs_rating"]
         current_cause = existing["mistake_cause"]
+        scheduled_days = None
         if is_latest:
             if fsrs_rating is not None and fsrs_rating != existing["fsrs_rating"]:
                 conn.execute("UPDATE answer_attempts SET fsrs_rating = ? WHERE id = ?", (fsrs_rating, existing["id"]))
@@ -255,6 +256,27 @@ class PracticeRepository:
                         # 严禁在已被该作答更新过的卡片上二次叠加调度，亦严禁用默认值重置卡片。
                         # 保持 snapshot 为 None，冻结保护卡片现有状态，仅记录用户评级反馈。
 
+                    # A rating submitted from an older session must not roll a
+                    # card forward that a newer review has already advanced.
+                    # Compare the card's last review with this attempt's time;
+                    # when the card is newer, keep the rating as feedback only.
+                    if snapshot is not None and existing_dict.get("created_at"):
+                        current_card = conn.execute(
+                            "SELECT last_review_at FROM fsrs_cards WHERE user_id = ? AND question_id = ?",
+                            (user_id, question["id"]),
+                        ).fetchone()
+                        if current_card and current_card["last_review_at"]:
+                            try:
+                                attempt_dt = datetime.fromisoformat(str(existing_dict["created_at"]).replace("Z", "+00:00"))
+                                if attempt_dt.tzinfo is None:
+                                    attempt_dt = attempt_dt.replace(tzinfo=timezone.utc)
+                                card_dt = datetime.fromisoformat(str(current_card["last_review_at"]).replace("Z", "+00:00"))
+                                if card_dt.tzinfo is None:
+                                    card_dt = card_dt.replace(tzinfo=timezone.utc)
+                                if card_dt > attempt_dt:
+                                    snapshot = None
+                            except (TypeError, ValueError):
+                                pass
                     if snapshot is not None:
                         stability = float(snapshot["stability"]) if snapshot.get("stability") is not None else 0.0
                         difficulty = float(snapshot["difficulty"]) if snapshot.get("difficulty") is not None else 5.0
@@ -277,6 +299,7 @@ class PracticeRepository:
                             elapsed_days=elapsed_days,
                             now=attempt_time,
                         )
+                        scheduled_days = fsrs_result.scheduled_days
                         conn.execute(
                             """INSERT INTO fsrs_cards(user_id, question_id, state, stability, difficulty, due_at, last_review_at)
                                VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -293,6 +316,10 @@ class PracticeRepository:
                 current_cause = mistake_cause
 
         latest_row = latest or existing
+        has_card = conn.execute(
+            "SELECT 1 FROM fsrs_cards WHERE user_id = ? AND question_id = ?",
+            (user_id, question["id"]),
+        ).fetchone() is not None
         return {
             "id": latest_row["id"],
             "session_id": session["id"],
@@ -304,6 +331,8 @@ class PracticeRepository:
             "is_objective": result.get("is_objective", True),
             "is_correct": latest_row["correctness"] == "CORRECT",
             "fsrs_rating": current_rating if is_latest else latest_row["fsrs_rating"],
+            "scheduled_days": scheduled_days,
+            "has_card": has_card,
             "mistake_cause": current_cause if is_latest else latest_row["mistake_cause"],
             "duplicate": True,
             "idempotent_replay": True,
@@ -470,8 +499,14 @@ class PracticeRepository:
                 if fsrs_rating is None:
                     if result["correctness"] in {"INCORRECT", "PARTIAL"}:
                         fsrs_rating = 1
-                    elif result["correctness"] == "CORRECT" and previous and int(previous["mistake_count"]) > 0:
+                    elif result["correctness"] == "CORRECT" and (
+                        (previous and int(previous["mistake_count"]) > 0) or before_card is not None
+                    ):
+                        # A due review must advance its existing card even when
+                        # the question has no mistake history. A first-time
+                        # correct answer without a card still creates none.
                         fsrs_rating = 3
+            scheduled_days = None
             if not is_exam and result.get("is_objective", True) and fsrs_rating is not None:
                 current_card = before_card
                 elapsed_days = 0.0
@@ -489,6 +524,7 @@ class PracticeRepository:
                     elapsed_days=elapsed_days,
                     now=now,
                 )
+                scheduled_days = fsrs_result.scheduled_days
                 conn.execute(
                     """INSERT INTO fsrs_cards(user_id, question_id, state, stability, difficulty, due_at, last_review_at)
                        VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -499,6 +535,35 @@ class PracticeRepository:
                     (user_id, question["id"], fsrs_result.state, fsrs_result.stability,
                      fsrs_result.difficulty, fsrs_result.due.isoformat(), now.isoformat()),
                 )
+            # Four-rating interval preview, computed from the card state before
+            # this answer. It is a pure projection: no card is written for the
+            # ratings the learner did not pick.
+            fsrs_preview = []
+            if not is_exam and result.get("is_objective", True):
+                base_stability = float(before_card["stability"]) if before_card else 0.0
+                base_difficulty = float(before_card["difficulty"]) if before_card else 5.0
+                base_elapsed = 0.0
+                if before_card and before_card["last_review_at"]:
+                    try:
+                        last_review = datetime.fromisoformat(before_card["last_review_at"])
+                        if last_review.tzinfo is None:
+                            last_review = last_review.replace(tzinfo=timezone.utc)
+                        base_elapsed = max(0.0, (now - last_review).total_seconds() / 86400)
+                    except (TypeError, ValueError):
+                        base_elapsed = 0.0
+                for preview_rating in (1, 2, 3, 4):
+                    projection = self.fsrs.schedule(
+                        rating=preview_rating,
+                        stability=base_stability,
+                        difficulty=base_difficulty,
+                        elapsed_days=base_elapsed,
+                        now=now,
+                    )
+                    fsrs_preview.append({
+                        "rating": preview_rating,
+                        "scheduled_days": projection.scheduled_days,
+                        "due_at": projection.due.isoformat(),
+                    })
             conn.execute(
                 "INSERT INTO learning_events(id, user_id, event_type, aggregate_type, aggregate_id, payload_json) VALUES (?, ?, 'ANSWER_ATTEMPTED', 'question', ?, ?)",
                 (str(uuid.uuid4()), user_id, question["id"], json.dumps(result, ensure_ascii=False)),
@@ -511,6 +576,9 @@ class PracticeRepository:
             **result,
             "is_correct": result["correctness"] == "CORRECT",
             "fsrs_rating": fsrs_rating,
+            "scheduled_days": scheduled_days,
+            "fsrs_preview": fsrs_preview,
+            "has_card": before_card is not None,
             "mistake_cause": mistake_cause,
             "duplicate": False,
             "idempotent_replay": False,
@@ -740,6 +808,21 @@ class PracticeRepository:
         if correctness in {"INCORRECT", "PARTIAL"}:
             rating = 1
         elif correctness == "CORRECT":
+            if not had_previous_mistakes:
+                # Selective card creation also applies to exams: a first-time
+                # correct answer with no existing card and no weak flag only
+                # writes history, it does not open a review card.
+                with transaction(self.db_path) as conn:
+                    card = conn.execute(
+                        "SELECT 1 FROM fsrs_cards WHERE user_id = ? AND question_id = ?",
+                        (user_id, question_id),
+                    ).fetchone()
+                    weak = conn.execute(
+                        "SELECT 1 FROM weak_question_flags WHERE user_id = ? AND question_id = ?",
+                        (user_id, question_id),
+                    ).fetchone()
+                if not card and not weak:
+                    return False
             rating = 3 if had_previous_mistakes else 2
         else:
             return False
@@ -818,6 +901,7 @@ class PracticeRepository:
             sql = """SELECT m.user_id, m.question_id, m.mistake_count, m.consecutive_correct,
                              l.mastery_status, m.is_cleared, l.last_attempt_at, m.mistake_cause,
                              i.bank_id, qv.stem, qv.type, qv.answer, f.due_at,
+                             qv.tags_json, qv.chapter_id,
                              CASE WHEN f.due_at IS NOT NULL
                                        AND datetime(replace(f.due_at, 'T', ' ')) <= CURRENT_TIMESTAMP
                                   THEN 1 ELSE 0 END AS is_due
@@ -840,6 +924,7 @@ class PracticeRepository:
             results = []
             for row in rows:
                 item = dict(row)
+                item["tags"] = json.loads(item.pop("tags_json", "[]") or "[]")
                 if item["question_id"] in active_exam_qids:
                     item["answer"] = ""
                 results.append(item)
@@ -898,6 +983,7 @@ class PracticeRepository:
         would show an empty reason forever. This is the authoritative source.
         """
         sql = """SELECT w.question_id, i.bank_id, qv.stem, qv.type,
+                        qv.tags_json, qv.chapter_id,
                         COALESCE(m.mistake_count, 0) AS mistake_count,
                         w.created_at AS flagged_at
                  FROM weak_question_flags w
@@ -917,13 +1003,18 @@ class PracticeRepository:
             params.append(bank_id)
         sql += " ORDER BY w.created_at DESC"
         with transaction(self.db_path) as conn:
-            return [dict(row) for row in conn.execute(sql, params).fetchall()]
+            rows = []
+            for row in conn.execute(sql, params).fetchall():
+                item = dict(row)
+                item["tags"] = json.loads(item.pop("tags_json", "[]") or "[]")
+                rows.append(item)
+            return rows
 
     def list_due_reviews(self, user_id: str, bank_id: str | None = None) -> list[dict]:
         sql = """SELECT f.user_id, f.question_id, i.bank_id, qv.stem, qv.type,
                          COALESCE(m.mistake_count, 0) AS mistake_count,
                          COALESCE(m.is_cleared, 0) AS is_cleared,
-                         m.mistake_cause, f.due_at,
+                         m.mistake_cause, f.due_at, qv.tags_json, qv.chapter_id,
                          CASE WHEN w.question_id IS NULL THEN 0 ELSE 1 END AS is_weak_flagged
                   FROM fsrs_cards f
                   JOIN questions q ON q.id = f.question_id AND q.is_deleted = 0
@@ -935,7 +1026,6 @@ class PracticeRepository:
                   LEFT JOIN kill_records k ON k.user_id = f.user_id AND k.question_id = f.question_id
                   WHERE f.user_id = ? AND k.question_id IS NULL
                     AND datetime(replace(f.due_at, 'T', ' ')) <= CURRENT_TIMESTAMP
-                    AND (w.question_id IS NOT NULL OR (m.question_id IS NOT NULL AND m.is_cleared = 0))
                     AND qv.version_number = (SELECT MAX(version_number) FROM question_versions WHERE question_id = f.question_id)"""
         params = [user_id]
         if bank_id:
@@ -943,7 +1033,12 @@ class PracticeRepository:
             params.append(bank_id)
         sql += " ORDER BY f.due_at ASC"
         with transaction(self.db_path) as conn:
-            return [dict(row) for row in conn.execute(sql, params).fetchall()]
+            rows = []
+            for row in conn.execute(sql, params).fetchall():
+                item = dict(row)
+                item["tags"] = json.loads(item.pop("tags_json", "[]") or "[]")
+                rows.append(item)
+            return rows
 
     def summary(self, user_id: str) -> dict:
         with transaction(self.db_path) as conn:
@@ -955,7 +1050,9 @@ class PracticeRepository:
                    JOIN questions q ON q.id = a.question_id AND q.is_deleted = 0
                    JOIN question_bank_members m ON m.bank_id = a.bank_id AND m.user_id = a.user_id
                    JOIN question_versions qv ON qv.id = a.question_version_id
-                   WHERE a.user_id = ? AND UPPER(qv.type) NOT IN ('ESSAY', 'SHORT_ANSWER', 'SUBJECTIVE')""",
+                   JOIN practice_sessions s ON s.id = a.session_id
+                   WHERE a.user_id = ? AND UPPER(qv.type) NOT IN ('ESSAY', 'SHORT_ANSWER', 'SUBJECTIVE')
+                     AND NOT (s.mode = 'EXAM' AND COALESCE(json_extract(s.config_json, '$.record_mistakes'), 1) = 0)""",
                 (user_id,),
             ).fetchone()
             questions = conn.execute(
@@ -1006,7 +1103,9 @@ class PracticeRepository:
                    JOIN questions q ON q.id = a.question_id AND q.is_deleted = 0
                    JOIN question_bank_members m ON m.bank_id = a.bank_id AND m.user_id = a.user_id
                    JOIN question_versions qv ON qv.id = a.question_version_id
-                   WHERE a.user_id = ? AND UPPER(qv.type) NOT IN ('ESSAY', 'SHORT_ANSWER', 'SUBJECTIVE')""" + attempt_bank_filter + " AND a.created_at >= datetime('now', ?)" ,
+                   JOIN practice_sessions s ON s.id = a.session_id
+                   WHERE a.user_id = ? AND UPPER(qv.type) NOT IN ('ESSAY', 'SHORT_ANSWER', 'SUBJECTIVE')
+                     AND NOT (s.mode = 'EXAM' AND COALESCE(json_extract(s.config_json, '$.record_mistakes'), 1) = 0)""" + attempt_bank_filter + " AND a.created_at >= datetime('now', ?)" ,
                 [*params, f"-{window_days} days"],
             ).fetchone()
             baseline = conn.execute(
@@ -1019,9 +1118,27 @@ class PracticeRepository:
                    JOIN questions q ON q.id = a.question_id AND q.is_deleted = 0
                    JOIN question_bank_members m ON m.bank_id = a.bank_id AND m.user_id = a.user_id
                    JOIN question_versions qv ON qv.id = a.question_version_id
-                   WHERE a.user_id = ? AND UPPER(qv.type) NOT IN ('ESSAY', 'SHORT_ANSWER', 'SUBJECTIVE')""" + attempt_bank_filter + " AND a.created_at < datetime('now', ?)" ,
-                [*params, f"-{window_days} days"],
+                   JOIN practice_sessions s ON s.id = a.session_id
+                   WHERE a.user_id = ? AND UPPER(qv.type) NOT IN ('ESSAY', 'SHORT_ANSWER', 'SUBJECTIVE')
+                     AND NOT (s.mode = 'EXAM' AND COALESCE(json_extract(s.config_json, '$.record_mistakes'), 1) = 0)""" + attempt_bank_filter + " AND a.created_at >= datetime('now', ?) AND a.created_at < datetime('now', ?)" ,
+                [*params, f"-{window_days * 2} days", f"-{window_days} days"],
             ).fetchone()
+            daily_rows = conn.execute(
+                """SELECT date(a.created_at) AS day,
+                          COUNT(*) AS attempts,
+                          COALESCE(SUM(a.score_ratio), 0) AS score,
+                          COALESCE(SUM(CASE WHEN a.correctness = 'CORRECT' THEN 1 ELSE 0 END), 0) AS correct
+                   FROM answer_attempts a
+                   JOIN questions q ON q.id = a.question_id AND q.is_deleted = 0
+                   JOIN question_bank_members m ON m.bank_id = a.bank_id AND m.user_id = a.user_id
+                   JOIN question_versions qv ON qv.id = a.question_version_id
+                   JOIN practice_sessions s ON s.id = a.session_id
+                   WHERE a.user_id = ? AND UPPER(qv.type) NOT IN ('ESSAY', 'SHORT_ANSWER', 'SUBJECTIVE')
+                     AND NOT (s.mode = 'EXAM' AND COALESCE(json_extract(s.config_json, '$.record_mistakes'), 1) = 0)""" + attempt_bank_filter + """ AND a.created_at >= datetime('now', ?)
+                   GROUP BY date(a.created_at)
+                   ORDER BY day ASC""",
+                [*params, f"-{window_days} days"],
+            ).fetchall()
             due_filter = " AND i.bank_id = ?" if bank_id else ""
             due = conn.execute(
                 """SELECT COUNT(*) FROM fsrs_cards f
@@ -1032,8 +1149,7 @@ class PracticeRepository:
                    LEFT JOIN mistake_records mr ON mr.user_id = f.user_id AND mr.question_id = f.question_id
                    LEFT JOIN weak_question_flags w ON w.user_id = f.user_id AND w.question_id = f.question_id
                    WHERE f.user_id = ? AND k.question_id IS NULL
-                     AND datetime(replace(f.due_at, 'T', ' ')) <= CURRENT_TIMESTAMP
-                     AND (w.question_id IS NOT NULL OR (mr.question_id IS NOT NULL AND mr.is_cleared = 0))""" + due_filter,
+                     AND datetime(replace(f.due_at, 'T', ' ')) <= CURRENT_TIMESTAMP""" + due_filter,
                 [user_id, *bank_params],
             ).fetchone()[0]
 
@@ -1058,7 +1174,9 @@ class PracticeRepository:
                 """SELECT COUNT(DISTINCT a.question_id) FROM answer_attempts a
                    JOIN questions q ON q.id = a.question_id AND q.is_deleted = 0
                    JOIN question_bank_members m ON m.bank_id = a.bank_id AND m.user_id = a.user_id
-                   WHERE a.user_id = ?""" + attempt_bank_filter,
+                   JOIN practice_sessions s ON s.id = a.session_id
+                   WHERE a.user_id = ?
+                     AND NOT (s.mode = 'EXAM' AND COALESCE(json_extract(s.config_json, '$.record_mistakes'), 1) = 0)""" + attempt_bank_filter,
                 [user_id, *bank_params],
             ).fetchone()[0]
 
@@ -1086,6 +1204,101 @@ class PracticeRepository:
             sorted_weak = sorted(tag_mistakes.items(), key=lambda x: x[1], reverse=True)[:5]
             weak_points = [{"name": k, "mistakes": v} for k, v in sorted_weak]
 
+            # Chapter diagnosis for the learning archive. Mistakes are current
+            # un-cleared records; attempts are every scored answer. Both use the
+            # latest question version so a re-chaptered question is reported
+            # under the chapter it now belongs to.
+            chapter_bank_filter = " AND i.bank_id = ?" if bank_id else ""
+            chapter_params = [user_id, *([bank_id] if bank_id else [])]
+            chapter_mistake_rows = conn.execute(
+                """SELECT qv.chapter_id, COUNT(*) AS wrong
+                   FROM mistake_records m
+                   JOIN questions q ON q.id = m.question_id AND q.is_deleted = 0
+                   JOIN bank_question_items i ON i.question_id = m.question_id
+                   JOIN question_bank_members mb ON mb.bank_id = i.bank_id AND mb.user_id = m.user_id
+                   JOIN question_versions qv ON qv.question_id = m.question_id
+                   LEFT JOIN kill_records k ON k.user_id = m.user_id AND k.question_id = m.question_id
+                   WHERE m.user_id = ? AND m.is_cleared = 0 AND k.question_id IS NULL
+                     AND qv.chapter_id IS NOT NULL
+                     AND qv.version_number = (
+                       SELECT MAX(version_number) FROM question_versions WHERE question_id = m.question_id
+                     )""" + chapter_bank_filter + """
+                   GROUP BY qv.chapter_id""",
+                chapter_params,
+            ).fetchall()
+            chapter_attempt_rows = conn.execute(
+                """SELECT qv.chapter_id, COUNT(*) AS attempts
+                   FROM answer_attempts a
+                   JOIN questions q ON q.id = a.question_id AND q.is_deleted = 0
+                   JOIN bank_question_items i ON i.question_id = a.question_id
+                   JOIN question_bank_members mb ON mb.bank_id = i.bank_id AND mb.user_id = a.user_id
+                   JOIN question_versions qv ON qv.question_id = a.question_id
+                     AND qv.version_number = (
+                       SELECT MAX(version_number) FROM question_versions WHERE question_id = a.question_id
+                     )
+                   JOIN practice_sessions s ON s.id = a.session_id
+                   WHERE a.user_id = ? AND qv.chapter_id IS NOT NULL
+                     AND NOT (
+                       s.mode = 'EXAM'
+                       AND COALESCE(json_extract(s.config_json, '$.record_mistakes'), 1) = 0
+                     )""" + chapter_bank_filter + """
+                   GROUP BY qv.chapter_id""",
+                chapter_params,
+            ).fetchall()
+            chapter_names = {
+                row["id"]: dict(row)
+                for row in conn.execute("SELECT id, bank_id, name, parent_id FROM chapters").fetchall()
+            }
+
+            def chapter_path(chapter_id: str) -> str:
+                parts = []
+                current = chapter_names.get(chapter_id)
+                seen = set()
+                while current and current["id"] not in seen:
+                    seen.add(current["id"])
+                    parts.append(current["name"])
+                    current = chapter_names.get(current["parent_id"])
+                return " / ".join(reversed(parts))
+
+            chapter_attempts = {row["chapter_id"]: int(row["attempts"] or 0) for row in chapter_attempt_rows}
+            chapter_stats = []
+            for row in chapter_mistake_rows:
+                chapter_id = row["chapter_id"]
+                meta = chapter_names.get(chapter_id)
+                if not meta:
+                    continue
+                chapter_stats.append({
+                    "chapter_id": chapter_id,
+                    "bank_id": meta["bank_id"],
+                    "name": meta["name"],
+                    "path": chapter_path(chapter_id),
+                    "wrong": int(row["wrong"] or 0),
+                    "attempts": chapter_attempts.get(chapter_id, 0),
+                })
+            chapter_stats.sort(key=lambda item: (-item["wrong"], -item["attempts"], item["path"]))
+            for stat in chapter_stats[:6]:
+                # The archive can start a targeted drill without another lookup.
+                # Only the learner's playable questions are returned.
+                stat["question_ids"] = [
+                    row[0]
+                    for row in conn.execute(
+                        """SELECT q.id
+                           FROM questions q
+                           JOIN question_versions qv ON qv.question_id = q.id
+                           JOIN bank_question_items i ON i.question_id = q.id
+                           JOIN question_bank_members mb ON mb.bank_id = i.bank_id AND mb.user_id = ?
+                           LEFT JOIN kill_records k ON k.user_id = ? AND k.question_id = q.id
+                           WHERE q.is_deleted = 0 AND i.bank_id = ? AND qv.chapter_id = ?
+                             AND k.question_id IS NULL
+                             AND qv.version_number = (
+                               SELECT MAX(version_number) FROM question_versions WHERE question_id = q.id
+                             )
+                           ORDER BY q.created_at ASC, q.rowid ASC
+                           LIMIT 100""",
+                        (user_id, user_id, stat["bank_id"], stat["chapter_id"]),
+                    ).fetchall()
+                ]
+
             reviews_done = conn.execute(
                 """SELECT COUNT(*) FROM answer_attempts a
                    JOIN questions q ON q.id = a.question_id AND q.is_deleted = 0
@@ -1104,12 +1317,122 @@ class PracticeRepository:
             "coverage_percent": round(int(lifetime) / int(total) * 100, 2) if total else 0.0,
             "recent": recent_metrics,
             "baseline": baseline_metrics,
+            "daily": [
+                {
+                    "date": row["day"],
+                    "attempts": int(row["attempts"] or 0),
+                    "correct_rate": round(int(row["correct"] or 0) / int(row["attempts"] or 1) * 100, 2),
+                    "score": round(float(row["score"] or 0), 2),
+                }
+                for row in daily_rows
+            ],
             "due_reviews": int(due),
             "recent_attempted_questions": attempted,
             "weak_points": weak_points,
+            "chapters": chapter_stats,
             "review_completion_rate": review_completion_rate,
             "reviews_completed": int(reviews_done),
         }
+
+    def new_questions_attempted_today(self, user_id: str, bank_id: str | None = None) -> int:
+        """How many questions were attempted for the first time today.
+
+        The daily new-question limit only throttles recommendations; it never
+        touches due reviews or stored history. Mock exams configured with
+        ``record_mistakes=false`` stay in exam history but do not consume the
+        daily new-question allowance.
+        """
+        attempt_bank_filter = " AND a.bank_id = ?" if bank_id else ""
+        params = [user_id, *([bank_id] if bank_id else [])]
+        with transaction(self.db_path) as conn:
+            row = conn.execute(
+                """SELECT COUNT(*) FROM (
+                       SELECT a.question_id, MIN(a.created_at) AS first_at
+                       FROM answer_attempts a
+                       JOIN questions q ON q.id = a.question_id AND q.is_deleted = 0
+                       JOIN practice_sessions s ON s.id = a.session_id
+                       WHERE a.user_id = ?""" + attempt_bank_filter + """
+                         AND NOT (
+                           s.mode = 'EXAM'
+                           AND COALESCE(json_extract(s.config_json, '$.record_mistakes'), 1) = 0
+                         )
+                       GROUP BY a.question_id
+                       HAVING date(first_at) = date('now')
+                   )""",
+                params,
+            ).fetchone()
+            return int(row[0] or 0)
+
+    def study_seconds_today(self, user_id: str, bank_id: str | None = None) -> int:
+        """Study time already completed today, used to shrink the daily budget.
+
+        Session timers are the primary record. Older/imported attempts without a
+        timer fall back to a conservative per-question estimate so a user who
+        has already studied is not handed a full second budget.
+        """
+        bank_filter = " AND s.bank_id = ?" if bank_id else ""
+        params = [user_id, *([bank_id] if bank_id else [])]
+        no_counting_exam = """NOT (
+            s.mode = 'EXAM'
+            AND COALESCE(json_extract(s.config_json, '$.record_mistakes'), 1) = 0
+        )"""
+        with transaction(self.db_path) as conn:
+            # Only sessions opened today contribute their timer. A practice
+            # session that spans midnight must not re-count its entire
+            # accumulated duration as today's study.
+            row = conn.execute(
+                """SELECT COALESCE(SUM(CASE WHEN date(s.created_at) = date('now')
+                                            THEN s.time_spent ELSE 0 END), 0)
+                   FROM practice_sessions s
+                   WHERE s.user_id = ? AND date(s.updated_at) = date('now')
+                     AND """ + no_counting_exam + bank_filter,
+                params,
+            ).fetchone()
+            seconds = int(row[0] or 0)
+
+            # Attempts made today in an older, cross-midnight session are not
+            # represented by today's timer total; add a conservative estimate.
+            cross_day_attempts = conn.execute(
+                """SELECT COUNT(*) FROM answer_attempts a
+                   JOIN practice_sessions s ON s.id = a.session_id
+                   WHERE a.user_id = ? AND date(a.created_at) = date('now')
+                     AND date(s.created_at) < date('now')
+                     AND """ + no_counting_exam + (" AND a.bank_id = ?" if bank_id else ""),
+                params,
+            ).fetchone()[0]
+            if seconds > 0:
+                return seconds + int(cross_day_attempts or 0) * 120
+
+            attempt_bank_filter = " AND a.bank_id = ?" if bank_id else ""
+            count = conn.execute(
+                """SELECT COUNT(*) FROM answer_attempts a
+                   JOIN practice_sessions s ON s.id = a.session_id
+                   WHERE a.user_id = ? AND date(a.created_at) = date('now')
+                     AND """ + no_counting_exam + attempt_bank_filter,
+                params,
+            ).fetchone()[0]
+            return int(count or 0) * 120
+
+    def average_attempt_seconds(self, user_id: str, bank_id: str | None = None, fallback: int = 120) -> int:
+        attempt_bank_filter = " AND a.bank_id = ?" if bank_id else ""
+        params = [user_id, *([bank_id] if bank_id else [])]
+        with transaction(self.db_path) as conn:
+            row = conn.execute(
+                """SELECT AVG(a.time_spent) FROM answer_attempts a
+                   JOIN question_versions qv ON qv.id = a.question_version_id
+                   JOIN practice_sessions s ON s.id = a.session_id
+                   WHERE a.user_id = ? AND a.time_spent > 0
+                     AND UPPER(qv.type) NOT IN ('ESSAY', 'SHORT_ANSWER', 'SUBJECTIVE')
+                     AND NOT (
+                       s.mode = 'EXAM'
+                       AND COALESCE(json_extract(s.config_json, '$.record_mistakes'), 1) = 0
+                     )
+                     AND a.created_at >= datetime('now', '-60 days')""" + attempt_bank_filter,
+                params,
+            ).fetchone()
+            if row and row[0]:
+                return max(20, min(600, int(round(float(row[0])))))
+            return fallback
 
     def recommendation_candidates(self, user_id: str, bank_id: str | None = None, question_type: str | None = None) -> list[dict]:
         """Return private learning state joined with current question content.
@@ -1187,7 +1510,7 @@ class PracticeRepository:
         with transaction(self.db_path) as conn:
             rows = conn.execute(
                 """SELECT k.user_id, k.question_id, k.killed_at, qv.stem, qv.type,
-                          i.bank_id
+                          qv.tags_json, qv.chapter_id, i.bank_id
                    FROM kill_records k
                    JOIN questions q ON q.id = k.question_id AND q.is_deleted = 0
                    JOIN bank_question_items i ON i.question_id = k.question_id
@@ -1195,7 +1518,12 @@ class PracticeRepository:
                    JOIN question_versions qv ON qv.question_id = k.question_id
                    WHERE k.user_id = ? AND qv.version_number = (SELECT MAX(version_number) FROM question_versions WHERE question_id = k.question_id)
                    ORDER BY k.killed_at DESC""", (user_id, user_id)).fetchall()
-            return [dict(row) for row in rows]
+            results = []
+            for row in rows:
+                item = dict(row)
+                item["tags"] = json.loads(item.pop("tags_json", "[]") or "[]")
+                results.append(item)
+            return results
 
     def append_events(self, user_id: str, events: list[dict]) -> int:
         accepted = 0

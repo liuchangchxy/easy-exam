@@ -68,3 +68,65 @@ class ExamRepository:
             result = dict(row)
             result["blueprint"] = json.loads(result.pop("blueprint_json"))
             return result
+
+    def list_history(
+        self,
+        user_id: str,
+        range_days: int | None = None,
+        via: str | None = None,
+    ) -> list[dict]:
+        """Completed mock exams for one user, newest first.
+
+        The stored ``result_json`` is the historical report; this endpoint only
+        summarises it, so later question edits cannot rewrite a past result.
+        ``via`` filters on the recorded finish reason (manual / timeout).
+        """
+        sql = """SELECT s.id AS session_id, s.bank_id, s.exam_profile_id, s.blueprint_id,
+                        s.created_at, s.completed_at, s.time_spent, s.result_json,
+                        b.name AS bank_name, p.name AS profile_name
+                 FROM practice_sessions s
+                 LEFT JOIN question_banks b ON b.id = s.bank_id
+                 LEFT JOIN exam_profiles p ON p.id = s.exam_profile_id
+                 WHERE s.user_id = ? AND s.mode = 'EXAM'
+                   AND s.is_completed = 1 AND s.status = 'completed'
+                   AND s.result_json IS NOT NULL AND s.result_json != ''"""
+        params: list = [user_id]
+        if range_days:
+            sql += " AND datetime(replace(COALESCE(s.completed_at, s.created_at), 'T', ' ')) >= datetime('now', ?)"
+            params.append(f"-{int(range_days)} days")
+        sql += " ORDER BY COALESCE(s.completed_at, s.created_at) DESC"
+        with transaction(self.db_path) as conn:
+            rows = [dict(row) for row in conn.execute(sql, params).fetchall()]
+
+        history: list[dict] = []
+        for row in rows:
+            try:
+                report = json.loads(row.pop("result_json") or "{}")
+            except (TypeError, ValueError):
+                report = {}
+            finish_reason = report.get("finish_reason") or "manual"
+            if via and finish_reason != via:
+                continue
+            history.append({
+                "session_id": row["session_id"],
+                "bank_id": row["bank_id"],
+                "bank_name": row["bank_name"] or "未知题库",
+                "exam_profile_id": row["exam_profile_id"],
+                "profile_name": row["profile_name"],
+                "blueprint_id": row["blueprint_id"],
+                "created_at": row["created_at"],
+                "completed_at": row["completed_at"],
+                "finish_reason": finish_reason,
+                "time_spent": int(row.get("time_spent") or report.get("time_spent") or 0),
+                "score": report.get("score"),
+                "raw_score": report.get("raw_score", report.get("score")),
+                "objective_full_score": report.get("objective_full_score"),
+                "paper_full_score": report.get("paper_full_score"),
+                "score_rate": report.get("score_rate"),
+                "accuracy": report.get("accuracy"),
+                "answered_accuracy": report.get("answered_accuracy"),
+                "answered_count": report.get("answered_count"),
+                "total_questions": report.get("total_questions"),
+                "objective_total": report.get("objective_total"),
+            })
+        return history

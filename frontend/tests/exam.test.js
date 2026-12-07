@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { buildExamDraftBase, buildExamDraftPayload, buildExamLocalDraft, calculateAccuracy, examAnswerState, examAnswersToBase, examLocalDraftDiffers, examLocalDraftKey, examRecoveryBase, findFirstUnansweredIndex, findNextUnansweredIndex, formatQuestionTypeName, formatRemainingTime, formatVerdictTitle, isExamNetworkError, isExamTimeExpiredError, isExamReviewItem, isSwipeGestureValid, mergeExamLocalDraft, normalizeDraftConflicts, normalizeExamAnswer, resolveExamUserKey, unsubmittedExamAnswers } from '../src/domain/exam.js'
+import { blueprintSetupTotal, buildExamDraftBase, buildExamDraftPayload, buildExamLocalDraft, calculateAccuracy, examAnswerState, examAnswersToBase, examLocalDraftDiffers, examLocalDraftKey, examRecoveryBase, findFirstUnansweredIndex, findNextUnansweredIndex, formatQuestionTypeName, formatRemainingTime, formatVerdictTitle, isExamNetworkError, isExamTimeExpiredError, isExamReviewItem, isSwipeGestureValid, mergeExamLocalDraft, normalizeDraftConflicts, normalizeExamAnswer, resolveExamUserKey, unsubmittedExamAnswers } from '../src/domain/exam.js'
 import { setLocale } from '../src/composables/useLocale.js'
 
 setLocale('zh-CN')
@@ -278,4 +278,15 @@ test('exam device drafts are scoped per account as well as per session', () => {
   // Legacy session-only keys remain readable for migration.
   assert.equal(examLocalDraftKey('s1'), 'easyexam_exam_draft_s1')
   assert.equal(examLocalDraftKey('s1', ''), 'easyexam_exam_draft_s1')
+})
+
+test('blueprint setup keeps the blueprint total and reports a shortfall explicitly', () => {
+  const blueprint = { sections: [{ count: 3 }, { count: 2 }] }
+  assert.deepEqual(blueprintSetupTotal(blueprint, 3), {
+    total: 5,
+    shortfall: { required: 5, available: 3 },
+  })
+  assert.deepEqual(blueprintSetupTotal(blueprint, 10), { total: 5, shortfall: null })
+  // No saved sections means the setup is free to use the bank's own size.
+  assert.deepEqual(blueprintSetupTotal({ sections: [] }, 4), { total: 0, shortfall: null })
 })

@@ -80,7 +80,7 @@ class Migration22OrphanRowsTest(unittest.TestCase):
             conn = get_connection(path)
             try:
                 version = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
-                self.assertEqual(version, 23, "迁移不能因为历史孤儿行停在 22 之前")
+                self.assertEqual(version, 24, "迁移必须运行到当前最新 schema 版本")
                 rows = {
                     row["id"]: dict(row)
                     for row in conn.execute("SELECT * FROM import_jobs")

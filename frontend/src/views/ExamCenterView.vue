@@ -131,6 +131,58 @@
             </div>
           </div>
         </section>
+
+        <section class="panel exam-history" style="margin-top: 28px">
+          <div class="panel-head">
+            <span class="panel-title">{{ t('ep.exam.history_title') }}</span>
+            <div class="history-filters">
+              <select v-model="historyRange" class="select select-sm" :aria-label="t('ep.exam.history_title')" @change="loadHistory">
+                <option value="all">{{ t('ep.exam.history_range_all') }}</option>
+                <option value="7d">{{ t('ep.exam.history_range_7d') }}</option>
+                <option value="30d">{{ t('ep.exam.history_range_30d') }}</option>
+                <option value="90d">{{ t('ep.exam.history_range_90d') }}</option>
+              </select>
+              <select v-model="historyVia" class="select select-sm" :aria-label="t('ep.exam.finish_via')" @change="loadHistory">
+                <option value="">{{ t('ep.exam.history_via_all') }}</option>
+                <option value="manual">{{ t('ep.exam.finish_manual') }}</option>
+                <option value="timeout">{{ t('ep.exam.finish_timeout') }}</option>
+              </select>
+            </div>
+          </div>
+          <p class="section-note history-note">{{ t('ep.exam.history_desc') }}</p>
+          <div v-if="historyLoading" class="skeleton-rows">
+            <div class="skeleton"></div><div class="skeleton"></div>
+          </div>
+          <div v-else-if="history.length" class="list">
+            <button
+              v-for="item in history"
+              :key="item.session_id"
+              type="button"
+              class="list-row history-row"
+              @click="openHistory(item)"
+            >
+              <span class="list-main">
+                <span class="list-title">{{ item.profile_name || item.bank_name }}</span>
+                <span class="list-meta">
+                  <span>{{ formatHistoryDate(item.completed_at || item.created_at) }}</span>
+                  <span>{{ historyFinishReason(item) }}</span>
+                  <span>{{ t('ep.exam.history_answered', { answered: item.answered_count ?? 0, total: item.total_questions ?? 0 }) }}</span>
+                </span>
+              </span>
+              <span class="list-side history-side">
+                <span class="history-score mono">{{ item.score ?? '—' }}<em v-if="item.objective_full_score"> / {{ item.objective_full_score }}</em></span>
+                <span v-if="item.paper_full_score && item.paper_full_score !== item.objective_full_score" class="tiny dim" data-testid="history-paper-full">
+                  {{ t('ep.exam.paper_full', { score: item.paper_full_score }) }}
+                </span>
+                <span v-if="item.score_rate !== null && item.score_rate !== undefined" class="tiny dim">{{ item.score_rate }}%</span>
+                <LinearIcon name="arrow-right" :size="15" />
+              </span>
+            </button>
+          </div>
+          <div v-else class="empty" style="padding: 26px 0">
+            <div class="empty-desc">{{ t('ep.exam.history_empty') }}</div>
+          </div>
+        </section>
       </div>
 
       <aside class="exam-rail exam-center-rail">
@@ -201,7 +253,8 @@
           <input id="setup-total" v-model.number="setup.total" type="number" min="1" :max="setupMax" />
         </label>
         <label>{{ t('ep.exam.time') }}
-          <input id="setup-minutes" v-model.number="setup.minutes" type="number" min="1" max="600" />
+          <input id="setup-minutes" v-model.number="setup.minutes" type="number" min="0" max="600" />
+          <span class="hint">{{ t('ep.exam.untimed_hint') }}</span>
         </label>
         <label class="setup-check">
           <input v-model="setup.recordMistakes" type="checkbox" />
@@ -237,13 +290,29 @@
             <div class="stat-num">{{ bpTotal }}<span class="unit">{{ t('ep.practice.index') }}</span></div>
             <div class="stat-cap">{{ t('ep.exam.blueprint_total') }}</div>
           </div>
+          <div class="stat">
+            <div class="stat-num">{{ bpFullScore }}<span class="unit">{{ t('ep.exam.score') }}</span></div>
+            <div class="stat-cap">{{ t('ep.exam.objective_full') }}</div>
+          </div>
           <label class="field bp-negative">
             <span class="label">{{ t('ep.exam.blueprint_negative') }}</span>
             <input id="bp-negative" v-model.number="bpForm.negative_mark" class="input" type="number" min="0" max="5" step="0.5" />
           </label>
+          <label class="setup-check bp-floor">
+            <input v-model="bpForm.floor_zero" type="checkbox" />
+            <span>{{ t('ep.exam.floor_zero') }}</span>
+          </label>
+          <p class="hint bp-floor-hint">{{ t('ep.exam.floor_zero_hint') }}</p>
         </div>
 
         <div class="rule-label" style="margin: 20px 0 8px">{{ t('ep.exam.blueprint_chapters') }}</div>
+        <div v-if="bpForm.sections.length" class="bp-caption" aria-hidden="true">
+          <span>{{ t('ep.exam.section_type') }}</span>
+          <span>{{ t('ep.exam.section_count') }}</span>
+          <span>{{ t('ep.exam.section_points') }}</span>
+          <span>{{ t('ep.exam.section_difficulty') }}</span>
+          <span></span>
+        </div>
         <div v-if="bpForm.sections.length" class="bp-sections">
           <div v-for="(section, idx) in bpForm.sections" :key="idx" class="bp-section">
             <select v-model="section.type" class="select">
@@ -252,11 +321,21 @@
               <option value="JUDGE">{{ t('ep.question_types.judge') }}</option>
               <option value="ESSAY">{{ t('ep.question_types.essay') }}</option>
             </select>
-            <input v-model.number="section.count" class="input bp-count" type="number" min="0" :aria-label="t('ep.exam.section_count')" />
-            <select v-model="section.difficulty" class="select">
-              <option :value="null">{{ t('ep.exam.section_any') }}</option>
-              <option v-for="opt in difficultyOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
-            </select>
+            <label class="bp-num">
+              <span>{{ t('ep.exam.section_count') }}</span>
+              <input v-model.number="section.count" class="input bp-count" type="number" min="0" :aria-label="t('ep.exam.section_count')" />
+            </label>
+            <label class="bp-num">
+              <span>{{ t('ep.exam.section_points') }}</span>
+              <input v-model.number="section.points" class="input bp-points" type="number" min="0" max="100" step="0.5" :aria-label="t('ep.exam.section_points')" />
+            </label>
+            <label class="bp-num bp-diff">
+              <span>{{ t('ep.exam.section_difficulty') }}</span>
+              <select v-model="section.difficulty" class="select">
+                <option :value="null">{{ t('ep.exam.section_any') }}</option>
+                <option v-for="opt in difficultyOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</option>
+              </select>
+            </label>
             <button type="button" class="btn btn-sm btn-quiet" @click="removeSection(idx)">{{ t('ep.common.delete') }}</button>
           </div>
         </div>
@@ -309,12 +388,14 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppDialog from '../components/AppDialog.vue'
 import LinearIcon from '../components/LinearIcon.vue'
-import { useLocale } from '../composables/useLocale.js'
+import { useLocale, getCurrentLocale } from '../composables/useLocale.js'
+import { formatDateTime } from '../utils/datetime.js'
 import { useDirtyGuard } from '../composables/useDirtyGuard.js'
 import { useConfirm } from '../composables/useConfirm.js'
 import { listBanks } from '../api/banks'
-import { listProfiles, createProfile, getBlueprint, saveBlueprint, startExam } from '../api/exams'
+import { listProfiles, createProfile, getBlueprint, saveBlueprint, startExam, listExamHistory } from '../api/exams'
 import { listActiveSessions, abandonSession } from '../api/practice'
+import { blueprintSetupTotal } from '../domain/exam.js'
 
 const props = defineProps({ token: { type: String, required: true } })
 const emit = defineEmits(['mock-exam', 'resume-session'])
@@ -328,6 +409,10 @@ const activeSessions = ref([])
 const loading = ref(true)
 const loadError = ref(false)
 const notice = ref('')
+const history = ref([])
+const historyLoading = ref(true)
+const historyRange = ref('all')
+const historyVia = ref('')
 
 const showCreate = ref(false)
 const creating = ref(false)
@@ -339,7 +424,7 @@ const setupError = ref('')
 const setup = ref({ bankId: '', profileId: '', total: 50, minutes: 120, recordMistakes: true })
 
 const editingProfile = ref(null)
-const bpForm = ref({ negative_mark: 0, sections: [] })
+const bpForm = ref({ negative_mark: 0, floor_zero: false, sections: [] })
 const bpMeta = ref({})
 const bpError = ref('')
 const bpLoaded = ref(false)
@@ -361,18 +446,24 @@ const setupValid = computed(() => {
   const minutes = Number(setup.value.minutes)
   return !!setup.value.bankId
     && Number.isInteger(n) && n >= 1 && n <= setupMax.value
-    && Number.isInteger(minutes) && minutes >= 1 && minutes <= 600
+    && Number.isInteger(minutes) && minutes >= 0 && minutes <= 600
 })
 
 const bpTotal = computed(() => bpForm.value.sections.reduce((sum, s) => sum + (Number(s.count) || 0), 0))
+const bpFullScore = computed(() => bpForm.value.sections.reduce(
+  (sum, s) => sum + (Number(s.count) || 0) * (Number(s.points ?? 1) || 0),
+  0,
+))
 
 function blueprintSnapshot() {
   return JSON.stringify({
     negative_mark: Number(bpForm.value.negative_mark) || 0,
+    floor_zero: Boolean(bpForm.value.floor_zero),
     sections: bpForm.value.sections.map(section => ({
       name: section.name || '',
       type: section.type || 'SINGLE',
       count: Number(section.count) || 0,
+      points: Number(section.points ?? 1),
       difficulty: section.difficulty ?? null,
       chapter_id: section.chapter_id || '',
       tags: section.tags || '',
@@ -425,6 +516,32 @@ async function load() {
   loading.value = false
 }
 
+async function loadHistory() {
+  historyLoading.value = true
+  try {
+    const params = { range: historyRange.value }
+    if (historyVia.value) params.via = historyVia.value
+    history.value = await listExamHistory(props.token, params)
+  } catch (err) {
+    history.value = []
+    notice.value = err.detail || err.message
+  } finally {
+    historyLoading.value = false
+  }
+}
+
+function formatHistoryDate(value) {
+  return formatDateTime(value, getCurrentLocale())
+}
+
+function historyFinishReason(item) {
+  return item?.finish_reason === 'timeout' ? t('ep.exam.finish_timeout') : t('ep.exam.finish_manual')
+}
+
+function openHistory(item) {
+  router.push(`/exam/${item.session_id}`)
+}
+
 function openCreatePaper() {
   paperForm.value = { name: '', description: '' }
   showCreate.value = true
@@ -465,24 +582,40 @@ function openSetup(profile = null, bank = null) {
 
 function onSetupBankChange() {
   const bank = setupBank.value
+  const bp = setup.value.profileId ? blueprintOf(profiles.value.find(p => p.id === setup.value.profileId)) : null
+  setupError.value = ''
+  if (bp) {
+    syncBlueprintTotal(bp)
+    return
+  }
   if (bank) {
     const requested = Number(setup.value.total) || bank.question_count
     setup.value.total = Math.min(requested, bank.question_count, setupMax.value)
   }
-  setupError.value = ''
 }
 
 function onSetupProfileChange() {
   const profile = profiles.value.find(p => p.id === setup.value.profileId)
   const bp = blueprintOf(profile)
-  if (bp) setup.value.total = Math.min(blueprintTotalValue(bp), setupBank.value?.question_count || blueprintTotalValue(bp))
   setupError.value = ''
+  if (bp) syncBlueprintTotal(bp)
+}
+
+// The blueprint owns its total. Reducing it to the bank's size here would
+// silently change the paper's section mix and marks; if the bank cannot fill
+// it, say so and let the server's per-section check name the real shortfall.
+function syncBlueprintTotal(bp) {
+  const { total, shortfall } = blueprintSetupTotal(bp, setupBank.value?.question_count)
+  setup.value.total = total
+  if (shortfall) {
+    setupError.value = t('ep.exam.blueprint_short_bank', shortfall)
+  }
 }
 
 async function beginExam() {
   if (!setupValid.value) {
     const minutes = Number(setup.value.minutes)
-    setupError.value = Number.isInteger(minutes) && minutes >= 1 && minutes <= 600
+    setupError.value = Number.isInteger(minutes) && minutes >= 0 && minutes <= 600
       ? t('ep.exam.invalid_count', { max: setupMax.value })
       : t('ep.exam.invalid_time')
     return
@@ -522,12 +655,12 @@ async function openBlueprint(profile) {
   bpLoaded.value = false
   bpBaseline.value = ''
   bpMeta.value = {}
-  bpForm.value = { negative_mark: 0, sections: [] }
+  bpForm.value = { negative_mark: 0, floor_zero: false, sections: [] }
   try {
     const bp = await getBlueprint(props.token, profile.id)
     const data = bp?.blueprint || {}
     bpMeta.value = blueprintMetaOf(data)
-    bpForm.value = { negative_mark: Number(data.negative_mark) || 0, sections: blueprintSections(data) }
+    bpForm.value = { negative_mark: Number(data.negative_mark) || 0, floor_zero: Boolean(data.floor_zero), sections: blueprintSections(data) }
     bpLoaded.value = true
     bpBaseline.value = blueprintSnapshot()
   } catch (err) {
@@ -546,7 +679,7 @@ async function openBlueprint(profile) {
 }
 
 function blueprintMetaOf(blueprint) {
-  const { sections: _sections, negative_mark: _negative, ...meta } = blueprint || {}
+  const { sections: _sections, negative_mark: _negative, floor_zero: _floor, ...meta } = blueprint || {}
   return meta
 }
 
@@ -556,6 +689,7 @@ function blueprintSections(blueprint) {
     name: section.name || '',
     type: section.type || 'SINGLE',
     count: Number(section.count) || 0,
+    points: Number(section.points ?? 1),
     difficulty: section.difficulty ?? null,
     chapter_id: section.chapter_id || '',
     tags: section.tags || '',
@@ -563,7 +697,7 @@ function blueprintSections(blueprint) {
 }
 
 function addSection() {
-  bpForm.value.sections.push({ name: '', type: 'SINGLE', count: 10, difficulty: null, chapter_id: '', tags: '' })
+  bpForm.value.sections.push({ name: '', type: 'SINGLE', count: 10, points: 1, difficulty: null, chapter_id: '', tags: '' })
 }
 
 function removeSection(idx) {
@@ -587,11 +721,13 @@ async function saveBp() {
     await saveBlueprint(props.token, editingProfile.value.id, {
       ...bpMeta.value,
       negative_mark: Number(bpForm.value.negative_mark) || 0,
+      floor_zero: Boolean(bpForm.value.floor_zero),
       sections: bpForm.value.sections.map(s => ({
         ...s,
         name: String(s.name || '').trim() || typeName(s.type),
         type: s.type,
         count: Number(s.count) || 0,
+        points: Number(s.points ?? 1),
         difficulty: s.difficulty ?? null,
         chapter_id: s.chapter_id || '',
         tags: s.tags || '',
@@ -624,7 +760,10 @@ function saveFromBlueprintPrompt() {
   saveBp()
 }
 
-onMounted(load)
+onMounted(() => {
+  load()
+  loadHistory()
+})
 </script>
 
 <style scoped>
@@ -697,9 +836,30 @@ onMounted(load)
 .bp-total { display: flex; align-items: flex-end; justify-content: space-between; gap: 20px; border-top: 1px solid var(--line); padding-top: 12px; }
 .bp-negative { width: 140px; }
 .bp-sections { display: flex; flex-direction: column; }
-.bp-section { display: grid; grid-template-columns: minmax(0, 1fr) 76px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 7px 0; border-top: 1px solid var(--line); }
+.bp-caption {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px 84px minmax(0, 1fr) auto;
+  gap: 8px;
+  padding-bottom: 4px;
+  font-size: 11px;
+  letter-spacing: .04em;
+  color: var(--ink-3);
+}
+.bp-caption span:nth-child(n+2) { text-align: right; }
+.bp-section { display: grid; grid-template-columns: minmax(0, 1fr) 72px 84px minmax(0, 1fr) auto; gap: 8px; align-items: center; padding: 7px 0; border-top: 1px solid var(--line); }
 .bp-section:first-child { border-top: 0; }
-.bp-count { text-align: right; }
+.bp-count, .bp-points { text-align: right; }
+.bp-num { display: flex; flex-direction: column; min-width: 0; }
+.bp-num > span { display: none; }
+.bp-num .input { width: 100%; }
+.history-filters { display: flex; align-items: center; gap: 8px; }
+.history-note { margin: 6px 0 8px; }
+.history-row { width: 100%; text-align: left; background: none; border: 0; border-top: 1px solid var(--line); font: inherit; color: inherit; cursor: pointer; }
+.history-row:first-child { border-top: 0; }
+.history-row:hover { background: var(--surface-2, rgba(0, 0, 0, .025)); }
+.history-side { align-items: baseline; gap: 10px; }
+.history-score { font-size: 16px; color: var(--ink); }
+.history-score em { font-style: normal; font-size: 12px; color: var(--ink-3); }
 .setup-check { display: flex; flex-direction: row; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink-2); }
 .action-with-reason { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .action-reason { font-size: 12px; line-height: 1.5; color: var(--ink-3); }
@@ -742,7 +902,13 @@ onMounted(load)
 @media (max-width: 640px) {
   .paper-row { flex-wrap: wrap; }
   .paper-row .list-side { width: 100%; justify-content: flex-end; }
-  .bp-section { grid-template-columns: minmax(0, 1fr) 66px; }
-  .bp-section .select:nth-of-type(2) { grid-column: 2; }
+  .bp-section { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 10px 8px; }
+  .bp-section > select:first-of-type { grid-column: 1; }
+  .bp-section > .btn { grid-column: 2; grid-row: 1; justify-self: end; align-self: center; }
+  .bp-diff { grid-column: 1 / -1; }
+  .bp-num > span { display: block; font-size: 11px; letter-spacing: .04em; color: var(--ink-3); }
+  .bp-caption { display: none; }
+  :global(.app-dialog-panel.drawer) { max-height: 92dvh; }
+  .drawer-body { overflow-y: auto; max-height: calc(92dvh - 200px); padding-right: 2px; }
 }
 </style>

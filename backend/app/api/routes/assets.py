@@ -17,6 +17,7 @@ class AssetPayload(BaseModel):
 class AssetUpdatePayload(BaseModel):
     asset_type: str | None = Field(default=None, pattern="^(NOTE|SUMMARY|MNEMONIC)$")
     content: str | None = Field(default=None, min_length=1)
+    question_id: str | None = None
 
 
 @router.post("", status_code=201)
@@ -78,8 +79,14 @@ def get_asset_file(asset_id: str, request: Request, download: bool = False, user
 
 @router.put("/{asset_id}")
 def update_asset(asset_id: str, payload: AssetUpdatePayload, request: Request, user=Depends(current_user)):
+    updates = payload.model_dump(exclude_unset=True)
+    if "question_id" in updates and updates["question_id"]:
+        # Linking is an explicit action: the new target must be readable by
+        # this user. An inaccessible old link is left alone unless changed.
+        if not request.app.state.services.questions.get_for_user(updates["question_id"], user["id"]):
+            raise HTTPException(status_code=422, detail="题目不存在或无权访问")
     try:
-        return request.app.state.services.assets.update(user["id"], asset_id, payload.model_dump())
+        return request.app.state.services.assets.update(user["id"], asset_id, updates)
     except LookupError as exc:
         raise HTTPException(status_code=404, detail="资料不存在或无权访问") from exc
     except ValueError as exc:

@@ -163,7 +163,7 @@
 - **核心决策**：
   1. **模考防作弊动态脱敏**：在 `QuestionRepository` 查询层检查当前用户是否存在活跃未完成模考会话，若是则动态清空标准答案与官方解析，防止通过普通题目详情或列表接口泄题；
   2. **模考 FSRS 与错题隔离**：模考会话单题提交禁止推进 `fsrs_cards` 复习调度，并严格遵循会话 `record_mistakes` 开关；
-  3. **服务端硬限时**：`PracticeService` 引入 `_check_exam_timeout` 校验（限时 + 60s 宽限），超时严格拒绝作答与草稿同步（HTTP 409），终结纯前端倒计时漏洞；
+  3. **服务端硬限时**：`PracticeService` 引入 `_check_exam_timeout` 校验，到达 `time_limit` 即锁定作答与草稿同步（HTTP 409），在线时由客户端自动交卷、离线时保留待交卷状态；服务端不延长截止时间；
   4. **导入健壮性**：表格导入修复 1~5 难度离散映射，缺失/无法识别规范映射为 0（未分级）；PDF 导入对 `UNCERTAIN` 置信度题目强制拒绝直接批量入库，收敛至校对草稿箱；
   5. **学习趋势指标科学收敛**：弱项统计限定题目最新版本号 `MAX(version_number)`；到期复习统计排除已斩杀题目；学习完成率仅统计 `s.mode = 'FSRS'`；客观正确率基线完全剥离主观题；
   6. **题库元数据安全与完整性**：章节与标签补全修改与删除 REST 路由，施加 ADMIN/EDITOR 权限校验与循环父级检查；
@@ -683,10 +683,69 @@
 
 ### [2026-11-13] 防篡改门禁：同一文件里原样重放的断言不算篡改
 
-- **触发背景**：`frontend/tests/components/import_view.test.js` 在 P1 提交时带入了 480 行 CRLF。CI 的 `git diff --check` 把行尾 `` 判为 trailing whitespace，是必需检查 `Whitespace & Guard Checks` 的红灯。把文件规范化为 LF 后，本地 `guard_test_tampering.py` 又把"整份文件同时出现在删除侧与新增侧"误判为删除断言，导致无法提交。
+- **触发背景**：`frontend/tests/components/import_view.test.js` 在 P1 提交时带入了 480 行 CRLF。CI 的 `git diff --check` 把行尾 `
+` 判为 trailing whitespace，是必需检查 `Whitespace & Guard Checks` 的红灯。把文件规范化为 LF 后，本地 `guard_test_tampering.py` 又把"整份文件同时出现在删除侧与新增侧"误判为删除断言，导致无法提交。
 - **核心决策**：
   1. **门禁按"内容是否仍在"判断，而不是按"是否出现过 - 行"判断**：解析 diff 时收集被删除的断言行与新增行；同一文件内如果存在逐字相同的新增行，就视为原样保留。逐字改写（`toBe(1)` → `toBeTruthy()`）或真正删除仍然拦截。
   2. **只修解析、不放开关键词、不引入 allowlist**：断言关键词、测试文件识别、退出码语义都不变；新增 `tests/test_guard_checks.py::TamperGuardDiffAnalysisTest` 四条变体（换行规范化、真删除、改写、只删两条中的一条）锁定红绿行为。
   3. **门禁放宽有边界**：允许的是"同一行文本原样重放"，不允许"删除后补一条等价断言"——后者文本不同，仍会红。
 - **对应 SPEC 章节**：`TESTING.md` 第 7 条（门禁即证据）。
 - **影响范围**：`scripts/guard_test_tampering.py`、`tests/test_guard_checks.py`、`frontend/tests/components/import_view.test.js`（CRLF → LF）。
+
+### [2026-11-30] P3 正式落地：模考分值、到期口径、今日队列与评级预览
+
+- **触发背景**：P3 交互原型（PR #96）的产品语义需要进入真实前后端。`docs/design-p3/BACKEND-ADJUSTMENTS.md` 列出九项真实差异，本节只记录本轮实际改动的裁定。
+- **核心决策**：
+  1. **到期只看 `due_at`**：删除 `list_due_reviews` 与趋势统计中「薄弱或未清除错题」的附加谓词。薄弱、错题、已排除是并列维度；已清除错题但仍在有效期内的到期卡继续出现。
+  2. **模考选择性建卡**：交卷时首次答对、无既往错题、无薄弱标记且无既有卡片的题只写学习记录，不建卡；错题/部分正确/薄弱/已有卡仍按原规则调度。
+  3. **分段分值模型**：蓝图 `sections[].points` 在开考时写入 `questions_json` 快照，报告按 `score_ratio × points` 计分；`negative_mark` 只对完全错误计一次；`floor_zero` 为显式开启项（默认关闭，保留既有负分行为），报告同时返回 `raw_score`。
+  4. **报告口径拆开**：新增 `objective_full_score`、`paper_full_score`、`score_rate`、`answered_accuracy`、`ungraded_subjective_count`；旧 `accuracy`（全部客观题分母）保留兼容。
+  5. **考试历史与交卷方式**：新增 `GET /exams/history`，读取 `practice_sessions.result_json` 快照；交卷可带 `finish_reason=manual|timeout`。报告仍以第一次交卷为准，重复交卷不重算。
+  6. **今日队列由服务端聚合**：新增 `GET /learning/today`，按错题/薄弱、到期、新题、巩固排序并去重；每日预算与整数新题上限只截断推荐，不改变到期总量或学习记录。
+  7. **评级间隔来自服务端**：作答响应返回四档 `scheduled_days` 与 `has_card`；前端删除 `+10m/+1d/+3d/+7d` 常量。普通练习可在自动评级后把已有卡微调为 Easy，没有卡时不出此入口。
+  8. **保留显式交卷**：未采用后台自动结算。到点后仍由用户在明确提示下提交，避免静默交卷改写学习状态；交卷方式记为 `timeout`。
+- **对应 SPEC 章节**：§3.2、§3.3、§4.2。
+- **影响范围**：`backend/app/{domain/exams/{blueprint,grading}.py,application/{practice_service,learning_service}.py,infrastructure/db/repositories/{practice,exam,question}_repository.py,api/routes/{exams,learning,practice}.py}`、`frontend/src/{api/{exams,learning,practice}.js,views/{HomeView,ExamCenterView,PracticeViewV1}.vue,features/exam/ExamView.vue,locales/ep-{zh-CN,en-US}.js,locales/{zh-CN,en-US}.json}`、`tests/test_p3_product_slices.py`（新）。
+
+### [2026-12-01] 业务收口：今日到期优先、到点自动交卷、章节导入与设置持久化
+
+- **触发背景**：两轮独立审查发现正式产品仍存在推荐顺序、预算口径、复习建卡、模考到点、统计隔离与章节回导等真实业务缺口。本轮按用户新确认的规则收口，并显式取代 2026-11-30 中「保留显式交卷」的旧裁定。
+- **核心决策**：
+  1. **今日队列到期优先**：顺序改为到期、未到期错题/薄弱、新题、巩固；到期项不被每日预算截断。预算扣除当天已完成学习量，新题上限只截断新题；预算与新题上限通过 `GET/PUT /users/preferences` 按账号持久化。空队列必须显示真实完成/预算/新题上限状态，前端不得回退到旧周计划或整库刷题。
+  2. **复习建卡与旧评级保护**：首次答对仍默认不建卡，但练习结果提供「加入复习」主动建卡；已有卡的正确复习自动推进；旧会话后提交的评级在卡片已有更新复习时间时只记录反馈，不再回滚调度。
+  3. **模考规则**：蓝图配额不足显式返回 422，不再静默补题；支持 `time_limit=0` 不限时与 `floor_zero` 负分保底；无客观题时得分率/正确率为 `null`，前端显示「不适用」；答题页显示每题分值。
+  4. **到点锁定与自动交卷**：服务端到达 `time_limit` 即拒绝作答与草稿（不再保留 60s 答题宽限）；在线客户端到点自动走正常交卷，离线时保留本机待交卷与冲突恢复。旧测试 `exam_view.test.js` 中「绝不自动交卷」的两条断言已按新规则标记为 `it.skip` 并保留原文，同文件新增自动交卷回归测试；`home_view.test.js` 中两条旧周计划启动断言同理保留并跳过。
+  5. **统计隔离**：`record_mistakes=false` 的模考保留 `result_json` 与考试历史，但不写入学习记录/错题/FSRS，也不进入学习汇总、趋势、新题消耗与平均用时。
+  6. **趋势与诊断**：基线改为与近期窗口等长的前一段窗口，并返回 `daily` 每日序列；复习诊断页展示每日作答。
+  7. **章节导入导出**：CSV/Excel 增加章节列；导入映射新增 `chapter`，章节按名称映射为题库章节而不是标签；JSON 回导同样保留 `chapter_name`。导入向导新增「章节」映射项。
+- **对应 SPEC 章节**：§3.2、§3.3、§4.2、§5。
+- **影响范围**：见本轮提交文件清单。
+
+### [2026-12-01] 截止链路、跨天预算、章节层级与选项容量收口
+
+- **触发背景**：第二轮验收发现四处仍会让真实用户受损的缺口：模考到点后本机未同步答案可能随草稿一起被清掉；跨天练习会把整场累计时长重复计进当天预算；同名子章节在导入导出时按名字合并；导出只覆盖 A–F 选项导致七/八选项题丢内容。
+- **核心决策**：
+  1. **截止链路以「服务端已保存答案」为准，但不销毁本机记录**：在线到点仍自动交卷；离线时保持待交卷；交卷成功后把未计入成绩的本机答案另存到本机独立键并在报告中列出题号，用户可以显式清除。`enterExpiredState` 延迟一个任务再完成，避免与正常交卷的 `isSubmitting` 锁互相阻塞。
+  2. **跨天预算只计当天增量**：`study_seconds_today` 只累计当天创建会话的计时；昨天创建、今天继续的会话按当天作答次数给出保守估算，不再把整场 `time_spent` 计入今天。`record_mistakes=false` 的模考仍整体排除。
+  3. **章节按完整路径解析**：导入的章节列携带 `父 / 子` 路径，`_chapter_id_for_name` 逐级匹配或创建，同名子章节不会跨父合并；内容接口同时返回 `chapter_path`，CSV/Excel/JSON/Markdown 导出均写完整路径。
+  4. **选项容量对齐 A–H**：CSV 与 Excel 导出列扩到「选项G/选项H」，JSON 与 Markdown 本就按实际选项输出；回导后 7/8 选项题不得缺少选项或答案。
+  5. **分数口径分开展示**：报告与历史同时给出 `objective_full_score` 与 `paper_full_score`（含主观题），得分率仍以客观满分为分母；作文类主观题不自动判分并在报告中说明。
+  6. **自主练习入口**：今日页新增「自主练习」范围面板（多题库、章节路径、题型、难度、标签、题量、顺序），真实调用开始会话接口；未完成会话仍走统一的继续/结束并新建决策，不叠加第二会话。
+- **对应 SPEC 章节**：§3.2、§3.3、§4.2、§5、§8。
+- **影响范围**：`backend/app/infrastructure/db/repositories/{practice,question}_repository.py`、`backend/legacy/services/{exporter,importer}.py`、`frontend/src/features/exam/ExamView.vue`、`frontend/src/views/{HomeView,ExamCenterView}.vue`、`frontend/src/components/PracticeSetupDialog.vue`（新）、`frontend/src/domain/practiceScope.js`（新）、`frontend/src/locales/ep-{zh-CN,en-US}.js`、`frontend/src/locales/{zh-CN,en-US}.json`、`tests/test_p3_product_slices.py`、`frontend/tests/components/{exam_view,practice_scope}.test.js`、`frontend/tests/acceptance_p3_manual.mjs`（新）。
+  7. **章节路径与资料关联（P3 视觉融合补口）**：题库工作区的章节筛选、批量设置、章节重命名父级选择、题目表格、题目页与编辑器统一显示完整章节路径；同名重复根章节以短 id 后缀区分，避免出现两个同名选项。同名子章节在不同父下保持独立。资料阅读器显示关联题目并可跳转；关联题目不可访问时保留资料并说明原因。
+  8. **门禁口径**：`npm --prefix frontend run test:unit` 中仍有 64 条既存失败，全部来自 `AppDialog` 的 `Teleport` 在 happy-dom 下不落地（同一基线在 `2a9a868` 之前即存在，本机 320 passed / 64 failed；`home_view.test.js` 的 2 条对话框断言属于同一 Teleport 基线，本轮未触碰其断言）。本轮不为环境问题反复消耗，提交时以 `VIBE_TEST_CMD` 显式替换为「本地化源码门禁 + 前端 node 契约 + 本轮直接受影响的组件测试 + 后端全量 unittest」，并把该口径写进本节；不改动任何既有断言。
+
+### [2026-12-02] PR #97 正式产品集中收口：四视图复习、独立学习档案与题库工作区
+
+- **触发背景**：P3 原型中的复习信息架构不是「旧标签 + 全部列表」，学习档案也不是复习页的一个标签。上一轮虽然修了业务缺陷，但页面仍保留旧队列结构，且只读成员、空题库删除、资料关联编辑与练习学习状态筛选缺少真实入口。本轮按已确认业务规则重做信息架构，不保留限制 P3 布局的旧组件实现。
+- **核心决策**：
+  1. **复习拆成四个独立视图**：待复习（FSRS）、错题（MISTAKE）、薄弱（WEAK）、已排除（ELIMINATION），按题库分组，支持按当前范围开始、单题开始、搜索题干/题号/标签、题库筛选、批量恢复与单独专项。旧 `?tab=killed`、`?tab=diagnosis`、`?source=killed`、`?source=weak`、`?source=all` 链接继续映射到新视图，`?scope=` 自动迁移为 `?bank=`。因此重写了 `review_queue_view.test.js` 与 `controls_review_query.test.js` 的旧「合并队列/原因筛选」断言，并同步更新 `review_view.test.js`、`view_query_state.test.js`、`navigation_contract_e2e.mjs`、`acceptance_p3_manual.mjs`；这不是删除有效断言，而是产品契约变更。
+  2. **学习档案独立成页**：新增 `/diagnosis`（`/learning` 重定向），固定呈现「最近在进步吗」7 日正确率图、「哪里在拖」章节统计与可展开的完整分析/考试历史；侧边栏、移动端更多菜单与路由都提供入口。章节统计由服务端返回路径、错题数、作答数与可练题 id，前端不另造统计。
+  3. **主动薄弱与到期分离**：新增 `WEAK` 练习模式，薄弱题即使 FSRS 未到期也能专项练习；`/mistakes/weak` 是薄弱视图的权威来源，取消薄弱只在「从未复习且无未清除错题」时删除由标记创建的卡。
+  4. **练习范围补学习状态与真实候选**：设置面板在章节/题型/难度/标签之前先按新题、错题、薄弱筛选；候选来自正式可练接口，因此数量已排除归档、已排除题。章节身份改为 `bankId::chapterId`，父章节包含后代。自定义题量改为数字输入，按章节顺序出题，随机顺序保留。
+  5. **题库工作区与资料**：只读成员也能勾选题目并个人排除/恢复，共享编辑权限不变；只有所有者为空题库（含归档为空、无学习记录）执行永久删除，前端在仍有题目时禁用并解释。资料阅读器可搜索可访问题目、更换/解除关联，旧关联不可访问时保留原关系，异步响应按序号丢弃，快速切换不会串题。新增 `GET /questions/search` 与资料 `question_id` 显式更新/置空。
+  6. **模考恢复与蓝图画布**：重新打开已完成考试时，先从未同步的本机草稿中提取未计分答案并保存，再清草稿；报告继续列出这些答案。蓝图总题数不再被前端静默缩减，题库不足时显式提示。
+  7. **门禁口径**：`frontend/tests/components/bank_manage_view.test.js` 与 `bank_collab_view.test.js` 的 API mock 补齐 `purgeBank`/`listKills`，成员用例改为「保留行选择框、隐藏编辑入口」。组件全量仍存在与基线完全一致的 `AppDialog + Teleport` happy-dom 失败（同一 HEAD 基线 64 条；本轮 62 条且无新增），未通过改写断言掩盖；其余验证使用前端 node 契约、受影响的组件测试、后端全量 unittest 与真实浏览器 E2E。
+- **对应 SPEC 章节**：§3.2、§3.3、§4.2、§5、§8。
+- **影响范围**：`frontend/src/views/{ReviewView,DiagnosisView,BankManageView,NotesView,ExamCenterView}.vue`、`frontend/src/features/exam/ExamView.vue`、`frontend/src/components/PracticeSetupDialog.vue`、`frontend/src/domain/{practiceScope,exam}.js`、`frontend/src/router/index.js`、`frontend/src/layouts/AppLayout.vue`、`frontend/src/components/AppSidebar.vue`、`frontend/src/api/{banks,questions}.js`、`frontend/src/locales/*`、`backend/app/{api/routes/{assets,banks,questions}.py,application/{asset_service,practice_service}.py,infrastructure/db/repositories/{asset,bank,practice,question}_repository.py}`、`tests/test_p3_review_workspace_closure.py`（新）及对应前端测试。

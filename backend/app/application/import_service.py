@@ -264,7 +264,19 @@ class ImportService:
             raise LookupError("bank not found")
         job = self._begin(user_id, bank_id, fmt)
         try:
-            items = self._parse(fmt, content)
+            items = None
+            if fmt == "csv":
+                # Prefer the spreadsheet mapping (which understands 章节) over
+                # the legacy free-text CSV parser.
+                try:
+                    headers, rows = read_csv_rows(content)
+                    analysis = analyze_spreadsheet_structure(headers, rows)
+                    if analysis["mapping"].get("stem") is not None and analysis["mapping"].get("answer") is not None:
+                        items = parse_rows_with_mapping(rows, analysis["mapping"]) or None
+                except Exception:
+                    items = None
+            if not items:
+                items = self._parse(fmt, content)
             duplicates = self._find_duplicates(user_id, bank_id, items)
         except ValueError as exc:
             self._finish(user_id, job, "PRECHECK_FAILED", reason=str(exc))

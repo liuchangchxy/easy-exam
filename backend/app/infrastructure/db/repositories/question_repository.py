@@ -1,5 +1,6 @@
 from datetime import datetime, timezone
 import json
+import re
 import sqlite3
 import uuid
 from typing import Any, Dict, List
@@ -157,6 +158,11 @@ class QuestionRepository:
                 payload.get("answer", ""),
             )
             payload = {**payload, "type": norm_type, "answer": norm_ans, "options": norm_opts}
+            if payload.get("chapter_name") and not payload.get("chapter_id"):
+                payload = {
+                    **payload,
+                    "chapter_id": self._chapter_id_for_name(conn, bank_id, payload["chapter_name"]),
+                }
             if op == "merge":
                 target_qid = op_info["question_id"]
                 if target_qid in active_exam_qids:
@@ -292,6 +298,51 @@ class QuestionRepository:
             "INSERT INTO chapters(id, bank_id, name) VALUES (?, ?, ?)",
             (chapter_id, target_bank_id, source[0]),
         )
+        return chapter_id
+
+    def _chapter_id_for_name(self, conn, bank_id: str, name: str) -> str | None:
+        """Resolve an imported chapter path inside the target bank.
+
+        Import files carry a chapter *path* (``父章节 / 子章节`` or ``父章节 > 子章节``).
+        Matching the full parent chain keeps same-named children under different
+        parents apart, and creates missing levels on first use. A bare name still
+        resolves to a top-level chapter for older exports.
+        """
+        clean = str(name or "").strip()
+        if not clean:
+            return None
+        parts = [part.strip() for part in re.split(r"\s*(?:/|>|＞|::)\s*", clean) if part.strip()]
+        if parts and parts[0] == clean:
+            parts = [clean]
+        parent_id = None
+        chapter_id = None
+        for part in parts:
+            if parent_id is None:
+                existing = conn.execute(
+                    "SELECT id FROM chapters WHERE bank_id = ? AND parent_id IS NULL AND name = ? "
+                    "ORDER BY sort_order ASC, rowid ASC LIMIT 1",
+                    (bank_id, part),
+                ).fetchone()
+            else:
+                existing = conn.execute(
+                    "SELECT id FROM chapters WHERE bank_id = ? AND parent_id = ? AND name = ? "
+                    "ORDER BY sort_order ASC, rowid ASC LIMIT 1",
+                    (bank_id, parent_id, part),
+                ).fetchone()
+            if existing:
+                chapter_id = existing[0]
+            else:
+                chapter_id = str(uuid.uuid4())
+                order_row = conn.execute(
+                    "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM chapters WHERE bank_id = ? AND "
+                    "((parent_id IS NULL AND ? IS NULL) OR parent_id = ?)",
+                    (bank_id, parent_id, parent_id),
+                ).fetchone()
+                conn.execute(
+                    "INSERT INTO chapters(id, bank_id, parent_id, name, sort_order) VALUES (?, ?, ?, ?, ?)",
+                    (chapter_id, bank_id, parent_id, part, int(order_row[0] if order_row else 1)),
+                )
+            parent_id = chapter_id
         return chapter_id
 
     def _copy_latest_on_conn(self, conn, user_id: str, target_bank_id: str, source: dict) -> str:
@@ -663,6 +714,45 @@ class QuestionRepository:
                 result.append(question)
         return result
 
+    def search_for_user(self, user_id: str, query: str, limit: int = 20) -> List[dict]:
+        """Search questions this user can access, for linking a note.
+
+        Matches the stem, the question id/code or any tag. Only current
+        versions and banks the user is still a member of are returned.
+        """
+        needle = f"%{str(query or '').strip()}%"
+        limit = max(1, min(int(limit or 20), 50))
+        with transaction(self.db_path) as conn:
+            rows = conn.execute(
+                """SELECT q.id, i.bank_id, b.name AS bank_name, qv.stem, qv.type,
+                          qv.tags_json, qv.chapter_id
+                   FROM questions q
+                   JOIN question_versions qv ON qv.question_id = q.id
+                   JOIN bank_question_items i ON i.question_id = q.id
+                   JOIN question_banks b ON b.id = i.bank_id
+                   JOIN question_bank_members m ON m.bank_id = i.bank_id AND m.user_id = ?
+                   WHERE q.is_deleted = 0
+                     AND qv.version_number = (
+                       SELECT MAX(version_number) FROM question_versions WHERE question_id = q.id
+                     )
+                     AND (qv.stem LIKE ? OR q.id LIKE ? OR qv.tags_json LIKE ?)
+                   ORDER BY q.created_at DESC, q.rowid DESC
+                   LIMIT ?""",
+                (user_id, needle, needle, needle, limit),
+            ).fetchall()
+            results = []
+            seen = set()
+            for row in rows:
+                item = dict(row)
+                # A question reachable through more than one bank must still be
+                # one link target in the note editor.
+                if item["id"] in seen:
+                    continue
+                seen.add(item["id"])
+                item["tags"] = json.loads(item.pop("tags_json", "[]") or "[]")
+                results.append(item)
+            return results
+
     def list_for_bank(self, bank_id: str, user_id: str) -> List[dict]:
         with transaction(self.db_path) as conn:
             rows = conn.execute(
@@ -679,13 +769,57 @@ class QuestionRepository:
                    ) AND k.question_id IS NULL ORDER BY q.created_at ASC, q.rowid ASC""",
                 (user_id, user_id, bank_id),
             ).fetchall()
+            # Personal study state for the practice setup filters. These are
+            # flags, not one exclusive bucket: a question can be a mistake and
+            # be flagged weak at the same time.
+            attempted = {
+                row[0] for row in conn.execute(
+                    "SELECT DISTINCT question_id FROM answer_attempts WHERE user_id = ?",
+                    (user_id,),
+                ).fetchall()
+            }
+            mistakes = {
+                row[0] for row in conn.execute(
+                    "SELECT question_id FROM mistake_records WHERE user_id = ? AND is_cleared = 0",
+                    (user_id,),
+                ).fetchall()
+            }
+            weak = {
+                row[0] for row in conn.execute(
+                    "SELECT question_id FROM weak_question_flags WHERE user_id = ?",
+                    (user_id,),
+                ).fetchall()
+            }
+            due = {
+                row[0] for row in conn.execute(
+                    """SELECT question_id FROM fsrs_cards
+                       WHERE user_id = ?
+                         AND datetime(replace(due_at, 'T', ' ')) <= CURRENT_TIMESTAMP""",
+                    (user_id,),
+                ).fetchall()
+            }
             result = []
             active_qids = self._get_active_exam_question_ids(conn, user_id)
             for row in rows:
                 item = dict(row)
                 item["options"] = json.loads(item.pop("options_json"))
                 item["tags"] = json.loads(item.pop("tags_json"))
-                if item["id"] in active_qids:
+                qid = item["id"]
+                item["is_new"] = qid not in attempted
+                item["is_mistake"] = qid in mistakes
+                item["is_weak"] = qid in weak
+                item["is_due"] = qid in due
+                if item["is_weak"]:
+                    item["study_state"] = "WEAK"
+                elif item["is_mistake"]:
+                    item["study_state"] = "MISTAKE"
+                elif item["is_new"]:
+                    item["study_state"] = "NEW"
+                elif item["is_due"]:
+                    item["study_state"] = "DUE"
+                else:
+                    item["study_state"] = "REVIEWED"
+                if qid in active_qids:
                     item["answer"] = ""
                     item["explanation"] = ""
                 result.append(item)
@@ -699,16 +833,33 @@ class QuestionRepository:
                 f"""SELECT q.id, q.is_deleted, q.archived_at, q.created_at, q.updated_at,
                           qv.id AS version_id, qv.version_number, qv.type,
                           qv.stem, qv.options_json, qv.answer, qv.explanation,
-                          qv.difficulty, qv.tags_json, qv.chapter_id, i.bank_id
+                          qv.difficulty, qv.tags_json, qv.chapter_id, c.name AS chapter_name, i.bank_id
                    FROM bank_question_items i
                    JOIN questions q ON q.id = i.question_id
                    JOIN question_versions qv ON qv.question_id = q.id
+                   LEFT JOIN chapters c ON c.id = qv.chapter_id
                    JOIN question_bank_members m ON m.bank_id = i.bank_id AND m.user_id = ?
                    WHERE i.bank_id = ? {archive_clause} AND qv.version_number = (
                      SELECT MAX(version_number) FROM question_versions WHERE question_id = q.id
                    ) ORDER BY q.created_at ASC, q.rowid ASC""",
                 (user_id, bank_id),
             ).fetchall()
+            chapter_rows = conn.execute(
+                "SELECT id, parent_id, name FROM chapters WHERE bank_id = ?",
+                (bank_id,),
+            ).fetchall()
+            chapter_by_id = {row["id"]: dict(row) for row in chapter_rows}
+
+            def chapter_path(chapter_id: str | None) -> str:
+                parts: list[str] = []
+                seen: set[str] = set()
+                current = chapter_by_id.get(chapter_id) if chapter_id else None
+                while current and current["id"] not in seen:
+                    seen.add(current["id"])
+                    parts.append(str(current["name"]))
+                    current = chapter_by_id.get(current.get("parent_id"))
+                return " / ".join(reversed(parts))
+
             result = []
             active_qids = self._get_active_exam_question_ids(conn, user_id)
             global_active_qids = self._get_active_exam_question_ids(conn)
@@ -738,6 +889,7 @@ class QuestionRepository:
                 item["options"] = json.loads(item.pop("options_json"))
                 snapshot_tags = json.loads(item.pop("tags_json") or "[]")
                 item["tags"] = tag_links.get(item["version_id"], []) if has_links else snapshot_tags
+                item["chapter_path"] = chapter_path(item.get("chapter_id")) or (item.get("chapter_name") or "")
                 item["archived"] = bool(item.pop("is_deleted"))
                 if item["id"] in active_qids:
                     item["answer"] = ""

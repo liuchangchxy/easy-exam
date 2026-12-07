@@ -25,3 +25,8 @@ export const saveBlueprint = (token, profileId, blueprint) => request(`/exams/pr
 export const getBlueprint = (token, profileId) => request(`/exams/profiles/${profileId}/blueprint`, {
   headers: authHeaders(token),
 })
+
+export const listExamHistory = (token, params = {}) => {
+  const query = new URLSearchParams(params).toString()
+  return request(`/exams/history${query ? `?${query}` : ''}`, { headers: authHeaders(token) })
+}
