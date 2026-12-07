@@ -212,15 +212,15 @@
           <input id="edit-answer" v-model.trim="answer" type="text" class="input" :disabled="readOnly || saving" />
         </label>
 
-        <div v-if="regradeAvailable" class="regrade-choice notice">
+        <div v-if="learningRefreshAvailable" class="regrade-choice notice">
           <div class="regrade-head">{{ t('bank_manage.regrade_title') }}</div>
           <label class="check-row">
-            <input v-model="regradeHistory" type="checkbox" :disabled="readOnly || saving" />
+            <input v-model="refreshStateEnabled" type="checkbox" class="refresh-learning-state" :disabled="readOnly || saving" />
             <span>{{ t('bank_manage.regrade_offer') }}</span>
           </label>
-          <p class="hint">{{ regradeHistory ? t('bank_manage.regrade_warning') : t('bank_manage.regrade_hint') }}</p>
-          <label v-if="regradeHistory" class="check-row">
-            <input v-model="regradeFsrs" type="checkbox" :disabled="readOnly || saving" />
+          <p class="hint">{{ t('bank_manage.regrade_hint') }}</p>
+          <label v-if="refreshStateEnabled" class="check-row">
+            <input v-model="refreshFsrs" type="checkbox" :disabled="readOnly || saving" />
             <span>{{ t('bank_manage.regrade_fsrs') }}</span>
           </label>
         </div>
@@ -271,10 +271,11 @@
 import { ref, computed, watch } from 'vue'
 import AppDialog from './AppDialog.vue'
 import LinearIcon from './LinearIcon.vue'
-import { updateQuestion, getQuestion, getQuestionConflict, listQuestionVersions, deleteQuestionVersion } from '../api/questions'
+import { updateQuestion, getQuestion, getQuestionConflict, listQuestionVersions, deleteQuestionVersion, refreshLearningState } from '../api/questions'
 import { useLocale } from '../composables/useLocale'
 import { useDirtyGuard } from '../composables/useDirtyGuard'
 import { useConfirm } from '../composables/useConfirm'
+import { useToast } from '../composables/useToast'
 import {
   validateQuestionEdit,
   sanitizeAnswerOnOptionRemove,
@@ -309,6 +310,7 @@ const emit = defineEmits(['close', 'saved', 'conflict', 'reloaded'])
 
 const { t } = useLocale()
 const { confirm: confirmAction } = useConfirm()
+const toast = useToast()
 
 const stem = ref('')
 const type = ref('SINGLE')
@@ -323,8 +325,8 @@ const errorMsg = ref('')
 const isConflict = ref(false)
 const baseVersion = ref(1)
 const original = ref({ type: 'SINGLE', answer: '' })
-const regradeHistory = ref(false)
-const regradeFsrs = ref(true)
+const refreshStateEnabled = ref(false)
+const refreshFsrs = ref(false)
 const showVersionHistory = ref(false)
 const versions = ref([])
 const versionsLoading = ref(false)
@@ -337,7 +339,7 @@ const isChoiceType = computed(() => {
   return ['SINGLE', 'MULTI', 'JUDGE'].includes(type.value)
 })
 
-const regradeAvailable = computed(() => {
+const learningRefreshAvailable = computed(() => {
   if (props.readOnly) return false
   return shouldOfferRegrade(original.value, { type: type.value, answer: answer.value })
 })
@@ -420,8 +422,8 @@ watch(
       tagsInput.value = Array.isArray(q.tags) ? q.tags.join(', ') : ''
       baseVersion.value = q.version_number || 1
       original.value = { type: q.type || 'SINGLE', answer: q.answer || '' }
-      regradeHistory.value = false
-      regradeFsrs.value = true
+      refreshStateEnabled.value = false
+      refreshFsrs.value = false
       showVersionHistory.value = false
       versions.value = []
       versionPreview.value = null
@@ -549,7 +551,8 @@ async function handleReloadLatest() {
       }
       tagsInput.value = Array.isArray(latestQ.tags) ? latestQ.tags.join(', ') : ''
       original.value = { type: latestQ.type || 'SINGLE', answer: latestQ.answer || '' }
-      regradeHistory.value = false
+      refreshStateEnabled.value = false
+      refreshFsrs.value = false
       versions.value = []
       versionPreview.value = null
       isConflict.value = false
@@ -625,7 +628,6 @@ function buildPayload({ allowStaleBranch = false, rejectStale = true } = {}) {
   const parsedTags = tagsInput.value
     ? tagsInput.value.split(/[,，\s]+/).map(tag => tag.trim()).filter(Boolean)
     : []
-  const regrade = regradeAvailable.value && regradeHistory.value
   return {
     stem: stem.value.trim(),
     type: type.value,
@@ -636,8 +638,6 @@ function buildPayload({ allowStaleBranch = false, rejectStale = true } = {}) {
     tags: parsedTags,
     chapter_id: chapterId.value ? chapterId.value : null,
     base_version_number: baseVersion.value,
-    regrade_history: regrade,
-    apply_fsrs: regrade ? regradeFsrs.value : true,
     allow_stale_branch: allowStaleBranch,
     reject_stale: rejectStale,
   }
@@ -648,6 +648,25 @@ async function submitPayload(options = {}) {
   errorMsg.value = ''
   try {
     const updated = await updateQuestion(props.token, props.question.id, buildPayload(options))
+    // The edit itself only creates a version. Historical attempts and their
+    // adjudications are refreshed by a separate, explicit request.
+    let learningRefresh = null
+    if (refreshStateEnabled.value && learningRefreshAvailable.value) {
+      try {
+        learningRefresh = await refreshLearningState(
+          props.token,
+          props.question.id,
+          { apply_fsrs: refreshFsrs.value },
+        )
+        if (learningRefresh?.fsrs_replayed === false && learningRefresh?.fsrs_refused_reason) {
+          toast.success(t('bank_manage.regrade_fsrs_refused'))
+        }
+      } catch (refreshErr) {
+        toast.error(t('bank_manage.regrade_refresh_failed', {
+          error: refreshErr?.detail?.message || refreshErr?.detail || refreshErr?.message || 'Request failed',
+        }))
+      }
+    }
     let conflictInfo = null
     try {
       const confRes = await getQuestionConflict(props.token, props.question.id)
@@ -657,7 +676,9 @@ async function submitPayload(options = {}) {
     } catch {
       // Non-blocking conflict lookup
     }
-    emit('saved', conflictInfo ? { ...updated, conflict: conflictInfo } : updated)
+    const payload = conflictInfo ? { ...updated, conflict: conflictInfo } : updated
+    if (learningRefresh) payload.learning_refresh = learningRefresh
+    emit('saved', payload)
     emit('close')
   } catch (err) {
     if (err?.status === 409 || err?.detail?.error === 'version_conflict') {

@@ -1,13 +1,16 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { mount, flushPromises } from '@vue/test-utils'
 import QuestionEditModal from '../../src/components/QuestionEditModal.vue'
-import { updateQuestion, getQuestion, getQuestionConflict, listQuestionVersions } from '../../src/api/questions'
+import { updateQuestion, getQuestion, getQuestionConflict, listQuestionVersions, refreshLearningState } from '../../src/api/questions'
+import { useToast } from '../../src/composables/useToast'
+import { setLocale } from '../../src/composables/useLocale.js'
 
 vi.mock('../../src/api/questions', () => ({
   updateQuestion: vi.fn(),
   getQuestion: vi.fn(),
   getQuestionConflict: vi.fn(),
   listQuestionVersions: vi.fn(),
+  refreshLearningState: vi.fn(),
 }))
 
 function makeQuestion(overrides = {}) {
@@ -57,6 +60,9 @@ describe('QuestionEditModal', () => {
     vi.clearAllMocks()
     getQuestionConflict.mockResolvedValue({ has_conflict: false, conflict: null })
     listQuestionVersions.mockResolvedValue([])
+    refreshLearningState.mockResolvedValue(null)
+    useToast().clear()
+    setLocale('en-US')
   })
 
   afterEach(() => {
@@ -141,7 +147,7 @@ describe('QuestionEditModal', () => {
     expect(notice.text()).toContain('answers and explanations appear after submission')
   })
 
-  it('asks about re-grading only when the answer changes and sends the choice', async () => {
+  it('offers to update current learning state only when the answer changes, default off', async () => {
     updateQuestion.mockResolvedValue(makeQuestion({ version_number: 2, answer: 'B' }))
     wrapper = mountModal()
 
@@ -150,18 +156,29 @@ describe('QuestionEditModal', () => {
     await wrapper.find('#edit-answer').setValue('B')
     expect(wrapper.find('.regrade-choice').exists()).toBe(true)
     expect(wrapper.find('.regrade-choice .check-row input').element.checked).toBe(false)
+    expect(wrapper.find('.regrade-choice').text()).toContain('Update current learning state for the new answer')
+    expect(wrapper.find('.regrade-choice').text()).toContain('Past scores and original judgements do not change')
 
     await wrapper.find('#edit-stem').setValue('Edited stem')
     await wrapper.find('form').trigger('submit')
     await flushPromises()
 
     const payload = updateQuestion.mock.calls[0][2]
-    expect(payload.regrade_history).toBe(false)
+    expect(payload.regrade_history).toBeUndefined()
+    expect(payload.apply_fsrs).toBeUndefined()
     expect(payload.answer).toBe('B')
+    expect(refreshLearningState).not.toHaveBeenCalled()
   })
 
-  it('sends regrade_history when the user opts in', async () => {
+  it('refreshes current learning state as a separate request when the user opts in', async () => {
     updateQuestion.mockResolvedValue(makeQuestion({ version_number: 2, answer: 'B' }))
+    refreshLearningState.mockResolvedValue({
+      evaluated_attempts: 1,
+      changed_adjudications: 1,
+      wrong_state_changed: true,
+      fsrs_replayed: true,
+      fsrs_refused_reason: null,
+    })
     wrapper = mountModal()
 
     await wrapper.find('#edit-answer').setValue('B')
@@ -169,9 +186,55 @@ describe('QuestionEditModal', () => {
     await wrapper.find('form').trigger('submit')
     await flushPromises()
 
-    const payload = updateQuestion.mock.calls[0][2]
-    expect(payload.regrade_history).toBe(true)
-    expect(payload.apply_fsrs).toBe(true)
+    // The edit request itself never carries the refresh flag.
+    expect(updateQuestion.mock.calls[0][2].regrade_history).toBeUndefined()
+    expect(refreshLearningState).toHaveBeenCalledTimes(1)
+    expect(refreshLearningState.mock.calls[0][1]).toBe('q1')
+    expect(refreshLearningState.mock.calls[0][2]).toEqual({ apply_fsrs: false })
+  })
+
+  it('recomputes the review schedule only when the nested option is enabled', async () => {
+    updateQuestion.mockResolvedValue(makeQuestion({ version_number: 2, answer: 'B' }))
+    refreshLearningState.mockResolvedValue({
+      evaluated_attempts: 1,
+      changed_adjudications: 1,
+      wrong_state_changed: true,
+      fsrs_replayed: true,
+      fsrs_refused_reason: null,
+    })
+    wrapper = mountModal()
+
+    await wrapper.find('#edit-answer').setValue('B')
+    await wrapper.find('.regrade-choice .check-row input').setValue(true)
+    const nested = wrapper.findAll('.regrade-choice .check-row input')
+    expect(nested).toHaveLength(2)
+    await nested[1].setValue(true)
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    expect(refreshLearningState.mock.calls[0][2]).toEqual({ apply_fsrs: true })
+  })
+
+  it('reports a refused FSRS replay without claiming the schedule was recomputed', async () => {
+    updateQuestion.mockResolvedValue(makeQuestion({ version_number: 2, answer: 'B' }))
+    refreshLearningState.mockResolvedValue({
+      evaluated_attempts: 1,
+      changed_adjudications: 1,
+      wrong_state_changed: true,
+      fsrs_replayed: false,
+      fsrs_refused_reason: 'missing_card_snapshot',
+    })
+    wrapper = mountModal()
+
+    await wrapper.find('#edit-answer').setValue('B')
+    await wrapper.find('.regrade-choice .check-row input').setValue(true)
+    const nested = wrapper.findAll('.regrade-choice .check-row input')
+    await nested[1].setValue(true)
+    await wrapper.find('form').trigger('submit')
+    await flushPromises()
+
+    const { toasts } = useToast()
+    expect(toasts.some(item => item.message.includes('review schedule was not recomputed'))).toBe(true)
   })
 
   it('keeps the conflict draft and can save it as a new branch', async () => {

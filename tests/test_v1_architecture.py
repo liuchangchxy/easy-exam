@@ -1571,7 +1571,11 @@ class TestV1Architecture(unittest.TestCase):
         self.assertEqual(members_after[0]["username"], "owner_user")
 
     def test_controllable_historical_regrading_ee006(self):
-        # EE-006: Controllable historical re-grading
+        # EE-006: controllable historical re-grading.
+        # Phase-1 formal semantics: editing an answer creates a new version and
+        # never rewrites historical attempts. The user's current learning state
+        # is refreshed through the explicit refresh-learning-state capability,
+        # which records a CurrentAdjudication and recomputes wrong state.
         self.client.post("/api/v1/auth/register", json={"username": "teacher", "password": "password-123456"})
         token_t = self.client.post("/api/v1/auth/login", json={"username": "teacher", "password": "password-123456"}).json()["token"]
         headers_t = {"Authorization": f"Bearer {token_t}"}
@@ -1603,7 +1607,8 @@ class TestV1Architecture(unittest.TestCase):
         ).json()
         self.assertEqual(att["correctness"], "INCORRECT")
 
-        # Now teacher fixes answer from "A" to "B" with regrade_history=True
+        # Teacher fixes the answer from "A" to "B". The retired regrade field is
+        # accepted for wire compatibility but must not rewrite history.
         updated_q = self.client.put(
             f"/api/v1/questions/{q['id']}",
             headers=headers_t,
@@ -1618,19 +1623,65 @@ class TestV1Architecture(unittest.TestCase):
         )
         self.assertEqual(updated_q.status_code, 200)
 
-        # Check attempt is now CORRECT and score_ratio is 1.0
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             attempt_row = conn.execute("SELECT * FROM answer_attempts WHERE id = ?", (att["id"],)).fetchone()
-            self.assertEqual(attempt_row["correctness"], "CORRECT")
-            self.assertEqual(attempt_row["score_ratio"], 1.0)
+            # T1: the historical attempt keeps the correctness it had at answer time.
+            self.assertEqual(attempt_row["correctness"], "INCORRECT")
+            self.assertEqual(attempt_row["score_ratio"], 0.0)
+            # T9: no question-edit path silently rewrites history.
+            self.assertIsNone(conn.execute(
+                "SELECT 1 FROM current_adjudications WHERE attempt_id = ?", (att["id"],)
+            ).fetchone())
+            self.assertIsNone(conn.execute(
+                "SELECT * FROM audit_logs WHERE entity_id = ? AND action = 'QUESTION_REGRADED'", (q["id"],)
+            ).fetchone())
 
-            # Check audit log
-            audit = conn.execute("SELECT * FROM audit_logs WHERE entity_id = ? AND action = 'QUESTION_REGRADED'", (q["id"],)).fetchone()
-            self.assertIsNotNone(audit)
+        # The student's current learning state is refreshed explicitly.
+        refresh = self.client.post(
+            f"/api/v1/questions/{q['id']}/refresh-learning-state",
+            headers=headers_t,
+            json={"apply_fsrs": False},
+        )
+        self.assertEqual(refresh.status_code, 200)
+        refreshed = refresh.json()
+        self.assertEqual(refreshed["evaluated_attempts"], 1)
+        self.assertEqual(refreshed["changed_adjudications"], 1)
+        self.assertTrue(refreshed["wrong_state_changed"])
 
-        # Atomic transaction rollback verification:
-        # Pre-capture all tables to verify complete atomicity
+        # T2: the current interpretation is stored separately from the attempt.
+        with sqlite3.connect(self.db_path) as conn:
+            conn.row_factory = sqlite3.Row
+            attempt_row = conn.execute("SELECT * FROM answer_attempts WHERE id = ?", (att["id"],)).fetchone()
+            self.assertEqual(attempt_row["correctness"], "INCORRECT")
+            adjudication = conn.execute(
+                "SELECT * FROM current_adjudications WHERE attempt_id = ?", (att["id"],)
+            ).fetchone()
+            self.assertIsNotNone(adjudication)
+            self.assertEqual(adjudication["current_correctness"], "CORRECT")
+            self.assertEqual(adjudication["previous_correctness_at_time"], "INCORRECT")
+            version_row = conn.execute(
+                "SELECT id, version_number FROM question_versions WHERE question_id = ? ORDER BY version_number DESC LIMIT 1",
+                (q["id"],),
+            ).fetchone()
+            self.assertEqual(adjudication["based_on_question_version_id"], version_row["id"])
+            self.assertEqual(version_row["version_number"], 2)
+
+        # T3: the historical report still reads the attempt-time correctness.
+        report = self.client.post(f"/api/v1/practice/sessions/{session['id']}/complete", headers=headers_s)
+        self.assertEqual(report.status_code, 200)
+        report_item = report.json()["answers"][q["id"]]
+        self.assertEqual(report_item["correctness"], "INCORRECT")
+        self.assertEqual(report_item["score_ratio"], 0.0)
+
+        # The auxiliary endpoint exposes the current interpretation separately.
+        aux = self.client.get(f"/api/v1/questions/{q['id']}/current-adjudications", headers=headers_t).json()
+        self.assertEqual(len(aux), 1)
+        self.assertEqual(aux[0]["current_correctness"], "CORRECT")
+        self.assertEqual(aux[0]["correctness_at_time"], "INCORRECT")
+
+        # Atomic rollback: a crash while creating the version must leave every
+        # historical and current-state table untouched.
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             versions_before = conn.execute("SELECT version_number, stem, answer FROM question_versions WHERE question_id = ? ORDER BY version_number", (q["id"],)).fetchall()
@@ -1638,11 +1689,26 @@ class TestV1Architecture(unittest.TestCase):
             cards_before = conn.execute("SELECT * FROM fsrs_cards WHERE question_id = ?", (q["id"],)).fetchall()
             mistakes_before = conn.execute("SELECT * FROM mistake_records WHERE question_id = ?", (q["id"],)).fetchall()
             audits_before = conn.execute("SELECT id, entity_id, action FROM audit_logs WHERE entity_id = ?", (q["id"],)).fetchall()
+            adjudications_before = conn.execute("SELECT * FROM current_adjudications WHERE question_id = ?", (q["id"],)).fetchall()
 
-        # If an unhandled error occurs during regrading, question_versions insert MUST rollback completely
         teacher_id = self.client.get("/api/v1/auth/me", headers=headers_t).json()["id"]
         from unittest.mock import patch
-        with patch.object(self.app.state.services.questions, "_execute_regrade_on_conn", side_effect=RuntimeError("Simulated regrade crash")):
+        import contextlib
+        import backend.app.infrastructure.db.repositories.question_repository as question_repo_module
+
+        real_transaction = question_repo_module.transaction
+
+        @contextlib.contextmanager
+        def crashing_transaction(db_path):
+            # Fail after every statement in the version transaction has run, so
+            # the real rollback path (not a fake) must undo them all.
+            with real_transaction(db_path) as conn:
+                yield conn
+                raise RuntimeError("Simulated commit crash")
+
+        # Crash at the commit boundary: every row written inside the version
+        # transaction must be rolled back, including the new version itself.
+        with patch.object(question_repo_module, "transaction", crashing_transaction):
             with self.assertRaises(RuntimeError):
                 self.app.state.services.questions.create_next_version(
                     user_id=teacher_id,
@@ -1652,11 +1718,9 @@ class TestV1Architecture(unittest.TestCase):
                         "type": "SINGLE",
                         "options": [{"key": "A", "content": "西边"}, {"key": "B", "content": "东边"}],
                         "answer": "A",
-                        "regrade_history": True,
                     },
                 )
 
-        # Verify 100% clean rollback across question versions, attempts, FSRS cards, mistakes, and audit logs
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             versions_after = conn.execute("SELECT version_number, stem, answer FROM question_versions WHERE question_id = ? ORDER BY version_number", (q["id"],)).fetchall()
@@ -1664,14 +1728,15 @@ class TestV1Architecture(unittest.TestCase):
             cards_after = conn.execute("SELECT * FROM fsrs_cards WHERE question_id = ?", (q["id"],)).fetchall()
             mistakes_after = conn.execute("SELECT * FROM mistake_records WHERE question_id = ?", (q["id"],)).fetchall()
             audits_after = conn.execute("SELECT id, entity_id, action FROM audit_logs WHERE entity_id = ?", (q["id"],)).fetchall()
+            adjudications_after = conn.execute("SELECT * FROM current_adjudications WHERE question_id = ?", (q["id"],)).fetchall()
 
             self.assertEqual([dict(r) for r in versions_after], [dict(r) for r in versions_before])
             self.assertEqual([dict(r) for r in attempts_after], [dict(r) for r in attempts_before])
             self.assertEqual([dict(r) for r in cards_after], [dict(r) for r in cards_before])
             self.assertEqual([dict(r) for r in mistakes_after], [dict(r) for r in mistakes_before])
             self.assertEqual([dict(r) for r in audits_after], [dict(r) for r in audits_before])
+            self.assertEqual([dict(r) for r in adjudications_after], [dict(r) for r in adjudications_before])
 
-        # Verify version remains 2, and stem is NOT updated
         current_q = self.client.get(f"/api/v1/questions/{q['id']}", headers=headers_t).json()
         self.assertEqual(current_q["version_number"], 2)
         self.assertEqual(current_q["answer"], "B")

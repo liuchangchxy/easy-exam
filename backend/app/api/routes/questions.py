@@ -19,14 +19,12 @@ class QuestionUpdate(BaseModel):
     tags: List[str] = []
     base_version_number: int | None = None
     chapter_id: str | None = None
-    regrade_history: bool = False
-    apply_fsrs: bool = True
     allow_stale_branch: bool = True
     reject_stale: bool = False
 
 
-class RegradePayload(BaseModel):
-    apply_fsrs: bool = True
+class RefreshLearningStatePayload(BaseModel):
+    apply_fsrs: bool = False
 
 
 class ResolveConflictPayload(BaseModel):
@@ -55,14 +53,30 @@ def update_question(question_id: str, payload: QuestionUpdate, request: Request,
         raise HTTPException(status_code=409, detail=exc.to_dict()) from exc
 
 
-@router.post("/{question_id}/regrade")
-def regrade_question(question_id: str, payload: RegradePayload, request: Request, user=Depends(current_user)):
+@router.post("/{question_id}/refresh-learning-state")
+def refresh_learning_state(question_id: str, payload: RefreshLearningStatePayload, request: Request, user=Depends(current_user)):
+    """Re-interpret the history of this question under its current answer.
+
+    Historical attempts and historical reports are never rewritten; only the
+    current adjudication and current learning state are recomputed.
+    """
     try:
-        return request.app.state.services.questions.regrade_question_history(user["id"], question_id, apply_fsrs=payload.apply_fsrs)
+        return request.app.state.services.questions.refresh_learning_state(
+            user["id"], question_id, apply_fsrs=payload.apply_fsrs
+        )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/{question_id}/current-adjudications")
+def list_current_adjudications(question_id: str, request: Request, user=Depends(current_user)):
+    """Auxiliary current interpretation, separate from historical scores."""
+    try:
+        return request.app.state.services.questions.list_current_adjudications(user["id"], question_id)
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail=str(exc)) from exc
 
 
 @router.get("/{question_id}/versions")

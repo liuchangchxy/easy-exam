@@ -531,7 +531,6 @@ export default {
     edit_explanation: '解析',
     edit_tags: '标签',
     edit_tags_placeholder: '用逗号分隔',
-    edit_regrade: '同步重判历史作答',
     conflict_title: '题目已在别处修改',
     conflict_version: 'v{version}',
     time_unit: ' 秒',

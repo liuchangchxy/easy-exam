@@ -80,7 +80,11 @@ class Migration22OrphanRowsTest(unittest.TestCase):
             conn = get_connection(path)
             try:
                 version = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()[0]
-                self.assertEqual(version, 23, "迁移不能因为历史孤儿行停在 22 之前")
+                # The whole chain must run: this test exists because migration
+                # 22's rebuild once aborted the upgrade. Asserting the latest
+                # registered migration keeps that guarantee without pinning a
+                # literal that every new migration would have to edit.
+                self.assertEqual(version, max(MIGRATIONS), "迁移不能因为历史孤儿行停在 22 之前")
                 rows = {
                     row["id"]: dict(row)
                     for row in conn.execute("SELECT * FROM import_jobs")

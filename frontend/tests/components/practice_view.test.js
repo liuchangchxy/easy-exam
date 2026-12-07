@@ -59,7 +59,6 @@ vi.mock('../../src/api/questions', () => ({
   updateQuestion: vi.fn(),
   getQuestionConflict: vi.fn().mockResolvedValue({ has_conflict: false }),
   resolveQuestionConflict: vi.fn(),
-  regradeQuestion: vi.fn(),
 }))
 
 vi.mock('../../src/api/ai', () => ({
@@ -186,7 +185,7 @@ describe('PracticeViewV1 component integration', () => {
     wrapper.unmount()
   })
 
-  it('hides the edit action and regrade option for a bank MEMBER', async () => {
+  it('hides the edit action and answer-change learning refresh for a bank MEMBER', async () => {
     mockState.bankRole = 'MEMBER'
     const wrapper = await mountView()
 

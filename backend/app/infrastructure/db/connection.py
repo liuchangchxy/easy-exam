@@ -483,6 +483,62 @@ MIGRATIONS = {
         SELECT RAISE(ABORT, 'question already belongs to a bank');
     END;
     """,
+    24: """
+    -- P4 formal integration Phase 1 (CORE-INVARIANTS I2): an Attempt is an
+    -- immutable historical fact, and the current interpretation of that fact
+    -- lives in a separate, recomputable CurrentAdjudication row.
+    --
+    -- evaluator_at_time records which evaluator produced correctness at the
+    -- moment of the attempt. It is distinct from created_at only in intent:
+    -- created_at is when the row was written, evaluator_at_time is the
+    -- evaluation the attempt is bound to. Existing rows are backfilled with
+    -- created_at because that is the only truthful evidence available.
+    ALTER TABLE answer_attempts ADD COLUMN evaluator_at_time TEXT;
+    -- The session mode at attempt time, so a later mode change or a deleted
+    -- session cannot change how the attempt is interpreted.
+    ALTER TABLE answer_attempts ADD COLUMN session_mode TEXT;
+    -- Provenance marker for rows whose correctness may have been rewritten by
+    -- the retired "regrade history" path. The migration never repairs values;
+    -- it only records that the original fact is not fully trustworthy.
+    ALTER TABLE answer_attempts ADD COLUMN history_provenance TEXT;
+
+    CREATE TABLE current_adjudications (
+        attempt_id TEXT PRIMARY KEY REFERENCES answer_attempts(id) ON DELETE CASCADE,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        question_id TEXT NOT NULL REFERENCES questions(id) ON DELETE RESTRICT,
+        based_on_question_version_id TEXT NOT NULL REFERENCES question_versions(id) ON DELETE RESTRICT,
+        current_correctness TEXT NOT NULL,
+        current_score_ratio REAL NOT NULL DEFAULT 0,
+        previous_correctness_at_time TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT 'ANSWER_CHANGED',
+        adjudicated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX idx_current_adjudications_user_question
+        ON current_adjudications(user_id, question_id);
+    CREATE INDEX idx_attempts_question_created
+        ON answer_attempts(question_id, created_at);
+
+    UPDATE answer_attempts
+    SET evaluator_at_time = created_at
+    WHERE evaluator_at_time IS NULL;
+
+    UPDATE answer_attempts
+    SET session_mode = (
+        SELECT s.mode FROM practice_sessions s WHERE s.id = answer_attempts.session_id
+    )
+    WHERE session_mode IS NULL;
+
+    UPDATE answer_attempts
+    SET history_provenance = 'legacy_regrade_suspect'
+    WHERE history_provenance IS NULL
+      AND EXISTS (
+          SELECT 1 FROM audit_logs al
+          WHERE al.action = 'QUESTION_REGRADED'
+            AND al.entity_type = 'QUESTION'
+            AND al.entity_id = answer_attempts.question_id
+            AND al.created_at >= answer_attempts.created_at
+      );
+    """,
 }
 
 

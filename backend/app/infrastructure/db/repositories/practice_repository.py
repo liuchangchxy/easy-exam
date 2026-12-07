@@ -362,11 +362,13 @@ class PracticeRepository:
                 conn.execute(
                     """INSERT INTO answer_attempts(
                         id, user_id, session_id, bank_id, question_id, question_version_id,
-                        user_answer_json, score_ratio, correctness, mastery_status, fsrs_rating, mistake_cause, card_snapshot_json, created_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                        user_answer_json, score_ratio, correctness, mastery_status, fsrs_rating, mistake_cause, card_snapshot_json, created_at,
+                        evaluator_at_time, session_mode
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                     (
                         attempt_id, user_id, session["id"], question["bank_id"], question["id"], question["version_id"],
                         json.dumps(user_answer, ensure_ascii=False), result["score_ratio"], result["correctness"], result["mastery_status"], fsrs_rating, mistake_cause, card_snapshot_json, now.isoformat(),
+                        now.isoformat(), session.get("mode"),
                     ),
                 )
             except sqlite3.IntegrityError:
