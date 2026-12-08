@@ -78,6 +78,22 @@ function note(label, value) {
   console.log(`  evidence · ${label}: ${typeof value === 'string' ? value : JSON.stringify(value)}`)
 }
 
+/**
+ * The configurator's count is the server's preview, so it arrives a tick after
+ * the dialog opens or a filter changes. Start is disabled until then; clicking
+ * early would silently do nothing.
+ */
+async function waitForScope(page) {
+  await page.waitForFunction(
+    () => {
+      const text = document.querySelector('[data-testid="setup-summary"]')?.textContent || ''
+      return /范围内共|没有符合/.test(text) && !text.includes('正在统计')
+    },
+    null,
+    { timeout: 15000 },
+  )
+}
+
 async function shot(page, name, options = {}) {
   await page.waitForTimeout(220)
   await page.screenshot({ path: path.join(outDir, `${name}.png`), ...options })
@@ -238,16 +254,13 @@ async function main() {
     // 2. Configurator: a real count from a real scope.
     await page.locator('.brush-hero-actions .btn').nth(1).click()
     await page.waitForSelector('[data-testid="practice-setup-dialog"]', { timeout: 8000 })
-    await page.waitForFunction(
-      () => /范围内共|没有符合/.test(document.querySelector('[data-testid="setup-summary"]')?.textContent || ''),
-      null,
-      { timeout: 10000 },
-    )
+    await waitForScope(page)
     const allCount = await page.locator('[data-testid="setup-summary"] span').first().innerText()
     await page.selectOption('[data-testid="setup-type"]', 'objective')
-    await page.waitForFunction(() => !document.querySelector('[data-testid="setup-summary"]')?.textContent?.includes('读取'), null, { timeout: 8000 })
+    await waitForScope(page)
     const objectiveCount = await page.locator('[data-testid="setup-summary"] span').first().innerText()
     await page.selectOption('[data-testid="setup-chapter"]', chapterA.id)
+    await waitForScope(page)
     const chapterCount = await page.locator('[data-testid="setup-summary"] span').first().innerText()
     await page.selectOption('[data-testid="setup-order"]', 'RANDOM')
     await page.check('[data-testid="setup-timer"]')
@@ -339,6 +352,7 @@ async function main() {
     await openHome(page, base)
     await page.locator('.mode-card[data-mode="recite"]').click()
     await page.waitForSelector('[data-testid="practice-setup-dialog"]', { timeout: 10000 })
+    await waitForScope(page)
     await page.locator('[data-testid="setup-start"]').click()
     await page.waitForSelector('[data-testid="practice-recite"]', { timeout: 20000 })
     await shot(page, '10-recite-recall-desktop')
@@ -402,6 +416,7 @@ async function main() {
     await page.locator('.mode-card[data-mode="custom"]').click()
     await page.waitForSelector('[data-testid="practice-setup-dialog"]', { timeout: 10000 })
     // Start waits on the real in-scope count, exactly as a learner would see it.
+    await waitForScope(page)
     await page.waitForFunction(
       () => /范围内共 [1-9]/.test(document.querySelector('[data-testid="setup-summary"]')?.textContent || ''),
       null,
@@ -448,6 +463,7 @@ async function main() {
 
     await phone.locator('.mode-card[data-mode="custom"]').click()
     await phone.waitForSelector('[data-testid="practice-setup-dialog"]', { timeout: 10000 })
+    await waitForScope(phone)
     await shot(phone, '21-configurator-mobile')
     await phone.locator('[data-testid="setup-start"]').click()
     await phone.waitForSelector('.focus-mode', { timeout: 20000 })

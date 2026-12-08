@@ -62,12 +62,16 @@ class _Base(unittest.TestCase):
 
     def _attempt(self, question_id, user_answer, user_id=None, rating=None):
         user_id = user_id or self.user_id
+        # CR-14: every attempt in these tests is its own practice run; close it
+        # so the next one for the same learner is not blocked as a conflict.
         session = self.practice_service.start_session(
             user_id, self.bank_id, mode="PRACTICE", question_ids=[question_id],
         )
-        return self.practice_service.submit_attempt(
+        attempt = self.practice_service.submit_attempt(
             user_id, session["id"], question_id, user_answer, fsrs_rating=rating,
         )
+        self.practice_service.complete_session(user_id, session["id"])
+        return attempt
 
     def _change_answer(self, question_id, answer, user_id=None):
         return self.questions.create_next_version(user_id or self.user_id, question_id, {

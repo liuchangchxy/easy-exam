@@ -91,15 +91,17 @@
           </label>
         </div>
         <div class="setup-summary" data-testid="setup-summary">
-          <span :class="{ 'is-empty': !scopeCount }">
-            {{ counting ? t('ep.brush.scope_loading') : t('ep.brush.scope_count', { count: scopeCount }) }}
+          <span :class="{ 'is-empty': !previewing && !previewFailed && !scopeCount }">
+            <template v-if="previewing">{{ t('ep.brush.scope_loading') }}</template>
+            <template v-else-if="previewFailed">{{ t('ep.brush.scope_unavailable') }}</template>
+            <template v-else>{{ t('ep.brush.scope_count', { count: scopeCount }) }}</template>
           </span>
           <span v-if="isReviewPreset" class="tiny dim">{{ t('ep.brush.config_review_note') }}</span>
           <span v-else-if="scopeCount && config.total_questions" class="tiny dim">
-            {{ t('ep.brush.mode_count', { count: Math.min(scopeCount, config.total_questions) }) }}
+            {{ t('ep.brush.mode_count', { count: previewStartCount }) }}
           </span>
         </div>
-        <p v-if="!counting && !scopeCount" class="setup-empty" role="status">{{ t('ep.brush.config_scope_empty') }}</p>
+        <p v-if="!previewing && !previewFailed && !scopeCount" class="setup-empty" role="status">{{ t('ep.brush.config_scope_empty') }}</p>
       </section>
 
       <section class="setup-section">
@@ -167,7 +169,8 @@ import LinearIcon from './LinearIcon.vue'
 import StartStudyPanel from './StartStudyPanel.vue'
 import { useLocale } from '../composables/useLocale.js'
 import { useStartStudy } from '../composables/useStartStudy.js'
-import { listBankPracticeQuestions, listChapters, listTags } from '../api/banks'
+import { listChapters, listTags } from '../api/banks'
+import { previewSession } from '../api/practice'
 import {
   PRESETS,
   ORDERS,
@@ -177,7 +180,7 @@ import {
   presetConfig,
   sessionPayload,
 } from '../domain/brushHome.js'
-import { countInScope, chapterOptions, tagOptions } from '../domain/scopeFilters.js'
+import { chapterOptions, tagOptions } from '../domain/scopeFilters.js'
 
 const props = defineProps({
   open: { type: Boolean, default: false },
@@ -197,9 +200,11 @@ const tagId = ref('')
 const type = ref('')
 const difficulty = ref('')
 const starting = ref(false)
-const counting = ref(false)
+const previewing = ref(false)
+const previewFailed = ref(false)
+const previewCount = ref(0)
+const previewSelectedCount = ref(0)
 const error = ref('')
-const questions = ref({})
 const chaptersByBank = ref({})
 const tagsByBank = ref({})
 const loaded = ref({})
@@ -225,7 +230,6 @@ const selectedBanks = computed(() => props.banks.filter(bank => config.value.ban
 const chapters = computed(() => selectedBanks.value.flatMap(bank => chaptersByBank.value[bank.id] || []))
 const tags = computed(() => tagOptions(selectedBanks.value.flatMap(bank => tagsByBank.value[bank.id] || [])))
 const chapterList = computed(() => chapterOptions(chapters.value, selectedBanks.value))
-const scopeQuestions = computed(() => selectedBanks.value.flatMap(bank => questions.value[bank.id] || []))
 
 const scope = computed(() => ({
   chapter_ids: chapterId.value ? [chapterId.value] : [],
@@ -234,24 +238,30 @@ const scope = computed(() => ({
   difficulties: difficulty.value ? [Number(difficulty.value)] : [],
 }))
 
-const scopeCount = computed(() => countInScope(scopeQuestions.value, scope.value, {
-  chapters: chapters.value,
-  tags: tags.value,
-}))
+/**
+ * The count is the server's, not the bank's size: a review preset draws from
+ * its own candidate set (due / mistakes / weak), so counting every question in
+ * the bank would promise more than the session will hold. Preview resolves the
+ * same plan creation uses (preset → scope → allow-list → truncation), which is
+ * what keeps this number and the started session identical.
+ */
+const scopeCount = computed(() => previewCount.value)
+
+const previewStartCount = computed(() => {
+  const limit = Number(config.value.total_questions) || 0
+  const base = previewSelectedCount.value || previewCount.value
+  return limit > 0 ? Math.min(base, limit) : base
+})
 
 const isReviewPreset = computed(() => ['due', 'mistakes', 'weak'].includes(config.value.scope))
 
 const canStart = computed(() => {
-  if (!selectedBanks.value.length || counting.value) return false
-  // The count is the promise made to the learner: for a scope preset, nothing
-  // can start until that number is real and non-zero. Review presets draw from
-  // the server's own set, so a narrowing filter only needs to be consistent.
-  return isReviewPreset.value ? Boolean(scopeCount.value) || !hasScopeFilter.value : scopeCount.value > 0
+  if (!selectedBanks.value.length || previewing.value) return false
+  // An unavailable count must not start: a number the server never confirmed
+  // is not a promise the configurator is allowed to make.
+  if (previewFailed.value) return false
+  return scopeCount.value > 0
 })
-
-const hasScopeFilter = computed(() => Boolean(
-  chapterId.value || tagId.value || type.value || difficulty.value,
-))
 
 watch(() => props.open, async open => {
   if (!open) return
@@ -259,7 +269,7 @@ watch(() => props.open, async open => {
   await ensureData()
 }, { immediate: true })
 
-watch([() => config.value.bank_ids, chapterId, tagId, type, difficulty], async () => {
+watch([() => config.value.bank_ids, () => config.value.preset, () => config.value.total_questions, chapterId, tagId, type, difficulty], async () => {
   syncScopeIntoConfig()
   if (!props.open) return
   await ensureData()
@@ -273,31 +283,36 @@ function syncScopeIntoConfig() {
 }
 
 /**
- * The count is a promise to the learner, so the data behind it is loaded for
- * the selected banks before the number is shown. Results are cached per bank
- * for the lifetime of the dialog; closing and reopening re-reads them because
- * a bank may have changed in the meantime.
+ * Two things are needed before a count can be trusted: the chapter/tag options
+ * for the selected banks, and the server's preview. Options are cached per bank
+ * for the dialog's lifetime; the preview is re-asked whenever the plan inputs
+ * change, and a stale answer from an earlier selection is discarded.
  */
 async function ensureData() {
+  // Fetching the chapter/tag options is itself a network wait, and the count
+  // cannot be answered before it. Mark the summary as pending first: showing
+  // "0 题" while the server has not been asked would read as an empty scope
+  // and disable start for a paper that is not empty.
+  previewing.value = true
+  previewFailed.value = false
+  await ensureOptions()
+  await refreshPreview()
+}
+
+async function ensureOptions() {
   const ids = selectedBanks.value.map(bank => bank.id)
   const missing = ids.filter(id => !loaded.value[id])
-  if (!missing.length) {
-    counting.value = false
-    return
-  }
-  counting.value = true
+  if (!missing.length) return
   const results = await Promise.allSettled(missing.map(async id => {
-    const [list, chapterListValue, tagList] = await Promise.all([
-      listBankPracticeQuestions(props.token, id),
+    const [chapterRows, tagRows] = await Promise.all([
       listChapters(props.token, id).catch(() => []),
       listTags(props.token, id).catch(() => []),
     ])
-    return { id, list, chapters: chapterListValue, tags: tagList }
+    return { id, chapters: chapterRows, tags: tagRows }
   }))
   for (const result of results) {
     if (result.status !== 'fulfilled') continue
-    const { id, list, chapters: chapterRows, tags: tagRows } = result.value
-    questions.value = { ...questions.value, [id]: Array.isArray(list) ? list : [] }
+    const { id, chapters: chapterRows, tags: tagRows } = result.value
     chaptersByBank.value = { ...chaptersByBank.value, [id]: Array.isArray(chapterRows) ? chapterRows : [] }
     tagsByBank.value = { ...tagsByBank.value, [id]: Array.isArray(tagRows) ? tagRows : [] }
     loaded.value = { ...loaded.value, [id]: true }
@@ -305,7 +320,48 @@ async function ensureData() {
   // A stale selection from a deselected bank must not filter the new scope.
   if (chapterId.value && !chapters.value.some(chapter => chapter.id === chapterId.value)) chapterId.value = ''
   if (tagId.value && !tags.value.some(tag => tag.id === tagId.value)) tagId.value = ''
-  counting.value = false
+}
+
+let previewToken = 0
+
+async function refreshPreview() {
+  const banks = selectedBanks.value.map(bank => bank.id)
+  if (!banks.length) {
+    previewing.value = false
+    previewFailed.value = false
+    previewCount.value = 0
+    previewSelectedCount.value = 0
+    return
+  }
+  const request = ++previewToken
+  previewing.value = true
+  previewFailed.value = false
+  syncScopeIntoConfig()
+  try {
+    const result = await previewSession(props.token, previewPayload(banks))
+    if (request !== previewToken) return
+    previewCount.value = Number(result?.count) || 0
+    previewSelectedCount.value = Number(result?.selected_count) || 0
+  } catch (err) {
+    if (request !== previewToken) return
+    // No number is better than an invented one: the start stays disabled until
+    // the server can answer.
+    previewCount.value = 0
+    previewSelectedCount.value = 0
+    previewFailed.value = true
+  } finally {
+    if (request === previewToken) previewing.value = false
+  }
+}
+
+function previewPayload(banks) {
+  const payload = sessionPayload({
+    bankIds: banks,
+    presetKey: config.value.preset,
+    config: config.value,
+  })
+  if (config.value.total_questions) payload.total_questions = Number(config.value.total_questions)
+  return payload
 }
 
 function reset() {
@@ -321,7 +377,11 @@ function reset() {
   difficulty.value = ''
   error.value = ''
   starting.value = false
-  questions.value = {}
+  previewing.value = false
+  previewFailed.value = false
+  previewCount.value = 0
+  previewSelectedCount.value = 0
+  previewToken += 1
   chaptersByBank.value = {}
   tagsByBank.value = {}
   loaded.value = {}
@@ -358,12 +418,9 @@ async function submit() {
   starting.value = true
   error.value = ''
   syncScopeIntoConfig()
-  const payload = sessionPayload({
-    bankIds: config.value.bank_ids,
-    presetKey: config.value.preset,
-    config: config.value,
-  })
-  if (config.value.total_questions) payload.total_questions = Number(config.value.total_questions)
+  // Creation uses the same payload builder the preview used: the number shown
+  // and the paper started are resolved from one plan, not two.
+  const payload = previewPayload(config.value.bank_ids)
   const result = await startStudy(payload, { navigate: navigateToSession })
   starting.value = false
   if (result?.blocked?.length) {

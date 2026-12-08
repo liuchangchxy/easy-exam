@@ -319,7 +319,6 @@
         </div>
       </div>
       <div class="bank-actions">
-        <button type="button" class="btn btn-sm btn-danger" :disabled="abandoningSession" @click="handleAbandonAllSessions">{{ t('ep.today.session_clear_all') }}</button>
         <span class="spacer"></span>
         <button type="button" @click="showActiveSessionsModal = false">{{ t('ep.common.close') }}</button>
       </div>
@@ -590,7 +589,7 @@ import StartStudyPanel from '../components/StartStudyPanel.vue'
 import PracticeSetupDialog from '../components/PracticeSetupDialog.vue'
 import { listBanks, createBank, createQuestion, addBankMember, listBankMembers, removeBankMember, copyQuestionToBank } from '../api/banks'
 import { startExam, listProfiles, getBlueprint } from '../api/exams'
-import { listActiveSessions, getSession, abandonSession, abandonAllSessions } from '../api/practice'
+import { listActiveSessions, getSession, abandonSession } from '../api/practice'
 import { listDueMistakes, listMistakes, listWeakMistakes } from '../api/mistakes'
 import { getLearningSummary, getLearningTrends, getStudyPlan, getTodayLearning } from '../api/learning'
 import { getAiBatchStatus, startAiBatchGenerate, stopAiBatchGenerate } from '../api/ai'
@@ -626,6 +625,9 @@ const abandoningSession = ref(false)
 const showStartStudyPanel = ref(false)
 const startStudySessions = ref([])
 const pendingStartStudyPayload = ref(null)
+// Mock exams use their own endpoint, so the panel must remember which create
+// function to call back into; ordinary starts keep the default.
+const pendingStartStudyCreate = ref(null)
 const showSetupDialog = ref(false)
 const setupPreset = ref('custom')
 // One start entry: it asks the server for unfinished work first and only POSTs
@@ -1001,9 +1003,10 @@ function navigateToSession(session) {
   router.push(session.mode === 'EXAM' ? `/exam/${session.id}` : `/practice/${session.id}`)
 }
 
-function openStartStudyPanel(sessions, payload) {
+function openStartStudyPanel(sessions, payload, { create = null } = {}) {
   startStudySessions.value = sessions?.length ? sessions : activeSessions.value
   pendingStartStudyPayload.value = payload
+  pendingStartStudyCreate.value = create
   showStartStudyPanel.value = true
 }
 
@@ -1011,6 +1014,7 @@ function closeStartStudyPanel() {
   showStartStudyPanel.value = false
   startStudySessions.value = []
   pendingStartStudyPayload.value = null
+  pendingStartStudyCreate.value = null
 }
 
 function handleStartStudyContinue() {
@@ -1024,6 +1028,7 @@ async function handleStartStudyEndAndStart() {
     startStudySessions.value,
     pendingStartStudyPayload.value,
     navigateToSession,
+    { create: pendingStartStudyCreate.value || undefined },
   )
   if (result?.error) error.value = result.error.detail || result.error.message
   else closeStartStudyPanel()
@@ -1231,21 +1236,27 @@ async function beginExam() {
   if (!examBank.value || totalQuestions.value < 1 || totalQuestions.value > examBank.value.question_count) return
   startingExam.value = true
   examError.value = ''
-  try {
-    const session = await startExam(props.token, {
-      bank_id: examBank.value.id,
-      total_questions: totalQuestions.value,
-      time_limit: timeLimitMinutes.value,
-      profile_id: selectedProfileId.value || undefined,
-      record_mistakes: recordMistakes.value,
-    })
-    emit('mock-exam', session)
-    examBank.value = null
-  } catch (err) {
-    examError.value = err.detail || err.message
-  } finally {
-    startingExam.value = false
+  const payload = {
+    bank_id: examBank.value.id,
+    total_questions: totalQuestions.value,
+    time_limit: timeLimitMinutes.value,
+    profile_id: selectedProfileId.value || undefined,
+    record_mistakes: recordMistakes.value,
   }
+  const result = await startStudy(payload, {
+    navigate: session => {
+      emit('mock-exam', session)
+      examBank.value = null
+    },
+    create: startExam,
+    mode: 'EXAM',
+  })
+  startingExam.value = false
+  if (result?.blocked?.length) {
+    openStartStudyPanel(result.blocked, payload, { create: startExam })
+    return
+  }
+  if (result?.error) examError.value = result.error.detail || result.error.message
 }
 
 function openAddQuestion(bank) {
@@ -1469,24 +1480,6 @@ async function handleAbandonSession(sessionId) {
     if (activeSessions.value.length === 0) showActiveSessionsModal.value = false
   } catch (err) {
     toast.error(`${t('ui.k0304')}${err.detail || err.message}`)
-  } finally {
-    abandoningSession.value = false
-  }
-}
-
-async function handleAbandonAllSessions() {
-  const accepted = await confirmAction(
-    { title: t('home.abandon_confirm_all', { count: activeSessions.value.length }), danger: true },
-    () => true,
-  )
-  if (accepted !== true) return
-  abandoningSession.value = true
-  try {
-    await abandonAllSessions(props.token)
-    await refreshActiveSessions()
-    showActiveSessionsModal.value = false
-  } catch (err) {
-    toast.error(`${t('ui.k0307')}${err.detail || err.message}`)
   } finally {
     abandoningSession.value = false
   }

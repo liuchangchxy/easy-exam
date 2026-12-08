@@ -919,13 +919,18 @@ function startFsrsOne(item) {
   start('FSRS', item.bank_id, [item.question_id])
 }
 
-// The merged row can carry several reasons; the strongest scheduling reason
-// decides which session mode the row starts in.
+// The merged row can carry several reasons; BR-238 fixes the mode by the
+// row's primary reason, using the same bucket order as the queue (due →
+// mistakes → weak → killed). A due row starts FSRS 专项, a mistakes row
+// MISTAKE, a weak-only row an ordinary PRACTICE (the weak view is not FSRS
+// 专项 and must include questions that are not due), and a killed row
+// ELIMINATION.
 function queueStartMode(row) {
-  if (row.reasons.includes('due') || row.reasons.includes('weak')) return 'FSRS'
+  if (row.reasons.includes('due')) return 'FSRS'
   if (row.reasons.includes('mistakes')) return 'MISTAKE'
+  if (row.reasons.includes('weak')) return 'PRACTICE'
   if (row.reasons.includes('killed')) return 'ELIMINATION'
-  return 'FSRS'
+  return 'PRACTICE'
 }
 
 function startQueueRow(row) {

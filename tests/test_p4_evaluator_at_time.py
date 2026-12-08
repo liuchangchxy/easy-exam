@@ -154,15 +154,22 @@ class EvaluatorAtTimeTests(unittest.TestCase):
             "options": [],
             "answer": "参考答案",
         })
+        # CR-14: only one PRACTICE session may be active per learner. Each
+        # question here is its own standalone run, so the first is closed before
+        # the second starts.
+        objective_session = practice_service.start_session(
+            user_id, bank_id, mode="PRACTICE", question_ids=[objective["id"]],
+        )
         objective_attempt = practice_service.submit_attempt(
-            user_id,
-            practice_service.start_session(user_id, bank_id, mode="PRACTICE", question_ids=[objective["id"]])["id"],
-            objective["id"], "B",
+            user_id, objective_session["id"], objective["id"], "B",
+        )
+        practice_service.complete_session(user_id, objective_session["id"])
+
+        subjective_session = practice_service.start_session(
+            user_id, bank_id, mode="PRACTICE", question_ids=[subjective["id"]],
         )
         subjective_attempt = practice_service.submit_attempt(
-            user_id,
-            practice_service.start_session(user_id, bank_id, mode="PRACTICE", question_ids=[subjective["id"]])["id"],
-            subjective["id"], "我的回答",
+            user_id, subjective_session["id"], subjective["id"], "我的回答",
         )
 
         with sqlite3.connect(self.db_path) as conn:

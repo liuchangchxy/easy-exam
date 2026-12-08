@@ -64,12 +64,17 @@ class _Base(unittest.TestCase):
             pass
 
     def _answer(self, answer, rating=1):
+        # CR-14: one active PRACTICE session per learner. Each answer here is a
+        # complete standalone practice run, so it is closed before the next one
+        # starts instead of leaving an unfinished session behind.
         session = self.practice_service.start_session(
             self.user_id, self.bank_id, mode="PRACTICE", question_ids=[self.question["id"]],
         )
-        return self.practice_service.submit_attempt(
+        attempt = self.practice_service.submit_attempt(
             self.user_id, session["id"], self.question["id"], answer, fsrs_rating=rating,
         )
+        self.practice_service.complete_session(self.user_id, session["id"])
+        return attempt
 
     def _edit_answer(self, answer="B"):
         return self.questions.create_next_version(self.user_id, self.question["id"], {

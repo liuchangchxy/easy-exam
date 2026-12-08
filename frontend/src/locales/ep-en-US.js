@@ -223,6 +223,7 @@ export default {
     scope_section: 'Scope',
     scope_count: '{count} questions in scope',
     scope_loading: 'Counting scope…',
+    scope_unavailable: 'Scope count unavailable. Try again shortly.',
     scope_banks: 'Banks',
     scope_all_banks: 'All banks',
     scope_chapters: 'Chapters',

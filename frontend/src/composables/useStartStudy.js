@@ -1,5 +1,5 @@
 import { ref } from 'vue'
-import { abandonAllSessions, abandonSession, listActiveSessions, startSession } from '../api/practice'
+import { abandonSession, listActiveSessions, startSession } from '../api/practice'
 
 function resolveToken(tokenRef) {
   if (typeof tokenRef === 'function') return tokenRef()
@@ -12,13 +12,15 @@ function errorMessage(err) {
 }
 
 /**
- * `listActiveSessions(token, mode)` is mode-filtered, so its result can only
- * ever describe one mode. A list that spans several modes came from the
- * unfiltered query and is the complete set the server's abandon-all covers.
+ * The server owns the same-mode conflict gate (CR-14), so the pre-check below
+ * is only a courtesy: two tabs can still race, and the loser gets a structured
+ * 409 carrying the blocking sessions. Turning that back into `blocked` keeps
+ * one decision panel for both paths instead of a raw error toast.
  */
-function coversEveryMode(sessions) {
-  const modes = new Set(sessions.map(item => item?.mode).filter(Boolean))
-  return modes.size > 1
+function conflictSessions(err) {
+  if (!err || err.status !== 409 || err.code !== 'SESSION_ACTIVE_CONFLICT') return null
+  const sessions = err.structuredDetail?.sessions ?? err.params?.sessions
+  return Array.isArray(sessions) ? sessions : []
 }
 
 /**
@@ -28,6 +30,10 @@ function coversEveryMode(sessions) {
  * user forgot about. The caller renders the decision panel when `blocked` is
  * returned, then delegates back here through `continueSession` or
  * `endAndStart`; it alone decides where a session navigates to.
+ *
+ * `endAndStart` abandons the blocking sessions **by id**. It never calls the
+ * cross-mode abandon-all endpoint: ending a practice must not throw away a
+ * running mock exam, and only the same-mode rows were ever the conflict.
  */
 export function useStartStudy(tokenRef) {
   const pending = ref(false)
@@ -37,15 +43,27 @@ export function useStartStudy(tokenRef) {
     error.value = ''
   }
 
-  async function start(payload, { navigate } = {}) {
+  async function start(payload, { navigate, create, mode } = {}) {
     error.value = ''
     pending.value = true
     try {
       const token = resolveToken(tokenRef)
-      const sessions = await listActiveSessions(token, payload?.mode ?? null)
+      // The pre-check asks for the mode this start will create. Mock exams use
+      // their own endpoint, so they name the mode explicitly instead of
+      // relying on a field their payload does not carry.
+      const lookupMode = mode ?? payload?.mode ?? null
+      const sessions = await listActiveSessions(token, lookupMode)
       const blocked = Array.isArray(sessions) ? sessions : []
       if (blocked.length) return { blocked }
-      const session = await startSession(token, payload)
+      const createSession = create || startSession
+      let session
+      try {
+        session = await createSession(token, payload)
+      } catch (err) {
+        const raced = conflictSessions(err)
+        if (raced) return { blocked: raced }
+        throw err
+      }
       if (typeof navigate === 'function') navigate(session)
       return { session }
     } catch (err) {
@@ -62,23 +80,26 @@ export function useStartStudy(tokenRef) {
     return true
   }
 
-  async function endAndStart(sessions, payload, navigate, options = {}) {
+  async function endAndStart(sessions, payload, navigate, { create } = {}) {
     const list = Array.isArray(sessions) ? sessions.filter(Boolean) : []
     error.value = ''
     pending.value = true
     try {
       const token = resolveToken(tokenRef)
-      const allModes = options.coversEveryMode ?? coversEveryMode(list)
-      if (list.length) {
-        if (allModes) {
-          await abandonAllSessions(token)
-        } else {
-          for (const item of list) {
-            if (item?.id) await abandonSession(token, item.id)
-          }
-        }
+      for (const item of list) {
+        if (item?.id) await abandonSession(token, item.id)
       }
-      const session = await startSession(token, payload)
+      const createSession = create || startSession
+      let session
+      try {
+        session = await createSession(token, payload)
+      } catch (err) {
+        // Someone started another session of this mode between the abandon and
+        // this start; show the panel again rather than a bare error.
+        const raced = conflictSessions(err)
+        if (raced) return { blocked: raced }
+        throw err
+      }
       if (typeof navigate === 'function') navigate(session)
       return { session }
     } catch (err) {

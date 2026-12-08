@@ -259,4 +259,34 @@ describe('Practice reader preferences and modes', () => {
     expect(wrapper.findAll('.opt').length).toBe(0)
     wrapper.unmount()
   })
+
+  it('keeps a historical report scope visible when it was stored as a preset string', async () => {
+    // Sessions written before the config was normalised stored `scope` as a
+    // bare string. The report must still say what the paper covered rather
+    // than dropping the tag because the value is not a filter dict.
+    mockState.session = session({
+      is_completed: true,
+      report: {
+        score: 1,
+        accuracy: 100,
+        answered_count: 1,
+        total_questions: 1,
+        correct_count: 1,
+        incorrect_count: 0,
+        unanswered_count: 0,
+        time_spent: 5,
+        scope: 'all',
+        answers: { q1: { question_id: 'q1', user_answer: 'B', correctness: 'CORRECT' } },
+        question_snapshots: {
+          q1: { stem: 'Which layer?', type: 'SINGLE', answer: 'B', explanation: 'Transport.' },
+        },
+      },
+    })
+    const wrapper = await mountView()
+
+    const tag = wrapper.find('[data-testid="practice-report-scope"]')
+    expect(tag.exists()).toBe(true)
+    expect(tag.text()).toContain('全部题目')
+    wrapper.unmount()
+  })
 })

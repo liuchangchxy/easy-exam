@@ -8,20 +8,20 @@ API after the UI action that produced it.
 - 首页主行动: 开始练习
 - 范围计数（全部 → 客观题 → 第一章）: 范围内共 14 题 → 范围内共 12 题 → 范围内共 4 题
 - 阅读器计时: 10:00
-- 会话快照 config: {"preset":"today","scope":{"chapter_ids":["34abd929-5ba2-4727-93b6-d8fee7f0e2e2"],"tag_ids":[],"types":["OBJECTIVE"],"difficulties":[]},"order":"RANDOM","answer_mode":"SOLO","feedback":"INSTANT","timer":true,"time_limit":10,"chapter_ids":["34abd929-5ba2-4727-93b6-d8fee7f0e2e2"],"tag_ids":[],"types":["objective"],"difficulties":[],"bank_ids":["3e6dcf1e-2dee-4069-aace-43472f544282"]}
+- 会话快照 config: {"preset":"today","scope":{"chapter_ids":["d2fcb3af-82e2-4107-a626-9610958e0a6f"],"tag_ids":[],"types":["OBJECTIVE"],"difficulties":[]},"order":"RANDOM","answer_mode":"SOLO","feedback":"INSTANT","timer":true,"time_limit":10,"chapter_ids":["d2fcb3af-82e2-4107-a626-9610958e0a6f"],"tag_ids":[],"types":["objective"],"difficulties":[],"bank_ids":["e81b560d-ea3d-417a-bed8-fda962ca7c38"]}
 - 会话题目数: 4
-- 报告 scope: {"chapter_ids":["34abd929-5ba2-4727-93b6-d8fee7f0e2e2"],"tag_ids":[],"types":["OBJECTIVE"],"difficulties":[]}
+- 报告 scope: {"chapter_ids":["d2fcb3af-82e2-4107-a626-9610958e0a6f"],"tag_ids":[],"types":["OBJECTIVE"],"difficulties":[]}
 - 报告逐题快照数: 4
 - 报告已答/正确/错误: 1 / 0 / 1
 - 报告范围标签: 本次范围 · 客观题 · 1 个章节
 - 错题数（客观题筛选后）: 1
 - 历史报告条数: 1
 - 历史接口首条: {"mode":"PRACTICE","answered":1,"accuracy":0,"has_report":true}
-- 背题会话 config: {"preset":"today","scope":"all","order":"SEQUENTIAL","answer_mode":"RECITE","feedback":"DEFERRED","timer":false,"time_limit":0,"chapter_ids":[],"tag_ids":[],"types":[],"difficulties":[],"bank_ids":["3e6dcf1e-2dee-4069-aace-43472f544282"],"record_mistakes":false}
+- 背题会话 config: {"preset":"today","scope":{},"order":"SEQUENTIAL","answer_mode":"RECITE","feedback":"DEFERRED","timer":false,"time_limit":0,"chapter_ids":[],"tag_ids":[],"types":[],"difficulties":[],"bank_ids":["e81b560d-ea3d-417a-bed8-fda962ca7c38"],"record_mistakes":false}
 - 背题前后错题数（不得增加）: 1 → 1
 - 关闭计时后普通练习是否显示计时: 不显示（符合偏好）
 - 点选即判: 单击后立即出现判定
 - 延迟反馈作答时是否显示判定: 不显示（作答后才在报告复盘）
 - 延迟反馈报告 config: {"feedback":"DEFERRED","answered":1,"snapshots":14}
 
-Captured at 2026-12-07T19:05:37.917Z.
+Captured at 2026-12-08T04:29:01.590Z.

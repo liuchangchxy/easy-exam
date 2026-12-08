@@ -911,6 +911,7 @@
       "scope_section": "范围",
       "scope_count": "范围内共 {count} 题",
       "scope_loading": "正在统计范围…",
+      "scope_unavailable": "暂时无法统计范围，请稍后重试。",
       "scope_banks": "题库",
       "scope_all_banks": "全部题库",
       "scope_chapters": "章节",
@@ -2464,7 +2465,8 @@
     "QUESTION_INVALID_MULTI": "多选题必须至少包含2个选项且至少有2个不同的正确答案",
     "VALIDATION_FAILED": "输入校验失败：{detail}",
     "AI_NOT_CONFIGURED": "AI 尚未配置或暂不可用，请在设置中检查 AI 服务。",
-    "AI_GENERATION_FAILED": "AI 未能生成有效的变式题，请稍后重试或调整提示。"
+    "AI_GENERATION_FAILED": "AI 未能生成有效的变式题，请稍后重试或调整提示。",
+    "SESSION_ACTIVE_CONFLICT": "同模式仍有未完成的学习，请选择继续、结束并新建，或取消。"
   },
   "settings": {
     "title": "系统设置",

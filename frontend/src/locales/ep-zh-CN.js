@@ -224,6 +224,7 @@ export default {
     scope_section: '范围',
     scope_count: '范围内共 {count} 题',
     scope_loading: '正在统计范围…',
+    scope_unavailable: '暂时无法统计范围，请稍后重试。',
     scope_banks: '题库',
     scope_all_banks: '全部题库',
     scope_chapters: '章节',

@@ -26,6 +26,7 @@ vi.mock('../../src/api/exams', () => ({
 
 vi.mock('../../src/api/practice', () => ({
   listActiveSessions: vi.fn(),
+  startSession: vi.fn(),
   abandonSession: vi.fn(),
 }))
 

@@ -1,3 +1,4 @@
+from backend.app.domain.learning import preset as preset_rules
 from backend.app.domain.learning import scope as scope_rules
 from backend.app.domain.learning.scoring import score_answer
 
@@ -29,6 +30,37 @@ class ExamTimeExpiredError(ValueError):
         super().__init__(message or f"模考时间已到，已超时，请交卷 [{EXAM_TIME_EXPIRED}]")
 
 
+class SessionConflictError(ValueError):
+    """A same-mode session is still active, so no new one may be created.
+
+    CR-14 / I12: the conflict is decided by ``mode`` alone (Practice and Mock
+    coexist), never by the chosen scope, and it is the server's decision — the
+    client dialog is only a convenience. ``sessions`` carries the blocking
+    rows so the client can offer 继续 / 结束并新建 / 取消 without a second
+    round-trip.
+    """
+
+    code = "SESSION_ACTIVE_CONFLICT"
+
+    def __init__(self, sessions: list[dict]):
+        self.sessions = sessions
+        super().__init__("同模式已有未完成会话")
+
+
+
+def _report_scope(config: dict) -> dict:
+    """The scope a stored report exposes, always as the four-key dict.
+
+    Historical sessions stored ``scope`` as a bare string ("all", "weak", ...)
+    before the config was normalised. A report must stay readable, so the
+    legacy spelling is converted instead of surfacing as an empty tag: a string
+    preset means "no explicit filter", and an older dict is echoed as-is.
+    """
+    scope = config.get("scope") if isinstance(config, dict) else None
+    if isinstance(scope, dict):
+        return scope_rules.describe_scope(scope)
+    return scope_rules.describe_scope({})
+
 
 def _has_meaningful_answer(value) -> bool:
     """Blank drafts (empty string/list/dict) must not become scored attempts."""
@@ -48,18 +80,27 @@ class PracticeService:
         self.banks = banks
         self.exams = exams
 
-    def _candidate_questions_for_bank(self, mode: str, bank_id: str, user_id: str) -> list[dict]:
-        if mode == "ELIMINATION":
+    def _candidate_questions_for_bank(self, family: str, bank_id: str, user_id: str) -> list[dict]:
+        """The named candidate set a review preset (or mode) draws from.
+
+        ``family`` is not the session mode: the 薄弱 view practises with
+        ``PRACTICE`` but still draws only from the weak flags (BR-238), while a
+        due/mistake/killed family draws from the matching server set. Anything
+        else is the whole accessible bank.
+        """
+        if family == "killed":
             return self.questions.list_for_elimination(bank_id, user_id)
-        if mode == "MISTAKE":
-            mistakes = self.practices.list_mistakes(user_id, bank_id)
-            mistake_qids = {m["question_id"] for m in mistakes if not m.get("is_cleared")}
-            return [q for q in self.questions.list_for_bank(bank_id, user_id) if q["id"] in mistake_qids]
-        if mode == "FSRS":
-            dues = self.practices.list_due_reviews(user_id, bank_id)
-            due_qids = {d["question_id"] for d in dues}
-            return [q for q in self.questions.list_for_bank(bank_id, user_id) if q["id"] in due_qids]
-        return self.questions.list_for_bank(bank_id, user_id)
+        if family == "mistakes":
+            wanted = {m["question_id"] for m in self.practices.list_mistakes(user_id, bank_id) if not m.get("is_cleared")}
+        elif family == "due":
+            wanted = {d["question_id"] for d in self.practices.list_due_reviews(user_id, bank_id)}
+        elif family == "weak":
+            wanted = {w["question_id"] for w in self.practices.list_weak_questions(user_id, bank_id)}
+        else:
+            return self.questions.list_for_bank(bank_id, user_id)
+        # The bank listing owns visibility (access, archived, latest version);
+        # intersecting with it keeps one question row shape for every family.
+        return [q for q in self.questions.list_for_bank(bank_id, user_id) if q["id"] in wanted]
 
     def _chapters_for_banks(self, requested_banks: list[str], user_id: str) -> list[dict]:
         if not self.banks:
@@ -98,25 +139,23 @@ class PracticeService:
                 result.append(question)
         return result
 
-    def start_session(
+    def _plan_session(
         self,
         user_id: str,
         bank_id: str,
         mode: str = "PRACTICE",
         total_questions: int = 0,
-        time_limit: int = 0,
-        exam_profile_id: str | None = None,
         blueprint_id: str | None = None,
         question_ids: list[str] | None = None,
         config: dict | None = None,
-        record_mistakes: bool | None = None,
         bank_ids: list[str] | None = None,
     ) -> dict:
-        """Start a session.
+        """Resolve one request into the exact paper it would create.
 
-        ``bank_ids`` lets a scoped review (due/mistakes/killed/plan) span several
-        banks in one session. The primary ``bank_id`` remains the session's
-        display/report context; every bank in the set is permission-checked.
+        Creation and preview both call this, so the configurator's number and
+        the session it starts are produced by the same code: the candidate set
+        (preset family -> scope -> explicit allow-list -> truncation) exists in
+        exactly one place.
         """
         requested_banks: list[str] = []
         for bid in [bank_id, *(bank_ids or [])]:
@@ -130,10 +169,11 @@ class PracticeService:
                     raise LookupError("question bank not found")
                 bank_rows[bid] = row
 
+        family = preset_rules.candidate_family(mode, config)
         candidate_questions: list[dict] = []
         seen_ids: set[str] = set()
         for bid in requested_banks:
-            for item in self._candidate_questions_for_bank(mode, bid, user_id):
+            for item in self._candidate_questions_for_bank(family, bid, user_id):
                 if item["id"] in seen_ids:
                     continue
                 seen_ids.add(item["id"])
@@ -162,57 +202,146 @@ class PracticeService:
             import random
             selected = list(selected)
             random.SystemRandom().shuffle(selected)
+        return {
+            "requested_banks": requested_banks,
+            "bank_rows": bank_rows,
+            "family": family,
+            "requested_scope": requested_scope,
+            "candidate_count": len(questions),
+            "selected": selected,
+        }
+
+    def _refuse_empty_paper(self, plan: dict, question_ids: list[str] | None) -> None:
+        """A request that resolves to no question must be refused, never widened.
+
+        A valid scope that matches nothing is its own refusal (422). An empty
+        preset candidate set (due / mistakes / weak / killed), an empty bank or
+        an explicit allow-list that intersects nothing is the established 400
+        -- the weak preset must join that list, or a weak practice with nothing
+        in it would silently open the whole bank instead.
+        """
+        if scope_rules.has_scope(plan["requested_scope"]):
+            raise EmptyScopeError("当前筛选条件下没有符合条件的题目")
+        bank_rows = plan["bank_rows"]
+        empty_bank = bool(bank_rows) and all(
+            int(row.get("question_count") or 0) == 0 for row in bank_rows.values()
+        )
+        if empty_bank or plan["family"] != "all" or question_ids is not None:
+            raise ValueError("当前题库没有符合条件的题目")
+
+    def preview_session(
+        self,
+        user_id: str,
+        bank_id: str,
+        mode: str = "PRACTICE",
+        total_questions: int = 0,
+        question_ids: list[str] | None = None,
+        config: dict | None = None,
+        bank_ids: list[str] | None = None,
+    ) -> dict:
+        """Report the real size of the paper a start would create.
+
+        The configurator must not compute this itself: a bank-wide count would
+        promise a review preset more questions than its candidate set holds.
+        Preview never creates a session and never refuses an empty result -- an
+        empty set is a fact the caller shows (0, start disabled).
+        """
+        plan = self._plan_session(
+            user_id, bank_id, mode, total_questions, None, question_ids, config, bank_ids,
+        )
+        requested_scope = plan["requested_scope"]
+        return {
+            "mode": str(mode or "PRACTICE").strip().upper(),
+            "preset": preset_rules.canonical_preset(mode, config),
+            "family": plan["family"],
+            "count": plan["candidate_count"],
+            "selected_count": len(plan["selected"]),
+            "scope": scope_rules.describe_scope(requested_scope) if scope_rules.has_scope(requested_scope) else {},
+            "available": True,
+        }
+
+    def start_session(
+        self,
+        user_id: str,
+        bank_id: str,
+        mode: str = "PRACTICE",
+        total_questions: int = 0,
+        time_limit: int = 0,
+        exam_profile_id: str | None = None,
+        blueprint_id: str | None = None,
+        question_ids: list[str] | None = None,
+        config: dict | None = None,
+        record_mistakes: bool | None = None,
+        bank_ids: list[str] | None = None,
+    ) -> dict:
+        """Start a session.
+
+        ``bank_ids`` lets a scoped review (due/mistakes/killed/plan) span several
+        banks in one session. The primary ``bank_id`` remains the session's
+        display/report context; every bank in the set is permission-checked.
+        """
+        plan = self._plan_session(
+            user_id, bank_id, mode, total_questions, blueprint_id, question_ids, config, bank_ids,
+        )
+        selected = plan["selected"]
         if not selected:
-            # A bank with nothing in it cannot produce a paper; every mode must
-            # refuse, or the practice page opens onto an empty session. A valid
-            # scope that matches nothing is a separate, explicit refusal: the
-            # server must never widen it back to the whole bank.
-            if scope_rules.has_scope(requested_scope):
-                raise EmptyScopeError("当前筛选条件下没有符合条件的题目")
-            empty_bank = bool(bank_rows) and all(
-                int(row.get("question_count") or 0) == 0 for row in bank_rows.values()
-            )
-            if empty_bank or mode in ("MISTAKE", "FSRS", "ELIMINATION") or question_ids is not None:
-                raise ValueError("当前题库没有符合条件的题目")
+            self._refuse_empty_paper(plan, question_ids)
         question_refs = [
             {"question_id": item["id"], "version_id": item["version_id"], "bank_id": item["bank_id"]}
             for item in selected
         ]
 
+        # One canonical session config at every write point: the bank set, the
+        # preset marker the learner chose and the normalized scope. ``scope`` is
+        # always a dict (empty when nothing was filtered), so a report can tell
+        # "no restriction" apart from a legacy string without guessing.
+        requested_scope = plan["requested_scope"]
         session_config = dict(config or {})
-        session_config["bank_ids"] = requested_banks
-        if scope_rules.has_scope(requested_scope):
-            session_config["scope"] = scope_rules.describe_scope(requested_scope)
+        session_config["bank_ids"] = plan["requested_banks"]
+        session_config["preset"] = preset_rules.canonical_preset(mode, config)
+        session_config["scope"] = (
+            scope_rules.describe_scope(requested_scope) if scope_rules.has_scope(requested_scope) else {}
+        )
         if record_mistakes is not None:
             session_config["record_mistakes"] = record_mistakes
 
-        return self.practices.create_session(
+        # CR-14 / I12: every creation entry (practice, review queue, exam) goes
+        # through the same atomic gate. The conflict is decided inside the write
+        # transaction, so two concurrent starts cannot both succeed.
+        session, active = self.practices.create_session_unless_conflict(
             user_id, bank_id, mode, len(selected), time_limit, exam_profile_id, blueprint_id, question_refs,
             config=session_config,
         )
+        if session is None:
+            self._raise_conflict(active, user_id)
+        return session
 
     def list_active_sessions(self, user_id: str, mode: str | None = None) -> list[dict]:
-        import json
         raw = self.practices.list_active_sessions(user_id, mode)
-        sessions = []
-        for s in raw:
-            answers = json.loads(s.get("answers_json") or "{}")
-            questions = json.loads(s.get("questions_json") or "[]")
-            bank = self.banks.get_for_user(s["bank_id"], user_id) if self.banks else None
-            sessions.append({
-                "id": s["id"],
-                "bank_id": s["bank_id"],
-                "bank_name": bank.get("name") if bank else "未知题库",
-                "mode": s["mode"],
-                "total_questions": s["total_questions"] or len(questions),
-                "answered_count": len(answers),
-                "time_spent": s.get("time_spent", 0),
-                "time_limit": s.get("time_limit", 0),
-                "current_index": s.get("current_index", 0),
-                "created_at": s.get("created_at"),
-                "updated_at": s.get("updated_at"),
-            })
-        return sessions
+        return [self._describe_session_row(s, user_id) for s in raw]
+
+    def _describe_session_row(self, s: dict, user_id: str) -> dict:
+        """The display shape shared by the active list and a conflict answer."""
+        import json
+        answers = json.loads(s.get("answers_json") or "{}")
+        questions = json.loads(s.get("questions_json") or "[]")
+        bank = self.banks.get_for_user(s["bank_id"], user_id) if self.banks else None
+        return {
+            "id": s["id"],
+            "bank_id": s["bank_id"],
+            "bank_name": bank.get("name") if bank else "未知题库",
+            "mode": s["mode"],
+            "total_questions": s["total_questions"] or len(questions),
+            "answered_count": len(answers),
+            "time_spent": s.get("time_spent", 0),
+            "time_limit": s.get("time_limit", 0),
+            "current_index": s.get("current_index", 0),
+            "created_at": s.get("created_at"),
+            "updated_at": s.get("updated_at"),
+        }
+
+    def _raise_conflict(self, active: list[dict], user_id: str) -> None:
+        raise SessionConflictError([self._describe_session_row(row, user_id) for row in active])
 
     def list_history(self, user_id: str, mode: str | None = None, limit: int = 20) -> list[dict]:
         """Finished sessions with the report each one stored at completion.
@@ -364,13 +493,19 @@ class PracticeService:
             raise ValueError("答错时 FSRS 评级必须为 Again(1)")
         if result["correctness"] == "PARTIAL" and rating > 2:
             raise ValueError("部分得分最多只能选择 Hard(2)")
-        session = self.practices.create_session(
+        # The review queue is a session creation entry like any other (CR-14):
+        # it must not stack a second active FSRS session behind one already
+        # running. Validation above runs first, so an invalid rating keeps its
+        # established 422 instead of being reported as a conflict.
+        session, active = self.practices.create_session_unless_conflict(
             user_id,
             question["bank_id"],
             "FSRS",
             1,
             question_refs=[{"question_id": question["id"], "version_id": question["version_id"], "bank_id": question["bank_id"]}],
         )
+        if session is None:
+            self._raise_conflict(active, user_id)
         attempt_res = self.submit_attempt(user_id, session["id"], question_id, user_answer, rating, mistake_cause)
         self.complete_session(user_id, session["id"])
         return attempt_res
@@ -604,7 +739,7 @@ class PracticeService:
             "score": total_score,
             "accuracy": accuracy,
             "time_spent": int(session.get("time_spent") or 0),
-            "scope": __import__("json").loads(session.get("config_json") or "{}").get("scope") or {},
+            "scope": _report_scope(__import__("json").loads(session.get("config_json") or "{}")),
             "type_stats": type_stats,
             "tag_stats": tag_stats,
             "answers": answers,

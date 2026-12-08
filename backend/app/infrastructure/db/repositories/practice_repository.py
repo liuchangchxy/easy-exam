@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict
 
 from backend.app.domain.learning.recording_policy import resolve_recording_policy
+from backend.app.domain.learning.session_mode import conflict_modes
 from backend.app.infrastructure.db.connection import transaction
 from backend.app.infrastructure.learning.fsrs_adapter import FSRS5
 
@@ -131,6 +132,56 @@ class PracticeRepository:
                  json.dumps(config or {}, ensure_ascii=False)),
             )
         return self.get_session(session_id, user_id)
+
+    def create_session_unless_conflict(
+        self,
+        user_id: str,
+        bank_id: str,
+        mode: str,
+        total_questions: int,
+        time_limit: int = 0,
+        exam_profile_id: str | None = None,
+        blueprint_id: str | None = None,
+        question_refs: list[dict] | None = None,
+        config: dict | None = None,
+    ) -> tuple[dict | None, list[dict]]:
+        """Create a session atomically, refusing when the same mode is active.
+
+        CR-14 / I12: a second *active* session of the same mode must never come
+        into existence, whichever entry point asked for it. A plain
+        ``list_active_sessions`` check followed by an insert is not enough: two
+        requests can both read "no active session" and both insert. SQLite's
+        schema has no partial unique index on active rows, so the only correct
+        place for the check is inside the write transaction itself.
+
+        ``BEGIN IMMEDIATE`` takes the write lock before the read, so concurrent
+        creators serialize: the second one observes the first one's row and is
+        refused. Returns ``(session, [])`` on success and ``(None, active)`` with
+        the blocking sessions otherwise.
+        """
+        session_id = str(uuid.uuid4())
+        family = conflict_modes(mode)
+        placeholders = ",".join("?" for _ in family)
+        with transaction(self.db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            rows = conn.execute(
+                f"""SELECT * FROM practice_sessions
+                    WHERE user_id = ? AND is_completed = 0 AND mode IN ({placeholders})
+                    ORDER BY updated_at DESC""",
+                (user_id, *family),
+            ).fetchall()
+            if rows:
+                return None, [dict(row) for row in rows]
+            conn.execute(
+                """INSERT INTO practice_sessions(
+                    id, user_id, bank_id, mode, total_questions, time_limit,
+                    exam_profile_id, blueprint_id, questions_json, config_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (session_id, user_id, bank_id, mode, total_questions, time_limit,
+                 exam_profile_id, blueprint_id, json.dumps(question_refs or [], ensure_ascii=False),
+                 json.dumps(config or {}, ensure_ascii=False)),
+            )
+        return self.get_session(session_id, user_id), []
 
     def get_session(self, session_id: str, user_id: str) -> dict | None:
         with transaction(self.db_path) as conn:
@@ -1029,6 +1080,13 @@ class PracticeRepository:
             return [dict(row) for row in conn.execute(sql, params).fetchall()]
 
     def list_due_reviews(self, user_id: str, bank_id: str | None = None) -> list[dict]:
+        """The executable review set (BR-237 / CR-05), and nothing else.
+
+        Due is a card attribute (``due_at <= now``); the set is due AND not
+        killed AND not archived AND still accessible. It must not add a
+        weak/mistake condition on top: that would hide a genuinely due card the
+        learner never flagged, and make "due" a second name for the weak set.
+        """
         sql = """SELECT f.user_id, f.question_id, i.bank_id, qv.stem, qv.type,
                          COALESCE(m.mistake_count, 0) AS mistake_count,
                          COALESCE(m.is_cleared, 0) AS is_cleared,
@@ -1044,7 +1102,6 @@ class PracticeRepository:
                   LEFT JOIN kill_records k ON k.user_id = f.user_id AND k.question_id = f.question_id
                   WHERE f.user_id = ? AND k.question_id IS NULL
                     AND datetime(replace(f.due_at, 'T', ' ')) <= CURRENT_TIMESTAMP
-                    AND (w.question_id IS NOT NULL OR (m.question_id IS NOT NULL AND m.is_cleared = 0))
                     AND qv.version_number = (SELECT MAX(version_number) FROM question_versions WHERE question_id = f.question_id)"""
         params = [user_id]
         if bank_id:
@@ -1171,8 +1228,7 @@ class PracticeRepository:
                    LEFT JOIN mistake_records mr ON mr.user_id = f.user_id AND mr.question_id = f.question_id
                    LEFT JOIN weak_question_flags w ON w.user_id = f.user_id AND w.question_id = f.question_id
                    WHERE f.user_id = ? AND k.question_id IS NULL
-                     AND datetime(replace(f.due_at, 'T', ' ')) <= CURRENT_TIMESTAMP
-                     AND (w.question_id IS NOT NULL OR (mr.question_id IS NOT NULL AND mr.is_cleared = 0))""" + due_filter,
+                     AND datetime(replace(f.due_at, 'T', ' ')) <= CURRENT_TIMESTAMP""" + due_filter,
                 [user_id, *bank_params],
             ).fetchone()[0]
 

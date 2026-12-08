@@ -29,9 +29,11 @@ describe('presetConfig', () => {
     expect(presetConfig('recite')).toMatchObject({ answer_mode: 'RECITE', feedback: 'DEFERRED' })
   })
 
-  it('due, mistakes and weak route to the review engines', () => {
+  it('due routes to FSRS, mistakes to MISTAKE and weak to ordinary practice', () => {
     expect(presetConfig('due').mode).toBe('FSRS')
-    expect(presetConfig('weak').mode).toBe('FSRS')
+    // BR-238 / CR-29: the weak view lists flagged questions even when they are
+    // not due, so it starts a plain practice over that set rather than FSRS 专项.
+    expect(presetConfig('weak')).toMatchObject({ mode: 'PRACTICE', scope: 'weak' })
     expect(presetConfig('mistakes')).toMatchObject({ mode: 'MISTAKE', scope: 'mistakes' })
   })
 

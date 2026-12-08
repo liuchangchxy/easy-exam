@@ -90,7 +90,13 @@ def create_app(db_path: str | None = None, dist_dir: str | Path | None = None) -
         detail_text = str(exc.detail) if isinstance(exc.detail, str) else ""
         code = f"HTTP_{exc.status_code}"
         params = {}
-        if request.url.path == "/api/v1/auth/login" and exc.status_code == 401:
+        if isinstance(exc.detail, dict) and exc.detail.get("code"):
+            # A route may carry its own stable error code and structured
+            # parameters (session conflict, for example). The envelope stays
+            # uniform; only the code and params come from the route.
+            code = str(exc.detail["code"])
+            params = {key: value for key, value in exc.detail.items() if key != "code"}
+        elif request.url.path == "/api/v1/auth/login" and exc.status_code == 401:
             code = "AUTH_INVALID_CREDENTIALS"
         elif request.url.path == "/api/v1/auth/register" and exc.status_code == 409:
             code = "AUTH_ACCOUNT_EXISTS"

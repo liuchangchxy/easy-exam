@@ -78,12 +78,20 @@ class _RepositoryCase(unittest.TestCase):
         })
 
     def _answer(self, question, answer, rating=1, session=None):
-        session = session or self.practice_service.start_session(
-            self.user_id, self.bank_id, mode="PRACTICE", question_ids=[question["id"]],
-        )
-        return self.practice_service.submit_attempt(
+        # A session handed in by the caller belongs to the test (it may need to
+        # stay open for a later late rating), so only the ones started here are
+        # closed again. CR-14 then keeps the next standalone answer unblocked.
+        owns_session = session is None
+        if owns_session:
+            session = self.practice_service.start_session(
+                self.user_id, self.bank_id, mode="PRACTICE", question_ids=[question["id"]],
+            )
+        attempt = self.practice_service.submit_attempt(
             self.user_id, session["id"], question["id"], answer, fsrs_rating=rating,
         )
+        if owns_session:
+            self.practice_service.complete_session(self.user_id, session["id"])
+        return attempt
 
     def _edit(self, question, answer, options=None):
         return self.questions.create_next_version(self.user_id, question["id"], {
@@ -216,8 +224,19 @@ class CrossSessionRatingTests(_RepositoryCase):
         old_attempt = self._answer(q, "A", rating=2, session=old_session)
         self.assertEqual(old_attempt["correctness"], "CORRECT")
 
-        # A newer session (same learner, same question) advances the card.
-        self._answer(q, "A", rating=4)
+        # A newer session (same learner, same question) advances the card. It is
+        # created straight through the repository because CR-14 now refuses a
+        # second active PRACTICE session from the service: this test is about
+        # rating order across sessions, and rows written before the gate (or by
+        # a concurrent writer) still have to be handled correctly.
+        newer_session = self.practices.create_session(
+            self.user_id, self.bank_id, "PRACTICE", 1,
+            question_refs=[{
+                "question_id": q["id"], "version_id": q["version_id"], "bank_id": self.bank_id,
+            }],
+        )
+        self._answer(q, "A", rating=4, session=newer_session)
+        self.practice_service.complete_session(self.user_id, newer_session["id"])
         card_after_newer = self._card()
         self.assertIsNotNone(card_after_newer)
 

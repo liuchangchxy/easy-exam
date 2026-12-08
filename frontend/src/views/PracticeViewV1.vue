@@ -2289,6 +2289,11 @@ const reportScope = computed(() => practiceReport.value?.scope || null)
 const reportScopeLabel = computed(() => {
   const scope = reportScope.value
   if (!scope) return ''
+  // Sessions stored before the config was normalised kept `scope` as a bare
+  // preset string ("all", "weak", ...). A string means "no explicit filter",
+  // which the report states plainly instead of hiding the tag; a missing or
+  // empty filter set reads the same way.
+  if (typeof scope === 'string') return t('ep.practice.scope_all')
   const parts = []
   const typeKeys = {
     objective: 'ep.brush.type_objective',
@@ -2304,7 +2309,7 @@ const reportScopeLabel = computed(() => {
   if (scope.difficulties?.length) parts.push(t('ep.practice.report_scope_difficulty', { values: scope.difficulties.join('/') }))
   if (scope.chapter_ids?.length) parts.push(t('ep.practice.report_scope_chapters', { count: scope.chapter_ids.length }))
   if (scope.tag_ids?.length) parts.push(t('ep.practice.report_scope_tags', { count: scope.tag_ids.length }))
-  return parts.join(' · ')
+  return parts.join(' · ') || t('ep.practice.scope_all')
 })
 
 /**

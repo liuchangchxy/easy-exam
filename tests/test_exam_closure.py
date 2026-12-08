@@ -132,6 +132,12 @@ class TestExamClosure(unittest.TestCase):
             headers=self.headers,
         ).json()
         self.assertEqual(len(questions), 2, "The requested paper size must cap blueprint selection")
+        # CR-14: an unfinished EXAM blocks the next EXAM for the same learner.
+        # The first paper is finished here because this test compares two
+        # separately sized papers, not two concurrent exams.
+        self.client.post(
+            f"/api/v1/practice/sessions/{session.json()['id']}/complete", headers=self.headers,
+        )
 
         full = self.client.post("/api/v1/exams/sessions", headers=self.headers, json={
             "bank_id": bank["id"],

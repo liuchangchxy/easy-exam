@@ -407,7 +407,8 @@ export default {
     "QUESTION_INVALID_MULTI": "Multiple-choice questions must contain at least 2 options and at least 2 distinct correct answers.",
     "VALIDATION_FAILED": "Validation failed: {detail}",
     "AI_NOT_CONFIGURED": "AI is not configured or is unavailable. Check the AI service in Settings.",
-    "AI_GENERATION_FAILED": "AI could not produce a valid variant question. Try again or adjust the prompt."
+    "AI_GENERATION_FAILED": "AI could not produce a valid variant question. Try again or adjust the prompt.",
+    "SESSION_ACTIVE_CONFLICT": "An unfinished session of the same mode is still active. Continue it, end it and start a new one, or cancel."
   },
   "settings": {
     "title": "Settings",

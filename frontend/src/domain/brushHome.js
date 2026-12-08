@@ -88,7 +88,10 @@ export function presetConfig(presetKey, overrides = {}) {
       preset.scope = 'mistakes'
       break
     case 'weak':
-      preset.mode = 'FSRS'
+      // BR-238 / CR-29: the weak view lists every flagged question, including
+      // ones that are not due. It therefore starts an ordinary practice over
+      // that set; only the due view starts FSRS 专项.
+      preset.mode = 'PRACTICE'
       preset.scope = 'weak'
       break
     case 'custom':
@@ -109,8 +112,7 @@ export function presetConfig(presetKey, overrides = {}) {
 export function sessionPayload({ bankIds = [], presetKey = 'today', config = {}, questionIds = null }) {
   const banks = [...new Set((bankIds || []).filter(Boolean))]
   const scope = config.scope || 'all'
-  let mode = config.mode || 'PRACTICE'
-  if (scope === 'due' || scope === 'weak') mode = 'FSRS'
+  const mode = config.mode || 'PRACTICE'
   const payload = {
     bank_id: banks[0] || '',
     mode,

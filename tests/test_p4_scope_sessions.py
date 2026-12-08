@@ -76,6 +76,11 @@ class ScopeSessionTest(unittest.TestCase):
             f"/api/v1/practice/sessions/{resp.json()['id']}", headers=self.headers
         ).json()
         self.assertEqual([q["id"] for q in session["questions"]], [essay["id"]])
+        # CR-14: close this paper before asking for the next one. Two papers in
+        # the same mode are a conflict, not two ways to compare the filter.
+        self.client.post(
+            f"/api/v1/practice/sessions/{resp.json()['id']}/complete", headers=self.headers,
+        )
 
         resp2 = self.start({
             "bank_id": self.bank["id"], "mode": "PRACTICE",
