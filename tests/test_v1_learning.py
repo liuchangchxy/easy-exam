@@ -119,6 +119,30 @@ class TestV1Learning(unittest.TestCase):
             self.assertEqual(response.json()["coverage_percent"], 50.0)
             self.assertEqual(response.json()["recent"]["correct_rate"], 100.0)
 
+    def test_today_metrics_are_the_attempts_recorded_today(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            client = TestClient(create_app(str(Path(tmp) / "db.sqlite")))
+            client.post("/api/v1/auth/register", json={"username": "today_user", "password": "password-123456"})
+            token = client.post("/api/v1/auth/login", json={"username": "today_user", "password": "password-123456"}).json()["token"]
+            headers = {"Authorization": f"Bearer {token}"}
+            bank = client.post("/api/v1/banks", headers=headers, json={"name": "今日题库"}).json()
+            q1 = client.post(f"/api/v1/banks/{bank['id']}/questions", headers=headers, json={"stem": "对", "answer": "A", "options": [{"key": "A", "content": "1"}, {"key": "B", "content": "2"}]}).json()
+            q2 = client.post(f"/api/v1/banks/{bank['id']}/questions", headers=headers, json={"stem": "错", "answer": "A", "options": [{"key": "A", "content": "1"}, {"key": "B", "content": "2"}]}).json()
+
+            empty = client.get("/api/v1/learning/today", headers=headers).json()
+            self.assertEqual(empty["attempts"], 0)
+            self.assertIsNone(empty["accuracy"], "没有作答时正确率不能伪装成 0%")
+
+            session = client.post("/api/v1/practice/sessions", headers=headers, json={"bank_id": bank["id"]}).json()
+            client.post(f"/api/v1/practice/sessions/{session['id']}/attempts", headers=headers, json={"question_id": q1["id"], "user_answer": "A"})
+            client.post(f"/api/v1/practice/sessions/{session['id']}/attempts", headers=headers, json={"question_id": q2["id"], "user_answer": "B"})
+
+            today = client.get("/api/v1/learning/today", headers=headers).json()
+            self.assertEqual(today["attempts"], 2)
+            self.assertEqual(today["correct"], 1)
+            self.assertEqual(today["accuracy"], 50.0)
+            self.assertEqual(today["questions"], 2)
+
     def test_learning_trends_includes_weak_points_review_completion_and_time_trends(self):
         with tempfile.TemporaryDirectory() as tmp:
             client = TestClient(create_app(str(Path(tmp) / "db.sqlite")))

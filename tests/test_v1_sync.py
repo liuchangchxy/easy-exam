@@ -213,13 +213,23 @@ class TestV1Sync(unittest.TestCase):
 
     def test_abandon_active_session_and_abandon_all(self):
         """Active unfinished sessions can be individually abandoned or batch abandoned."""
-        # Create 3 active sessions
-        sess1 = self.client.post("/api/v1/practice/sessions", headers=self.auth, json={"bank_id": self.bank_id, "mode": "PRACTICE"}).json()
-        sess2 = self.client.post("/api/v1/practice/sessions", headers=self.auth, json={"bank_id": self.bank_id, "mode": "PRACTICE"}).json()
-        sess3 = self.client.post("/api/v1/practice/sessions", headers=self.auth, json={"bank_id": self.bank_id, "mode": "PRACTICE"}).json()
+        # CR-14: one active session per mode; Practice and Mock are different
+        # modes and therefore coexist. A second Practice while the first is
+        # active is a conflict, not a third active row.
+        practice = self.client.post("/api/v1/practice/sessions", headers=self.auth, json={"bank_id": self.bank_id, "mode": "PRACTICE"})
+        self.assertEqual(practice.status_code, 201, practice.text)
+        sess1 = practice.json()
+        exam = self.client.post("/api/v1/exams/sessions", headers=self.auth, json={"bank_id": self.bank_id})
+        self.assertEqual(exam.status_code, 201, exam.text)
+        sess2 = exam.json()
+
+        conflict = self.client.post("/api/v1/practice/sessions", headers=self.auth, json={"bank_id": self.bank_id, "mode": "PRACTICE"})
+        self.assertEqual(conflict.status_code, 409, conflict.text)
+        self.assertEqual(conflict.json()["detail"]["code"], "SESSION_ACTIVE_CONFLICT")
 
         active = self.client.get("/api/v1/practice/sessions/active", headers=self.auth).json()
-        self.assertEqual(len(active), 3)
+        self.assertEqual(len(active), 2)
+        self.assertEqual({s["id"] for s in active}, {sess1["id"], sess2["id"]})
 
         # Abandon individual session 1
         res = self.client.post(f"/api/v1/practice/sessions/{sess1['id']}/abandon", headers=self.auth)
@@ -227,14 +237,14 @@ class TestV1Sync(unittest.TestCase):
         self.assertEqual(res.json()["status"], "abandoned")
 
         active_after = self.client.get("/api/v1/practice/sessions/active", headers=self.auth).json()
-        self.assertEqual(len(active_after), 2)
+        self.assertEqual(len(active_after), 1)
         active_ids = [s["id"] for s in active_after]
         self.assertNotIn(sess1["id"], active_ids)
 
         # Abandon all remaining sessions
         res_all = self.client.post("/api/v1/practice/sessions/abandon-all", headers=self.auth)
         self.assertEqual(res_all.status_code, 200)
-        self.assertEqual(res_all.json()["count"], 2)
+        self.assertEqual(res_all.json()["count"], 1)
 
         active_empty = self.client.get("/api/v1/practice/sessions/active", headers=self.auth).json()
         self.assertEqual(len(active_empty), 0)

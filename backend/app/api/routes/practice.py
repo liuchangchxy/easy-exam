@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from backend.app.dependencies import current_user
+from backend.app.application.practice_service import EmptyScopeError, SessionConflictError
 
 router = APIRouter(prefix="/practice", tags=["practice"])
 
@@ -41,9 +42,43 @@ class FlagPayload(BaseModel):
     question_id: str
 
 
+@router.get("/sessions/history")
+def list_history(mode: str | None = None, limit: int = 20, request: Request = None, user=Depends(current_user)):
+    """Finished sessions and the report each one stored at completion."""
+    return request.app.state.services.practice.list_history(user["id"], mode, limit)
+
+
 @router.get("/sessions/active")
 def list_active_sessions(request: Request, mode: str | None = None, user=Depends(current_user)):
     return request.app.state.services.practice.list_active_sessions(user["id"], mode)
+
+
+class PreviewSessionPayload(BaseModel):
+    bank_id: str
+    bank_ids: list[str] | None = None
+    mode: str = "PRACTICE"
+    total_questions: int = 0
+    question_ids: list[str] | None = None
+    config: dict | None = None
+
+
+@router.post("/sessions/preview")
+def preview_session(payload: PreviewSessionPayload, request: Request, user=Depends(current_user)):
+    """The real size of the paper a start would create (P4 §11.2).
+
+    The configurator must show the number the server will actually pick, so it
+    asks here instead of counting the bank itself. Preview never creates a
+    session; an empty result is a fact (0), not an error.
+    """
+    try:
+        return request.app.state.services.practice.preview_session(
+            user["id"], payload.bank_id, payload.mode, payload.total_questions,
+            question_ids=payload.question_ids,
+            config=payload.config,
+            bank_ids=payload.bank_ids,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
 
 
 @router.post("/sessions", status_code=201)
@@ -58,6 +93,10 @@ def start_session(payload: StartSessionPayload, request: Request, user=Depends(c
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except EmptyScopeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except SessionConflictError as exc:
+        raise HTTPException(status_code=409, detail={"code": exc.code, "sessions": exc.sessions}) from exc
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 

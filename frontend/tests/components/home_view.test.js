@@ -45,12 +45,14 @@ vi.mock('../../src/api/practice', () => ({
 vi.mock('../../src/api/mistakes', () => ({
   listDueMistakes: vi.fn().mockResolvedValue([]),
   listMistakes: vi.fn().mockResolvedValue([]),
+  listWeakMistakes: vi.fn().mockResolvedValue([]),
 }))
 
 vi.mock('../../src/api/learning', () => ({
   getLearningSummary: vi.fn().mockResolvedValue({}),
   getLearningTrends: vi.fn().mockResolvedValue(null),
   getStudyPlan: vi.fn(async () => mockState.plan),
+  getTodayLearning: vi.fn().mockResolvedValue({}),
 }))
 
 vi.mock('../../src/api/ai', () => ({

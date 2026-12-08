@@ -139,6 +139,15 @@ export const listBankQuestionsContent = (token, bankId, options = {}) => {
   })
 }
 
+/**
+ * The questions a practice session can actually draw: current version, not
+ * deleted, and excluding questions this learner has killed. The setup dialog
+ * counts against this list so its promise matches the server's candidate set.
+ */
+export const listBankPracticeQuestions = (token, bankId) => request(`/banks/${bankId}/questions`, {
+  headers: authHeaders(token),
+})
+
 export const batchBankQuestions = (token, bankId, payload) => request(`/banks/${bankId}/questions/batch`, {
   method: 'POST',
   headers: authHeaders(token),

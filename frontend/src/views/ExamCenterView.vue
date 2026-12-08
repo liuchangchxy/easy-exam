@@ -211,10 +211,21 @@
         <p class="hint">{{ t('ep.exam.start_hint') }}</p>
         <div class="bank-actions">
           <button type="button" @click="showSetup = false">{{ t('ep.common.cancel') }}</button>
-          <button type="submit" class="primary" :disabled="starting || !setupValid">{{ t('ep.exam.start') }}</button>
+          <button type="submit" class="primary" :disabled="starting || startPending || !setupValid">{{ t('ep.exam.start') }}</button>
         </div>
       </form>
     </AppDialog>
+
+    <!-- CR-14: a running mock exam is a conflict, resolved here like every
+         other start entry instead of stacking a second exam. -->
+    <StartStudyPanel
+      :show="showBlocked"
+      :sessions="blockedSessions"
+      :busy="startPending"
+      @continue="continueBlocked"
+      @end-and-start="endBlockedAndStart"
+      @cancel="closeBlocked"
+    />
 
     <!-- Blueprint editor -->
     <AppDialog
@@ -309,9 +320,11 @@ import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import AppDialog from '../components/AppDialog.vue'
 import LinearIcon from '../components/LinearIcon.vue'
+import StartStudyPanel from '../components/StartStudyPanel.vue'
 import { useLocale } from '../composables/useLocale.js'
 import { useDirtyGuard } from '../composables/useDirtyGuard.js'
 import { useConfirm } from '../composables/useConfirm.js'
+import { useStartStudy } from '../composables/useStartStudy.js'
 import { listBanks } from '../api/banks'
 import { listProfiles, createProfile, getBlueprint, saveBlueprint, startExam } from '../api/exams'
 import { listActiveSessions, abandonSession } from '../api/practice'
@@ -337,6 +350,18 @@ const showSetup = ref(false)
 const starting = ref(false)
 const setupError = ref('')
 const setup = ref({ bankId: '', profileId: '', total: 50, minutes: 120, recordMistakes: true })
+
+// Every mock-exam start runs the shared conflict gate (CR-14 / GAP-203); the
+// exam payload has no `mode` field, so the gate is told which mode it starts.
+const showBlocked = ref(false)
+const blockedSessions = ref([])
+let blockedPayload = null
+const {
+  start: startStudy,
+  continueSession,
+  endAndStart,
+  pending: startPending,
+} = useStartStudy(() => props.token)
 
 const editingProfile = ref(null)
 const bpForm = ref({ negative_mark: 0, sections: [] })
@@ -489,21 +514,60 @@ async function beginExam() {
   }
   starting.value = true
   setupError.value = ''
-  try {
-    const session = await startExam(props.token, {
-      bank_id: setup.value.bankId,
-      total_questions: Number(setup.value.total),
-      time_limit: Number(setup.value.minutes),
-      profile_id: setup.value.profileId || undefined,
-      record_mistakes: setup.value.recordMistakes,
-    })
+  const payload = {
+    bank_id: setup.value.bankId,
+    total_questions: Number(setup.value.total),
+    time_limit: Number(setup.value.minutes),
+    profile_id: setup.value.profileId || undefined,
+    record_mistakes: setup.value.recordMistakes,
+  }
+  const result = await startStudy(payload, {
+    navigate: session => {
+      showSetup.value = false
+      emit('mock-exam', session)
+    },
+    create: startExam,
+    mode: 'EXAM',
+  })
+  starting.value = false
+  if (result?.blocked?.length) {
+    blockedSessions.value = result.blocked
+    blockedPayload = payload
+    showBlocked.value = true
+    return
+  }
+  if (result?.error) setupError.value = result.error.detail || result.error.message
+}
+
+function closeBlocked() {
+  showBlocked.value = false
+  blockedSessions.value = []
+  blockedPayload = null
+}
+
+function continueBlocked() {
+  const [session] = blockedSessions.value
+  closeBlocked()
+  showSetup.value = false
+  continueSession(session, item => emit('resume-session', item))
+}
+
+async function endBlockedAndStart() {
+  const sessions = blockedSessions.value
+  const payload = blockedPayload
+  closeBlocked()
+  if (!payload) return
+  const result = await endAndStart(sessions, payload, session => {
     showSetup.value = false
     emit('mock-exam', session)
-  } catch (err) {
-    setupError.value = err.detail || err.message
-  } finally {
-    starting.value = false
+  }, { create: startExam })
+  if (result?.blocked?.length) {
+    blockedSessions.value = result.blocked
+    blockedPayload = payload
+    showBlocked.value = true
+    return
   }
+  if (result?.error) setupError.value = result.error.detail || result.error.message
 }
 
 async function abandon(session) {

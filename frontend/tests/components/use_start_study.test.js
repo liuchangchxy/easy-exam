@@ -79,7 +79,10 @@ describe('useStartStudy', () => {
     expect(result.session).toEqual({ id: 's-new', mode: 'PRACTICE' })
   })
 
-  it('uses abandon-all only when the returned list spans every active mode', async () => {
+  it('never discards a cross-mode session when only the same mode conflicted', async () => {
+    // The caller hands back exactly the rows the conflict check returned, but
+    // `endAndStart` still abandons them one by one: a mock exam running in
+    // another tab is not this practice's conflict and must survive.
     const sessions = [
       { id: 's1', mode: 'PRACTICE' },
       { id: 's2', mode: 'EXAM' },
@@ -88,9 +91,29 @@ describe('useStartStudy', () => {
 
     await endAndStart(sessions, payload, vi.fn())
 
-    expect(abandonAllSessions).toHaveBeenCalledWith('t1')
-    expect(abandonSession).not.toHaveBeenCalled()
+    expect(abandonSession.mock.calls).toEqual([['t1', 's1'], ['t1', 's2']])
+    expect(abandonAllSessions).not.toHaveBeenCalled()
     expect(startSession).toHaveBeenCalledWith('t1', payload)
+  })
+
+  it('turns a raced 409 conflict back into the blocking panel', async () => {
+    // The pre-check passed, but another tab created the session first. The
+    // server answers 409 with the blocking rows; the caller should render the
+    // same decision panel instead of a bare error toast.
+    const raced = [{ id: 's-race', mode: 'PRACTICE' }]
+    startSession.mockRejectedValue({
+      status: 409,
+      code: 'SESSION_ACTIVE_CONFLICT',
+      structuredDetail: { code: 'SESSION_ACTIVE_CONFLICT', sessions: raced },
+    })
+    const navigate = vi.fn()
+    const { start, error } = useStartStudy(token)
+
+    const result = await start(payload, { navigate })
+
+    expect(result).toEqual({ blocked: raced })
+    expect(navigate).not.toHaveBeenCalled()
+    expect(error.value).toBe('')
   })
 
   it('continues an existing session through the caller-supplied navigation', () => {

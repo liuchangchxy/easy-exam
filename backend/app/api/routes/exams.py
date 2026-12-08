@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from backend.app.dependencies import current_user
+from backend.app.application.practice_service import SessionConflictError
 
 router = APIRouter(prefix="/exams", tags=["exams"])
 
@@ -77,6 +78,14 @@ def start_exam(payload: ExamSessionPayload, request: Request, user=Depends(curre
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except SessionConflictError as exc:
+        # CR-14: the exam entry runs the same gate as practice. Only an active
+        # EXAM conflicts; a running practice session must not block a mock exam.
+        raise HTTPException(status_code=409, detail={"code": exc.code, "sessions": exc.sessions}) from exc
+    except ValueError as exc:
+        # Blueprint shortage or a scope that matches nothing is a request the
+        # server understood but cannot satisfy; no session was created.
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.post("/sessions/{session_id}/complete")

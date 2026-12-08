@@ -1,5 +1,6 @@
 import { authHeaders, request } from './client'
 
+export const getTodayLearning = token => request('/learning/today', { headers: authHeaders(token) })
 export const getLearningSummary = token => request('/learning/summary', { headers: authHeaders(token) })
 export const getLearningTrends = (token, params = {}) => {
   const query = new URLSearchParams(params).toString()

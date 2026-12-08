@@ -138,6 +138,10 @@ class TestV1Architecture(unittest.TestCase):
         self.assertEqual(mistake_qs[0]["id"], q2["id"])
 
         # Start MISTAKE mode session with specific question_ids
+        # CR-14: the MISTAKE session above is still active; a second MISTAKE
+        # start is a conflict. This test is about the allow-list inside the
+        # mode's queue, so the first one is closed before the next is asked for.
+        self.client.post(f"/api/v1/practice/sessions/{mistake_sess['id']}/abandon", headers=headers)
         scoped_sess = self.client.post(
             "/api/v1/practice/sessions",
             headers=headers,
@@ -865,6 +869,9 @@ class TestV1Architecture(unittest.TestCase):
         self.assertEqual(resp_mistake_ok.json()["total_questions"], 1)
 
         # 但若同时传入 [q1, q2]，由于 q1 不是错题，只有 q2 会入选
+        # CR-14：上面那个 MISTAKE 会话仍然活跃，同模式再开会被拒绝；这里比较的是
+        # 候选集内的白名单过滤，所以先结束上一个会话。
+        self.client.post(f"/api/v1/practice/sessions/{resp_mistake_ok.json()['id']}/abandon", headers=headers)
         resp_mistake_mixed = self.client.post(
             "/api/v1/practice/sessions", headers=headers,
             json={"bank_id": bank["id"], "mode": "MISTAKE", "question_ids": [q1["id"], q2["id"]]},
@@ -1123,6 +1130,9 @@ class TestV1Architecture(unittest.TestCase):
         })
         mistakes_after_first = self.client.get("/api/v1/mistakes", headers=headers).json()
         self.assertEqual(len(mistakes_after_first), 0, "When record_mistakes is False, wrong answer must not enter mistake records")
+        # CR-14: an unfinished EXAM blocks the next EXAM for this learner, so the
+        # first mock is abandoned before the second strategy is exercised.
+        self.client.post(f"/api/v1/practice/sessions/{sess_no_record['id']}/abandon", headers=headers)
 
         # 2. 模考 session 指定 record_mistakes = True (默认行为)
         sess_record = self.client.post("/api/v1/exams/sessions", headers=headers, json={
@@ -1473,6 +1483,8 @@ class TestV1Architecture(unittest.TestCase):
         self.assertEqual(len(sess_qs), 2)
         for q in sess_qs:
             self.assertEqual(q.get("chapter_id"), "chap_01")
+        # CR-14: finish this paper before opening the fallback one.
+        self.client.post(f"/api/v1/practice/sessions/{session['id']}/complete", headers=headers)
 
         # Graceful fallback: section asks for 5 questions from chap_01, but only 2 exist;
         # Should gracefully return 3 questions total (2 from chap_01 + 1 fallback from bank) without crashing.

@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from backend.app.dependencies import current_user
+from backend.app.application.practice_service import SessionConflictError
 
 router = APIRouter(prefix="/mistakes", tags=["mistakes"])
 
@@ -49,5 +50,9 @@ def review_question(question_id: str, payload: ReviewPayload, request: Request, 
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except SessionConflictError as exc:
+        # The review queue opens a one-question FSRS session; an FSRS session
+        # already running is the same mode conflict as anywhere else.
+        raise HTTPException(status_code=409, detail={"code": exc.code, "sessions": exc.sessions}) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

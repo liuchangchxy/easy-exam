@@ -150,6 +150,43 @@ class TamperGuardDiffAnalysisTest(unittest.TestCase):
         self.assertEqual(check_tampering(diff), [])
 
 
+class WhitespaceGateTest(unittest.TestCase):
+    """空白门禁必须与 CI 的 `git diff --check` 同判据。
+
+    `check_whitespace.py` 过去在测试前先 `rstrip("\\r\\n")`，因此永远看不到
+    CRLF；CI 第二步 `git diff --check` 却把新增行行尾的 `\\r` 判为 trailing
+    whitespace。PR #100 的 5d51e59 正是"本地全绿、CI 变红"。
+    """
+
+    def setUp(self):
+        import tempfile
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _check(self, name: str, payload: bytes) -> int:
+        from scripts.check_whitespace import check_file
+
+        path = self.dir / name
+        path.write_bytes(payload)
+        return check_file(str(path))
+
+    def test_crlf_file_is_reported(self):
+        self.assertEqual(self._check("crlf.py", b"a = 1\r\nb = 2\r\n"), 1)
+
+    def test_lf_file_is_clean(self):
+        self.assertEqual(self._check("lf.py", b"a = 1\nb = 2\n"), 0)
+
+    def test_trailing_space_is_still_reported(self):
+        self.assertEqual(self._check("trail.py", b"a = 1  \n"), 1)
+
+    def test_lone_cr_inside_a_line_is_not_flagged(self):
+        """DECISIONS.md 里有一个作为正文的字面 `\\r`，不是行尾，不能误报。"""
+        self.assertEqual(self._check("prose.md", "行尾 `\\r` 被判为空白\n".encode("utf-8")), 0)
+
+
 class GuardRangeAndRegistryTests(unittest.TestCase):
     """§10: the gate must judge the real PR diff and only pass scoped, signed-off changes."""
 

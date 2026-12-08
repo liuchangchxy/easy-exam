@@ -9,6 +9,10 @@ class LearningService:
     def summary(self, user_id: str) -> dict:
         return self.practices.summary(user_id)
 
+    def today(self, user_id: str) -> dict:
+        """Today's verified activity for the brush-home facts row."""
+        return self.practices.today_metrics(user_id)
+
     def trends(self, user_id: str, bank_id: str | None = None, window_days: int = 14) -> dict:
         return self.practices.trends(user_id, bank_id, window_days)
 
