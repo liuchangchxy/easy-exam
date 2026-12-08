@@ -257,8 +257,19 @@ test('Bank Batch E2E: select, batch chapter, copy, archive and restore', async (
 
     // Question page: version history must be reachable and copy must not need a UUID.
     await page.goto(`${BASE_URL}/#/banks/${bank.id}`)
+    // A hash-only goto resolves before the router has re-rendered this bank, so
+    // clicking the old table's link can race the DOM swap. Wait for the route
+    // itself, then for the link that belongs to the settled view.
+    await page.waitForFunction(
+      bankId => window.location.hash === `#/banks/${bankId}`,
+      bank.id,
+      { timeout: 10000 }
+    )
     await page.waitForSelector('.manage-page .mtable-row', { timeout: 10000 })
-    await page.locator('.mtable-row .stem-link').first().click()
+    const stemLink = page.locator('.mtable-row .stem-link').first()
+    await stemLink.waitFor({ state: 'visible', timeout: 10000 })
+    await stemLink.click()
+    await page.waitForURL(/#\/banks\/[^/]+\/q\//, { timeout: 8000 })
     await page.waitForSelector('.question-page', { timeout: 8000 })
     await page.waitForSelector('.question-page .version-item', { timeout: 8000 })
     assert.ok((await page.locator('.question-page .version-item').count()) >= 1, 'Question page must expose question version history')
