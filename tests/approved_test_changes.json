@@ -3,48 +3,6 @@
   "description": "Legitimate, individually reviewed contract changes to existing test assertions. Each entry names one file, the exact removed assertion, and (when it was a rewrite) the exact replacement line that must appear in the same file's added lines. A file-wide entry is impossible by construction. Every entry must also be explained in DECISIONS.md and the commit message; the guard reports entries whose change no longer appears as stale.",
   "entries": [
     {
-      "file": "frontend/tests/components/question_edit_modal.test.js",
-      "removed": "expect(payload.regrade_history).toBe(false)",
-      "added": "expect(payload.regrade_history).toBeUndefined()",
-      "reason": "The edit request no longer carries regrade_history/apply_fsrs; the equal-strength assertions are that both fields are undefined in the PUT payload and that refreshLearningState is not called when the opt-in is off."
-    },
-    {
-      "file": "frontend/tests/components/question_edit_modal.test.js",
-      "removed": "expect(payload.regrade_history).toBe(true)",
-      "added": "expect(updateQuestion.mock.calls[0][2].regrade_history).toBeUndefined()",
-      "reason": "Opting in now issues a separate refresh bound to the saved version instead of a rewrite flag on PUT."
-    },
-    {
-      "file": "frontend/tests/components/question_edit_modal.test.js",
-      "removed": "expect(payload.apply_fsrs).toBe(true)",
-      "added": "expect(refreshLearningState).toHaveBeenCalledTimes(1)",
-      "reason": "The FSRS opt-in is carried by the separate refresh request, asserted as {apply_fsrs:true, expected_question_version_id:'v2'}."
-    },
-    {
-      "file": "tests/test_migration_22_orphan_rows.py",
-      "removed": "self.assertEqual(version, 23, \"迁移不能因为历史孤儿行停在 22 之前\")",
-      "added": "self.assertEqual(version, max(MIGRATIONS), \"迁移不能因为历史孤儿行停在 22 之前\")",
-      "reason": "Migration 24/25 landed; the assertion must keep proving the whole chain ran instead of pinning the then-latest literal. max(MIGRATIONS) is exactly the property being protected."
-    },
-    {
-      "file": "tests/test_v1_architecture.py",
-      "removed": "self.assertEqual(attempt_row[\"correctness\"], \"CORRECT\")",
-      "added": "self.assertEqual(attempt_row[\"correctness\"], \"INCORRECT\")",
-      "reason": "EE-006 now proves the retired regrade path no longer rewrites history: the attempt keeps its at-the-time INCORRECT verdict while the CurrentAdjudication carries CORRECT."
-    },
-    {
-      "file": "tests/test_v1_architecture.py",
-      "removed": "self.assertEqual(attempt_row[\"score_ratio\"], 1.0)",
-      "added": "self.assertEqual(attempt_row[\"score_ratio\"], 0.0)",
-      "reason": "Same EE-006 contract change: the historical score_ratio stays 0.0."
-    },
-    {
-      "file": "tests/test_v1_architecture.py",
-      "removed": "self.assertIsNotNone(audit)",
-      "added": "self.assertIsNone(conn.execute(",
-      "reason": "The QUESTION_REGRADED audit row must no longer exist; the assertion is inverted to None as the new oracle for the retired path."
-    },
-    {
       "file": "tests/test_v1_sync.py",
       "removed": "self.assertEqual(len(active), 3)",
       "added": "self.assertEqual(len(active), 2)",
@@ -61,12 +19,6 @@
       "removed": "self.assertEqual(res_all.json()[\"count\"], 2)",
       "added": "self.assertEqual(res_all.json()[\"count\"], 1)",
       "reason": "Same CR-14 rewrite: one remaining active row is abandoned in the batch call."
-    },
-    {
-      "file": "frontend/tests/components/brush_home_domain.test.js",
-      "removed": "expect(presetConfig('weak').mode).toBe('FSRS')",
-      "added": "expect(presetConfig('weak')).toMatchObject({ mode: 'PRACTICE', scope: 'weak' })",
-      "reason": "CR-29 / BR-238: the weak view lists every explicitly flagged weak question, including ones that are not due, so it starts an ordinary PRACTICE over the weak set instead of an FSRS 专项 restricted to the due set."
     },
     {
       "file": "frontend/tests/components/use_start_study.test.js",

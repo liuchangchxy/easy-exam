@@ -16,6 +16,16 @@
 
 ---
 
+### [2026-12-08] 空白门禁与 CI 同判据；陈旧登记按门禁自身规则清理
+
+- **触发背景**：PR #100 的 `5d51e59` 上 `Whitespace & Guard Checks` 变红，本地 `python scripts/verify.py full` 全绿。两个独立缺口：①`scripts/check_whitespace.py` 在测试前先 `rstrip("\r\n")`，结构上永远看不到 CRLF，而 CI 的第二步 `git diff --check <base> <head>` 把新增行行尾的 `\r` 判为 trailing whitespace——本地判据比 CI 弱，于是"全绿"没有任何保证力。②CRLF 修好后，同一 job 的第二步 `guard_test_tampering.py --base --head` 以 PR 区间模式报出 8 条陈旧登记：它们的变更落在 PR #99（现在是 base），或 `brush_home_domain.test.js` 在本 PR 中是**新增文件**（整文件 `A`），区间内没有可匹配的删除行。本地门禁默认只跑 `git diff HEAD`，按脚本自身注释"只有 PR 区间才能判定陈旧"，所以本地同样看不到。
+- **核心决策**：
+  1. **本地空白门禁与 CI 对齐**：`check_whitespace.py` 对每个已修改/未跟踪文件按字节检出 `\r\n` 并计为一个错误，提示改存 LF。这不是"更严的额外规则"，而是把 CI 已经执行的 `git diff --check` 判据前移到本地，使本地全绿重新具备保证力。正文中作为字面出现的孤立 `\r`（如 `DECISIONS.md` 第 733 行）不误报——只按 `\r\n` 序列判定。
+  2. **陈旧登记只删不改**：门禁的契约是"登记项必须在本次差异中命中一次真实的断言删除"。8 条已失效的登记直接删除，不改成更宽松的匹配、不整文件放行——删除只收紧白名单，保留则白名单长期漂移且门禁对它们的约束形同虚设。删除后 PR 区间模式精确匹配剩余 5 条（`use_start_study.test.js` 两条、`test_v1_sync.py` 三条），与 §10 记录一致。
+  3. **红绿自证**：新增 `WhitespaceGateTest` 四条（CRLF 必红、LF 必绿、行尾空格仍红、正文孤立 `\r` 不误报），`check_whitespace.py` 改完后自身立即被新规则抓出（该脚本当时正是 CRLF），随后规范化为 LF。
+- **对应 SPEC 章节**：TESTING.md 第 7 条（门禁即证据）、`.github/workflows/ci.yml` 的 `quality-and-guards` job。
+- **影响范围**：`scripts/check_whitespace.py`、`tests/test_guard_checks.py`、`tests/approved_test_changes.json`、`tests/test_p4_scope_sessions.py`、`frontend/tests/capture_p4_practice_loop.mjs`、`frontend/tests/components/practice_preferences.test.js`（三者仅换行规范化，无逻辑变更）。
+
 ### [2026-12-08] P4 正式融合 Phase 2：会话冲突归服务端、due/weak/mistakes 三个集合、预览与开卷同源
 
 - **触发背景**：P4 正式闭环验收暴露了四处"前端说得通、后端不成立"的缺口。①**CR-14**：连续两次同模式 `PRACTICE` 开始都返回 201，数据库里留下两条活跃会话——冲突判定只存在于前端开始面板，绕过面板（题库工作区、模考中心、复习队列行内开始）或两个请求并发就能双双成功。②**CR-29 / BR-237 / BR-238**：`scope="weak"` 服务端不认识，薄弱视图被映射成"到期"，于是"到期"与"薄弱"返回同一批题；被标记薄弱但未到期的题根本进不了薄弱练习；空复习集合仍允许点开始，再以 400 收场。③配置器的数量来自题库全量，而实际开卷只取 due/weak/mistakes 的子集，预览数字与真实试卷长期不一致。④会话配置有三种写法（只存 `bank_ids`、额外 `record_mistakes`、未筛选时 `scope` 存字符串 `"all"`），历史报告的范围标签因 `reportScopeLabel` 只处理对象而静默变空。
