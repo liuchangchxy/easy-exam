@@ -105,17 +105,23 @@ test('Review Finding 2: adaptOptionsOnTypeChange produces standard options on ty
   assert.equal(essayOpts.length, 0)
 })
 
-test('Review Finding 4: ApiError resolves EXAM_ACTIVE_PROTECTED and rawDetail fallback', () => {
+test('Review Finding 4: ApiError resolves PAPER_CHANGED and rawDetail fallback', () => {
   setLocale('zh-CN')
-  const errActiveZh = new ApiError(403, 'EXAM_ACTIVE_PROTECTED')
-  assert.match(errActiveZh.message, /存在活动模拟考试/)
+  const errChangedZh = new ApiError(409, 'PAPER_CHANGED')
+  assert.match(errChangedZh.message, /题库内容在确认后发生变化/)
 
   setLocale('en-US')
-  const errActiveEn = new ApiError(403, 'EXAM_ACTIVE_PROTECTED')
-  assert.match(errActiveEn.message, /Mock exam in progress/)
+  const errChangedEn = new ApiError(409, 'PAPER_CHANGED')
+  assert.match(errChangedEn.message, /The bank changed after you confirmed the paper/)
 
   // Reset locale back to zh-CN
   setLocale('zh-CN')
+
+  // A 409 PAPER_CHANGED carries the fresh preview so the configurator can
+  // re-render it and require confirmation again (F02).
+  const preview = { count: 2, blueprint_version: 3 }
+  const errStructured = new ApiError(409, 'PAPER_CHANGED', {}, { code: 'PAPER_CHANGED', preview })
+  assert.deepEqual(errStructured.structuredDetail.preview, preview)
 
   // When error code is unknown, fall back to rawDetail if present
   const errFallback = new ApiError(400, 'UNKNOWN_ERROR', {}, null, 'Custom backend error')

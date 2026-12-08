@@ -52,8 +52,13 @@ class TestAdversarialReviewFixes(unittest.TestCase):
         except Exception:
             pass
 
-    def test_adv_004_exam_active_hides_answers_in_general_apis(self):
-        """发现 1: 模考进行中，普通题目详情与题库列表必须脱敏该模考题目答案与解析"""
+    def test_adv_004_exam_masks_only_its_own_paper(self):
+        """CR-26: the exam masks its own paper, never the general bank APIs.
+
+        Closed-book masking lives on the session (its questions and answers),
+        not on the bank's read models: the owner can still open a question
+        detail or the bank list while their own exam is running.
+        """
         q1 = self.bank_service.create_question(self.user_id, self.bank_id, {
             "stem": "考题1",
             "type": "SINGLE",
@@ -66,20 +71,32 @@ class TestAdversarialReviewFixes(unittest.TestCase):
             self.user_id, self.bank_id, mode="EXAM", total_questions=1, time_limit=30, question_ids=[q1["id"]],
         )
 
-        # 模考未完成前：查询单题或题库列表，不能暴露答案和解析
+        # The general bank APIs are not masked: only the session is closed-book.
         q_detail = self.questions.get_for_user(q1["id"], self.user_id)
-        self.assertEqual(q_detail["answer"], "", "模考未交卷前，题目详情不得泄露标准答案")
-        self.assertEqual(q_detail["explanation"], "", "模考未交卷前，题目详情不得泄露解析")
+        self.assertEqual(q_detail["answer"], "A")
+        self.assertEqual(q_detail["explanation"], "秘密解析1")
 
         bank_qs = self.questions.list_for_bank(self.bank_id, self.user_id)
         target_q = next(item for item in bank_qs if item["id"] == q1["id"])
-        self.assertEqual(target_q["answer"], "", "模考未交卷前，题库列表不得泄露标准答案")
+        self.assertEqual(target_q["answer"], "A")
 
-        # 交卷后：恢复显示
+        # The session itself stays closed-book until completion, even for a
+        # question the learner has already answered.
+        self.practice_service.submit_attempt(self.user_id, session["id"], q1["id"], "A")
+        running = self.practice_service.get_session(self.user_id, session["id"])
+        self.assertNotIn("answer", running["questions"][0])
+        self.assertNotIn("explanation", running["questions"][0])
+        # The session keeps only the learner's own input; the standard answer,
+        # explanation and correctness stay hidden until submission.
+        stored_answer = running["answers"][q1["id"]]
+        self.assertNotIn("correct_answer", stored_answer)
+        self.assertNotIn("explanation", stored_answer)
+        self.assertNotIn("is_correct", stored_answer)
+        self.assertNotIn("correctness", stored_answer)
+
         self.practice_service.complete_session(self.user_id, session["id"])
-        q_detail_after = self.questions.get_for_user(q1["id"], self.user_id)
-        self.assertEqual(q_detail_after["answer"], "A", "模考交卷后，应恢复显示标准答案")
-        self.assertEqual(q_detail_after["explanation"], "秘密解析1")
+        finished = self.practice_service.get_session(self.user_id, session["id"])
+        self.assertEqual(finished["questions"][0]["answer"], "A", "交卷后，本场模考应恢复显示标准答案")
 
     def test_adv_002_exam_attempt_does_not_advance_fsrs_or_learning_records(self):
         """发现 2: 模考单题提交不能自动推进 FSRS 调度，当 record_mistakes=False 时不增加错题数"""
@@ -120,10 +137,13 @@ class TestAdversarialReviewFixes(unittest.TestCase):
             question_ids=[q1["id"]],
         )
 
-        # 将创建时间篡改为 10 分钟前（超过 1 分钟限时）
+        # 将服务端截止时间与创建时间一起篡改为 10 分钟前（超过 1 分钟限时 + 宽限）
         past_time = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
         with sqlite3.connect(self.db_path) as conn:
-            conn.execute("UPDATE practice_sessions SET created_at = ? WHERE id = ?", (past_time, session["id"]))
+            conn.execute(
+                "UPDATE practice_sessions SET created_at = ?, deadline_at = ? WHERE id = ?",
+                (past_time, past_time, session["id"]),
+            )
 
         with self.assertRaises(ValueError) as ctx:
             self.practice_service.submit_attempt(self.user_id, session["id"], q1["id"], "A")
@@ -293,8 +313,12 @@ class TestAdversarialReviewFixes(unittest.TestCase):
         with self.assertRaises(LookupError):
             self.practice_service.toggle_flag(self.user_id, sess["id"], fake_qid)
 
-    def test_adv2_001_list_versions_desensitizes_during_exam(self):
-        """发现 ADV2-001: 模考进行中，list_versions 必须脱敏所有版本的标准答案与解析"""
+    def test_adv2_001_list_versions_is_not_masked_by_an_exam(self):
+        """CR-26: version history is a bank read model and is never masked.
+
+        The exam's closed-book rule covers only the session's own snapshot; the
+        version list keeps its answers before, during and after the exam.
+        """
         q = self.bank_service.create_question(self.user_id, self.bank_id, {
             "stem": "考题_全版本",
             "type": "SINGLE",
@@ -319,14 +343,13 @@ class TestAdversarialReviewFixes(unittest.TestCase):
         versions = self.questions.list_versions(q["id"], self.user_id)
         self.assertEqual(len(versions), 2)
         for v in versions:
-            self.assertEqual(v["answer"], "", "模考进行中，历史版本答案必须脱敏")
-            self.assertEqual(v["explanation"], "", "模考进行中，历史版本解析必须脱敏")
+            self.assertEqual(v["answer"], "A")
+            self.assertTrue(v["explanation"].startswith("深度解析A"))
 
-        # 交卷后恢复
         self.practice_service.complete_session(self.user_id, sess["id"])
         versions_after = self.questions.list_versions(q["id"], self.user_id)
         for v in versions_after:
-            self.assertEqual(v["answer"], "A", "模考交卷后，历史版本答案必须恢复")
+            self.assertEqual(v["answer"], "A")
             self.assertTrue(v["explanation"].startswith("深度解析A"))
 
     def test_adv2_002_member_cannot_modify_or_regrade_or_resolve(self):

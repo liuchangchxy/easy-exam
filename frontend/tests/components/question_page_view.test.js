@@ -360,21 +360,26 @@ describe('QuestionPageView edit gating for archived and locked questions', () =>
     expect(archive.element.disabled).toBe(false)
   })
 
-  it('disables edit and archive while an active exam locks the question', async () => {
-    getQuestion.mockResolvedValue(makeQuestion({ locked_by_active_exam: true }))
+  it('keeps edit and archive usable on a question an active exam includes (CR-26)', async () => {
+    getQuestion.mockResolvedValue(makeQuestion({ locked_by_active_exam: true, answer: 'A', explanation: 'Because.' }))
 
     await mountView()
 
+    // CR-26: an active exam no longer locks bank content. Only the exam session
+    // masks its own paper's answers, so the bank page stays fully usable.
     for (const testId of ['question-edit', 'question-archive']) {
       const button = wrapper.find(`[data-testid="${testId}"]`)
       expect(button.exists()).toBe(true)
-      expect(button.element.disabled).toBe(true)
-      expect(button.attributes('title')).toBe(t('ep.manage.locked_desc'))
+      expect(button.element.disabled).toBe(false)
+      expect(button.attributes('title')).toBeUndefined()
     }
 
     await wrapper.find('[data-testid="question-archive"]').trigger('click')
     await flush()
-    expect(batchBankQuestions).not.toHaveBeenCalled()
+    expect(batchBankQuestions).toHaveBeenCalledWith('t1', 'b1', {
+      operation: 'archive',
+      question_ids: ['q1'],
+    })
   })
 })
 

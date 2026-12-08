@@ -11,12 +11,13 @@
           <span class="exam-kicker">{{ report || reportLoadFailed ? t('ep.exam.report') : t('ep.exam.runner_title') }}</span>
           <span v-if="!report && question" class="exam-sub">{{ formatQuestionTypeName(question.type) }} · {{ currentIndex + 1 }} / {{ questions.length }}</span>
         </div>
+        <span v-if="!report && !reportLoadFailed && isUntimed" class="tag exam-untimed" data-testid="exam-untimed-tag">{{ t('ep.exam.untimed') }}</span>
       </div>
 
       <div class="exam-bar-center">
-        <div v-if="!report && !reportLoadFailed" class="exam-timer" :class="{ low: session?.time_limit && remainingSeconds <= 300 }" data-testid="exam-timer" role="timer" aria-live="off">
-          <span class="timer-cap">{{ session?.time_limit ? t('ep.exam.remaining') : t('ep.exam.elapsed') }}</span>
-          <strong class="mono">{{ formatRemainingTime(session?.time_limit ? remainingSeconds : elapsedSeconds) }}</strong>
+        <div v-if="!report && !reportLoadFailed" class="exam-timer" :class="{ low: timed && remainingSeconds <= 300 }" data-testid="exam-timer" role="timer" aria-live="off">
+          <span class="timer-cap">{{ timed ? t('ep.exam.remaining') : t('ep.exam.elapsed') }}</span>
+          <strong class="mono">{{ formatRemainingTime(timed ? remainingSeconds : elapsedSeconds) }}</strong>
         </div>
       </div>
 
@@ -83,12 +84,26 @@
         <div>
           <div class="rule-label">{{ t('ep.exam.report') }}</div>
           <h1 id="exam-report-title" class="report-score">{{ report.score }}</h1>
-          <p class="report-score-cap">{{ t('ep.exam.score') }}</p>
+          <p class="report-score-cap">
+            {{ report.paper_full_score != null ? t('ep.exam.score_of', { full: report.paper_full_score }) : t('ep.exam.score') }}
+          </p>
         </div>
         <dl class="report-facts">
-          <div><dt>{{ t('ep.exam.accuracy') }}</dt><dd class="mono">{{ report.accuracy }}%</dd></div>
+          <div>
+            <dt>{{ t('ep.exam.score_rate') }}</dt>
+            <dd class="mono" data-testid="exam-report-score-rate">{{ report.score_rate != null ? report.score_rate + '%' : '—' }}</dd>
+          </div>
+          <div>
+            <dt>{{ t('ep.exam.answered_accuracy') }}</dt>
+            <dd class="mono" data-testid="exam-report-answered-accuracy">
+              {{ report.answered_accuracy != null ? report.answered_accuracy + '%' : '—' }}
+              <span v-if="report.answered_objective_count != null" class="tiny dim">
+                {{ t('ep.exam.answered_of', { answered: report.answered_objective_count, total: report.objective_total }) }}
+              </span>
+            </dd>
+          </div>
           <div><dt>{{ t('ep.exam.answered') }}</dt><dd class="mono">{{ report.answered_count }} / {{ report.total_questions }}</dd></div>
-          <div><dt>{{ t('ep.exam.time_used') }}</dt><dd class="mono">{{ formatRemainingTime(report.time_spent ?? elapsedSeconds) }}</dd></div>
+          <div><dt>{{ t('ep.exam.time_used') }}</dt><dd class="mono">{{ formatRemainingTime(report.elapsed_seconds ?? report.time_spent ?? elapsedSeconds) }}</dd></div>
         </dl>
       </header>
 
@@ -97,7 +112,31 @@
         <span v-if="report.partial_count" class="tag warn">{{ t('ep.exam.partial') }} {{ report.partial_count }}</span>
         <span class="tag bad">{{ t('ep.exam.wrong') }} {{ report.incorrect_count }}</span>
         <span class="tag">{{ t('ep.exam.blank') }} {{ report.unanswered_count }}</span>
+        <span v-if="report.ungraded_subjective_count" class="tag warn" data-testid="exam-report-ungraded">
+          {{ t('ep.exam.ungraded', { count: report.ungraded_subjective_count }) }}
+        </span>
       </div>
+
+      <!-- BR-312: the score and the two time/collection facts are disclosed so a
+           report never hides how it was produced. -->
+      <dl class="report-meta" data-testid="exam-report-meta">
+        <div v-if="report.negative_mark > 0">
+          <dt>{{ t('ep.exam.preview_rule') }}</dt>
+          <dd>{{ t('ep.exam.negative_note', { points: report.negative_mark }) }}</dd>
+        </div>
+        <div>
+          <dt>{{ t('ep.exam.preview_time') }}</dt>
+          <dd data-testid="exam-report-time-mode">{{ report.untimed ? t('ep.exam.untimed_desc') : t('ep.exam.report_timed') }}</dd>
+        </div>
+        <div>
+          <dt>{{ t('ep.exam.report_collection') }}</dt>
+          <dd data-testid="exam-report-submitted-via">{{ submittedViaText }}</dd>
+        </div>
+        <div v-if="report.local_unsynced_count" class="report-meta-warn" data-testid="exam-report-local-unsynced">
+          <dt>{{ t('ep.exam.report_local_unsynced') }}</dt>
+          <dd>{{ t('ep.exam.report_local_unsynced_value', { count: report.local_unsynced_count }) }}</dd>
+        </div>
+      </dl>
 
       <section v-if="report.type_stats && Object.keys(report.type_stats).length" class="report-section">
         <h2 class="section-title">{{ t('ep.exam.by_type') }}</h2>
@@ -153,8 +192,13 @@
         </div>
       </section>
 
-      <section v-if="reviewQuestions.length" class="report-section exam-review">
-        <h2 class="section-title">{{ t('ep.exam.wrong_detail') }}</h2>
+      <section v-if="reportReviewAvailable" class="report-section exam-review">
+        <div class="report-review-head">
+          <h2 class="section-title">{{ reportShowAll ? t('ep.exam.review') : t('ep.exam.wrong_detail') }}</h2>
+          <button type="button" class="btn btn-sm btn-quiet" data-testid="exam-review-toggle" @click="reportShowAll = !reportShowAll">
+            {{ reportShowAll ? t('ep.exam.review_only_wrong') : t('ep.exam.review_all') }}
+          </button>
+        </div>
         <article v-for="item in reviewQuestions" :key="item.id" class="review-item">
           <h3 class="review-stem">
             <span v-if="isBlankReportItem(item.id)" class="tag">{{ t('ep.exam.blank') }}</span>
@@ -346,18 +390,22 @@
       </section>
     </div>
 
-    <!-- Exit confirmation -->
+    <!-- Exit confirmation: keep answering, leave with the draft, or abandon -->
     <div v-if="showExitConfirmModal" class="exam-overlay" @click.self="handleCancelExit" data-testid="exam-exit-confirm-modal">
       <section class="exam-dialog" role="dialog" aria-modal="true" aria-labelledby="exam-exit-title">
         <div class="dialog-head">
-          <span id="exam-exit-title" class="dialog-title">{{ t('ep.exam.abandon') }}</span>
+          <span id="exam-exit-title" class="dialog-title">{{ t('ep.exam.exit_title') }}</span>
         </div>
         <div class="exam-dialog-body">
-          <p>{{ t('ep.exam.abandon_confirm') }}</p>
+          <p>{{ t('ep.exam.exit_desc') }}</p>
+          <p class="exam-dialog-stats">{{ t('ep.exam.exit_abandon_note') }}</p>
         </div>
-        <div class="dialog-actions">
+        <div class="dialog-actions exam-exit-actions">
           <button type="button" class="btn" @click="handleCancelExit">{{ t('ep.exam.resume') }}</button>
-          <button type="button" class="btn btn-primary" @click="handleConfirmExit">{{ t('ep.exam.runner_exit') }}</button>
+          <button type="button" class="btn" data-testid="exam-exit-keep" @click="handleConfirmExit">{{ t('ep.exam.exit_keep') }}</button>
+          <button type="button" class="btn btn-primary" data-testid="exam-exit-abandon" :disabled="isSubmitting" @click="abandonExam">
+            {{ isSubmitting ? t('ep.common.loading') : t('ep.exam.abandon') }}
+          </button>
         </div>
       </section>
     </div>
@@ -373,7 +421,7 @@ import LocaleToggle from '../../components/LocaleToggle.vue'
 import { useLocale, getCurrentLocale } from '../../composables/useLocale.js'
 import { useKeyboardInset } from '../../composables/useKeyboardInset.js'
 import { useAuthStore } from '../../stores/authStore'
-import { completeSession, getSession, getSessionQuestions, submitAttempt, syncDraft, toggleFlag } from '../../api/practice'
+import { completeSession, getSession, getSessionQuestions, submitAttempt, syncDraft, toggleFlag, abandonSession } from '../../api/practice'
 import { buildExamDraftBase, buildExamDraftPayload, buildExamLocalDraft, calculateAccuracy, examAnswerState, examAnswersToBase, examLocalDraftDiffers, examLocalDraftKey, examRecoveryBase, findFirstUnansweredIndex, formatQuestionTypeName, formatRemainingTime, isExamNetworkError, isExamTimeExpiredError, isExamReviewItem, isSwipeGestureValid, mergeExamLocalDraft, normalizeDraftConflicts, resolveExamUserKey, unsubmittedExamAnswers } from '../../domain/exam'
 
 const { t } = useLocale()
@@ -405,6 +453,27 @@ async function handleConfirmExit() {
   doExit()
 }
 
+/**
+ * Abandon is a separate, explicit terminal choice: the attempt produces no
+ * score and no learning writes (F01). It is never inferred from leaving the
+ * page, which only keeps the draft.
+ */
+async function abandonExam() {
+  if (isSubmitting.value) return
+  isSubmitting.value = true
+  error.value = ''
+  try {
+    await abandonSession(props.token, props.sessionId)
+    showExitConfirmModal.value = false
+    clearLocalExamDraft()
+    doExit()
+  } catch (err) {
+    error.value = err.detail || err.message
+  } finally {
+    isSubmitting.value = false
+  }
+}
+
 function handleCancelExit() {
   showExitConfirmModal.value = false
 }
@@ -428,6 +497,7 @@ const reportLoadFailed = ref(false)
 const loading = ref(true)
 const error = ref('')
 const showMobileSheet = ref(false)
+const reportShowAll = ref(false)
 const draftConflicts = ref([])
 const draftBase = ref({})
 const pendingSubmit = ref(false)
@@ -498,8 +568,22 @@ let tickHandle
 let draftHandle
 let draftPromise = null
 const question = computed(() => questions.value[currentIndex.value])
-const remainingSeconds = computed(() => Math.max(0, Number(session.value?.time_limit || 0) * 60 - elapsedSeconds.value))
-const timeExpired = computed(() => Boolean(session.value?.time_limit) && remainingSeconds.value <= 0)
+// The server decides whether this is a timed paper (BR-311): an explicit
+// `untimed` flag or a NULL deadline is untimed, and the client timer must never
+// invent a countdown for it.
+const isUntimed = computed(() => Boolean(session.value?.untimed) || (!session.value?.deadline_at && !Number(session.value?.time_limit)))
+const timed = computed(() => !isUntimed.value)
+const remainingSeconds = computed(() => {
+  // While answering, the server's remaining_seconds is authoritative; the local
+  // clock is only interpolated forward from the last read.
+  const serverRemaining = session.value?.remaining_seconds
+  if (Number.isFinite(Number(serverRemaining)) && session.value?.remaining_seconds != null) {
+    const drift = Math.max(0, elapsedSeconds.value - Number(session.value?.time_spent || 0))
+    return Math.max(0, Number(serverRemaining) - drift)
+  }
+  return Math.max(0, Number(session.value?.time_limit || 0) * 60 - elapsedSeconds.value)
+})
+const timeExpired = computed(() => timed.value && remainingSeconds.value <= 0)
 // Once the clock runs out the server rejects further draft writes, so the paper
 // becomes read-only even if the auto-submit is still pending on this device.
 const answersLocked = computed(() => Boolean(report.value) || timeExpired.value || pendingSubmit.value || syncExpired.value)
@@ -515,7 +599,24 @@ const currentTextAnswer = computed(() => {
   const value = question.value ? answerValue(question.value.id) : ''
   return Array.isArray(value) ? value.join('') : String(value ?? '')
 })
-const reviewQuestions = computed(() => questions.value.filter(item => isExamReviewItem(item.id, report.value?.answers)))
+const reviewQuestions = computed(() => {
+  // A report replayed from history has no live question list; the stored
+  // report's own question snapshots are the historical fact, so the whole-paper
+  // review works from them instead of fetching today's question text.
+  const source = questions.value.length
+    ? questions.value
+    : Object.entries(report.value?.question_snapshots || {}).map(([id, snapshot]) => ({ id, ...snapshot }))
+  return source.filter(item => reportShowAll.value || isExamReviewItem(item.id, report.value?.answers))
+})
+const reportReviewAvailable = computed(() => (
+  questions.value.length > 0 || Object.keys(report.value?.question_snapshots || {}).length > 0
+))
+const submittedViaText = computed(() => {
+  const via = String(report.value?.submitted_via || 'manual')
+  if (via === 'auto_deadline') return t('ep.exam.submitted_auto')
+  if (via === 'expired_server_answers') return t('ep.exam.submitted_expired')
+  return t('ep.exam.submitted_manual')
+})
 
 function answerValue(questionId) {
   const saved = answers.value[questionId]
@@ -643,14 +744,24 @@ function enterExpiredState() {
  * the server saved before the deadline are scored; this is never called
  * automatically, so a late paper is never silently submitted.
  */
+/**
+ * The single completion call. The report discloses how many answers existed
+ * only on this device (BR-312 disclosure); the server still scores only the
+ * answers it holds, so the count never changes the outcome.
+ */
+function completeOnServer() {
+  return completeSession(props.token, props.sessionId, {
+    local_unsynced_count: unsubmittedAnswers.value.length,
+  })
+}
+
 async function submitWithServerAnswers() {
   if (isSubmitting.value || report.value || !syncExpired.value) return
   isSubmitting.value = true
   error.value = ''
   showExpiredSubmitConfirm.value = false
   try {
-    report.value = await completeSession(props.token, props.sessionId)
-    report.value.time_spent = elapsedSeconds.value
+    report.value = await completeOnServer()
     syncExpired.value = false
     pendingSubmit.value = false
     clearLocalExamDraft()
@@ -681,8 +792,7 @@ async function recoverPendingSubmit() {
     try {
       const fresh = await getSession(props.token, props.sessionId)
       if (fresh?.is_completed) {
-        report.value = await completeSession(props.token, props.sessionId)
-        report.value.time_spent = elapsedSeconds.value
+        report.value = await completeOnServer()
         pendingSubmit.value = false
         clearLocalExamDraft()
         return
@@ -849,8 +959,7 @@ async function submitExam(automatic) {
     }
     pendingSubmit.value = false
     try {
-      report.value = await completeSession(props.token, props.sessionId)
-      report.value.time_spent = elapsedSeconds.value
+      report.value = await completeOnServer()
       clearLocalExamDraft()
       if (automatic) error.value = t('ui.k0114')
     } catch (err) {
@@ -872,7 +981,7 @@ async function submitExam(automatic) {
 function tick() {
   if (syncExpired.value) return
   elapsedSeconds.value += 1
-  if (session.value?.time_limit && remainingSeconds.value <= 0) {
+  if (timed.value && remainingSeconds.value <= 0) {
     // A pending submission is retried by the online event / retry button, not
     // every second, so an offline device does not hammer the network.
     if (!pendingSubmit.value) void submitExam(true)
@@ -1432,6 +1541,33 @@ onBeforeUnmount(() => {
   gap: 8px;
   padding: 18px 0 4px;
 }
+.report-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 28px;
+  margin: 14px 0 0;
+  padding-top: 14px;
+  border-top: 1px solid var(--line);
+}
+.report-meta > div { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.report-meta dt {
+  font-family: var(--font-sans);
+  font-size: 11.5px;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.report-meta dd { margin: 0; font-size: 12.5px; color: var(--ink-2); }
+.report-meta-warn dd { color: var(--warn); }
+.report-review-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.report-review-head .section-title { margin: 0; }
+.exam-untimed { margin-left: 4px; flex: none; }
 .report-section { margin-top: 34px; }
 .section-title {
   font-family: var(--font-sans);

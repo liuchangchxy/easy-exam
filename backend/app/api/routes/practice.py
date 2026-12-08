@@ -28,6 +28,10 @@ class AttemptPayload(BaseModel):
     # Optional client-generated idempotency key for offline queues: a retry with
     # the same key (even after a changed payload) must map to the first attempt.
     client_attempt_id: str | None = None
+    # Client evidence for the grace window: when this answer was produced. It
+    # decides whether a sync arriving after the deadline belongs to the
+    # answering window; it is never presented as trusted server time.
+    answered_at: str | None = None
 
 
 class DraftPayload(BaseModel):
@@ -36,6 +40,14 @@ class DraftPayload(BaseModel):
     flags: list[str] | None = None
     time_spent: int | None = None
     base_answers: dict | None = None
+    answer_times: dict | None = None
+
+
+class CompletePayload(BaseModel):
+    # How many answers exist only in the client's local queue. The report
+    # discloses this so a local-only answer is never mistaken for a server-held
+    # one; it never changes scoring.
+    local_unsynced_count: int = 0
 
 
 class FlagPayload(BaseModel):
@@ -108,6 +120,7 @@ def submit_attempt(session_id: str, payload: AttemptPayload, request: Request, u
             user["id"], session_id, payload.question_id, payload.user_answer,
             fsrs_rating=payload.fsrs_rating, mistake_cause=payload.mistake_cause,
             client_attempt_id=payload.client_attempt_id,
+            answered_at=payload.answered_at,
         )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -159,9 +172,13 @@ def toggle_flag(session_id: str, payload: FlagPayload, request: Request, user=De
 
 
 @router.post("/sessions/{session_id}/complete")
-def complete_session(session_id: str, request: Request, user=Depends(current_user)):
+def complete_session(session_id: str, request: Request, payload: CompletePayload | None = None, user=Depends(current_user)):
     try:
-        return request.app.state.services.practice.complete_session(user["id"], session_id)
+        return request.app.state.services.practice.complete_session(
+            user["id"], session_id,
+            submitted_via="manual",
+            local_unsynced_count=(payload.local_unsynced_count if payload else 0),
+        )
     except LookupError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

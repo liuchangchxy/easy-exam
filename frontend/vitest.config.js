@@ -6,5 +6,6 @@ export default defineConfig({
   test: {
     environment: 'happy-dom',
     include: ['tests/components/**/*.test.js'],
+    setupFiles: ['./tests/setup/localStorage.js'],
   },
 })

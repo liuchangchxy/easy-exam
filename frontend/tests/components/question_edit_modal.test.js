@@ -135,17 +135,19 @@ describe('QuestionEditModal', () => {
     expect(updateQuestion.mock.calls[0][2].tags).toEqual(['math', 'science', 'art'])
   })
 
-  it('explains blank answers on an exam-locked question', async () => {
+  it('edits a question in a bank with an active exam instead of hiding its answer (CR-26)', async () => {
     wrapper = mountModal(makeQuestion({
-      answer: '',
-      explanation: '',
+      answer: 'A',
+      explanation: 'Because A.',
       locked_by_active_exam: true,
-    }), true)
+    }), false)
 
-    const notice = wrapper.find('[data-testid="locked-question-note"]')
-    expect(notice.exists()).toBe(true)
-    expect(notice.text()).toContain('Exam in progress')
-    expect(notice.text()).toContain('answers and explanations appear after submission')
+    // The bank-level lock is gone: the editor opens read-write and shows the
+    // real answer/explanation, because only the exam session masks them.
+    expect(wrapper.find('[data-testid="locked-question-note"]').exists()).toBe(false)
+    expect(wrapper.find('#edit-answer').element.value).toBe('A')
+    expect(wrapper.find('#edit-explanation').element.value).toBe('Because A.')
+    expect(wrapper.find('#edit-answer').element.disabled).toBe(false)
   })
 
   it('offers to update current learning state only when the answer changes, default off', async () => {

@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict
 
+from backend.app.domain.exams import timing as exam_timing
 from backend.app.domain.learning.recording_policy import resolve_recording_policy
 from backend.app.domain.learning.session_mode import conflict_modes
 from backend.app.infrastructure.db.connection import transaction
@@ -119,17 +120,20 @@ class PracticeRepository:
         blueprint_id: str | None = None,
         question_refs: list[dict] | None = None,
         config: dict | None = None,
+        deadline_at: str | None = None,
+        grace_seconds: int = exam_timing.DEFAULT_GRACE_SECONDS,
     ) -> dict:
         session_id = str(uuid.uuid4())
         with transaction(self.db_path) as conn:
             conn.execute(
                 """INSERT INTO practice_sessions(
                     id, user_id, bank_id, mode, total_questions, time_limit,
-                    exam_profile_id, blueprint_id, questions_json, config_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    exam_profile_id, blueprint_id, questions_json, config_json,
+                    deadline_at, grace_seconds
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (session_id, user_id, bank_id, mode, total_questions, time_limit,
                  exam_profile_id, blueprint_id, json.dumps(question_refs or [], ensure_ascii=False),
-                 json.dumps(config or {}, ensure_ascii=False)),
+                 json.dumps(config or {}, ensure_ascii=False), deadline_at, int(grace_seconds)),
             )
         return self.get_session(session_id, user_id)
 
@@ -144,6 +148,8 @@ class PracticeRepository:
         blueprint_id: str | None = None,
         question_refs: list[dict] | None = None,
         config: dict | None = None,
+        deadline_at: str | None = None,
+        grace_seconds: int = exam_timing.DEFAULT_GRACE_SECONDS,
     ) -> tuple[dict | None, list[dict]]:
         """Create a session atomically, refusing when the same mode is active.
 
@@ -175,11 +181,12 @@ class PracticeRepository:
             conn.execute(
                 """INSERT INTO practice_sessions(
                     id, user_id, bank_id, mode, total_questions, time_limit,
-                    exam_profile_id, blueprint_id, questions_json, config_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    exam_profile_id, blueprint_id, questions_json, config_json,
+                    deadline_at, grace_seconds
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (session_id, user_id, bank_id, mode, total_questions, time_limit,
                  exam_profile_id, blueprint_id, json.dumps(question_refs or [], ensure_ascii=False),
-                 json.dumps(config or {}, ensure_ascii=False)),
+                 json.dumps(config or {}, ensure_ascii=False), deadline_at, int(grace_seconds)),
             )
         return self.get_session(session_id, user_id), []
 
@@ -220,7 +227,8 @@ class PracticeRepository:
         lim = max(1, min(int(limit or 20), 100))
         query = (
             "SELECT id, bank_id, mode, total_questions, time_limit, is_completed, status, "
-            "score, time_spent, created_at, updated_at, completed_at, result_json "
+            "score, time_spent, created_at, updated_at, completed_at, result_json, "
+            "exam_profile_id, blueprint_id "
             "FROM practice_sessions WHERE user_id = ? AND is_completed = 1 "
             "AND COALESCE(status, 'completed') != 'abandoned'"
         )
@@ -336,6 +344,7 @@ class PracticeRepository:
         mistake_cause: str | None,
         result: dict,
         record_mistakes: bool,
+        suppress_learning: bool = False,
     ) -> dict:
         """Return the existing attempt for a replay instead of inserting again.
 
@@ -359,7 +368,7 @@ class PracticeRepository:
             if fsrs_rating is not None and fsrs_rating != existing["fsrs_rating"]:
                 conn.execute("UPDATE answer_attempts SET fsrs_rating = ? WHERE id = ?", (fsrs_rating, existing["id"]))
                 current_rating = fsrs_rating
-                if record_mistakes and result.get("is_objective", True):
+                if record_mistakes and not suppress_learning and result.get("is_objective", True):
                     existing_dict = dict(existing)
                     attempt_time = _parse_iso_time(existing_dict.get("created_at")) or datetime.now(timezone.utc)
                     card_row = conn.execute(
@@ -429,7 +438,7 @@ class PracticeRepository:
                         )
             if mistake_cause is not None:
                 conn.execute("UPDATE answer_attempts SET mistake_cause = ? WHERE id = ?", (mistake_cause, existing["id"]))
-                if record_mistakes:
+                if record_mistakes and not suppress_learning:
                     conn.execute("UPDATE mistake_records SET mistake_cause = ? WHERE user_id = ? AND question_id = ?", (mistake_cause, user_id, question["id"]))
                 current_cause = mistake_cause
 
@@ -461,6 +470,7 @@ class PracticeRepository:
         fsrs_rating: int | None = None,
         mistake_cause: str | None = None,
         client_attempt_id: str | None = None,
+        guard=None,
     ) -> dict:
         canonical_answer = _canonical_answer(question.get("type"), user_answer)
         client_key = str(client_attempt_id).strip() if client_attempt_id else None
@@ -469,13 +479,18 @@ class PracticeRepository:
             # retries cannot both observe "no attempt yet" and double-insert.
             conn.execute("BEGIN IMMEDIATE")
             current_session = conn.execute(
-                "SELECT user_id, is_completed FROM practice_sessions WHERE id = ?",
+                "SELECT * FROM practice_sessions WHERE id = ?",
                 (session["id"],),
             ).fetchone()
             if not current_session or current_session["user_id"] != user_id:
                 raise LookupError("practice session not found")
-            if current_session["is_completed"]:
+            if current_session["is_completed"] or (current_session["status"] or "active") != "active":
                 raise ValueError("session already completed")
+            # BR-311: the deadline is re-checked under the write lock, so a
+            # request that passed the application-level pre-check cannot slip
+            # past a deadline that elapsed while it waited for the lock.
+            if guard is not None:
+                guard(dict(current_session))
 
             # EE-002: the recording policy is the one frozen when the session
             # started (its own config snapshot, else the pinned blueprint row),
@@ -491,6 +506,11 @@ class PracticeRepository:
                 session.get("blueprint_id"),
                 lambda bp_id: self._blueprint_config_on_conn(conn, bp_id),
             )
+            # F01: an exam never advances learning state while it is being
+            # answered. Its attempts are session facts; learning, mistakes and
+            # FSRS are settled once, in the finalisation transaction, from the
+            # paper's final answers.
+            is_exam = session.get("mode") == "EXAM"
 
             rows = self._attempt_rows(conn, session["id"], question["id"])
             latest = rows[0] if rows else None
@@ -506,6 +526,7 @@ class PracticeRepository:
                 return self._settle_duplicate_attempt(
                     conn, user_id, session, question, existing, latest, global_latest,
                     fsrs_rating, mistake_cause, result, record_mistakes=record_mistakes,
+                    suppress_learning=is_exam,
                 )
 
             now = datetime.now(timezone.utc)
@@ -569,7 +590,6 @@ class PracticeRepository:
             else:
                 mistakes = 0
                 consecutive = 0
-            is_exam = session.get("mode") == "EXAM"
             is_elimination = session.get("mode") == "ELIMINATION"
             # ``record_mistakes`` was resolved at the top of this transaction.
 
@@ -578,20 +598,20 @@ class PracticeRepository:
                 cleared = int(consecutive >= 2)
             elif result["correctness"] in {"INCORRECT", "PARTIAL"}:
                 consecutive = 0
-                if record_mistakes:
+                if record_mistakes and not is_exam:
                     mistakes += 1
                 cleared = 0
                 # SPEC §4.3: only a wrong answer inside the elimination queue may
                 # revive a killed question. Answers submitted from another session
                 # (including stale/offline ones started before the kill) must never
                 # silently take a question out of the kill queue.
-                if record_mistakes and is_elimination:
+                if record_mistakes and is_elimination and not is_exam:
                     conn.execute("DELETE FROM kill_records WHERE user_id = ? AND question_id = ?", (user_id, question["id"]))
             else:
                 cleared = int(previous["is_cleared"]) if previous else 0
             mistake_cleared = int(cleared or mistakes == 0)
 
-            if record_mistakes:
+            if record_mistakes and not is_exam:
                 conn.execute(
                     """INSERT INTO learning_records(user_id, question_id, mistake_count, consecutive_correct, mastery_status, is_cleared, last_attempt_at)
                        VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
@@ -604,7 +624,7 @@ class PracticeRepository:
                     (user_id, question["id"], mistakes, consecutive, result["mastery_status"], cleared),
                 )
 
-            if mistakes > 0 and record_mistakes:
+            if mistakes > 0 and record_mistakes and not is_exam:
                 conn.execute(
                 """INSERT INTO mistake_records(
                     user_id, question_id, bank_id, mistake_count,
@@ -653,7 +673,7 @@ class PracticeRepository:
                     (user_id, question["id"], fsrs_result.state, fsrs_result.stability,
                      fsrs_result.difficulty, fsrs_result.due.isoformat(), now.isoformat()),
                 )
-            if record_mistakes:
+            if record_mistakes and not is_exam:
                 conn.execute(
                     "INSERT INTO learning_events(id, user_id, event_type, aggregate_type, aggregate_id, payload_json) VALUES (?, ?, 'ANSWER_ATTEMPTED', 'question', ?, ?)",
                     (str(uuid.uuid4()), user_id, question["id"], json.dumps(result, ensure_ascii=False)),
@@ -671,7 +691,7 @@ class PracticeRepository:
             "idempotent_replay": False,
         }
 
-    def update_draft(self, user_id: str, session_id: str, current_index=None, answers=None, flags=None, time_spent=None, base_answers=None) -> dict | None:
+    def update_draft(self, user_id: str, session_id: str, current_index=None, answers=None, flags=None, time_spent=None, base_answers=None, guard=None, answer_filter=None, flags_guard=None) -> dict | None:
         def _is_empty(val):
             if val is None:
                 return True
@@ -692,14 +712,23 @@ class PracticeRepository:
             row = conn.execute("SELECT * FROM practice_sessions WHERE id = ? AND user_id = ?", (session_id, user_id)).fetchone()
             if not row:
                 return None
-            if row["is_completed"]:
+            if row["is_completed"] or (row["status"] or "active") != "active":
                 raise ValueError("session already completed")
+            if guard is not None:
+                guard(dict(row))
             current = dict(row)
             session_questions = json.loads(current.get("questions_json") or "[]")
             allowed_qids = {item["question_id"] for item in session_questions} if session_questions else set()
             version_ids = {item["question_id"]: item.get("version_id") for item in session_questions}
 
             merged_answers = json.loads(current.get("answers_json") or "{}")
+            if flags is not None and flags_guard is not None:
+                flags_guard(current)
+            # BR-311: during grace only answers produced before the deadline may
+            # still be synced; the filter runs inside the write transaction so
+            # the phase is judged against the locked row.
+            if answers is not None and answer_filter is not None:
+                answers = answer_filter(current, merged_answers, answers)
             if answers is not None:
                 has_non_empty_incoming = any(not _is_empty(_raw(v)) for v in answers.values())
                 for q_id, incoming_val in answers.items():
@@ -787,19 +816,21 @@ class PracticeRepository:
             session["conflicts"] = conflicts
         return session
 
-    def toggle_flag(self, user_id: str, session_id: str, question_id: str) -> list[str] | None:
+    def toggle_flag(self, user_id: str, session_id: str, question_id: str, guard=None) -> list[str] | None:
         with transaction(self.db_path) as conn:
-            row = conn.execute("SELECT flags_json, is_completed, questions_json FROM practice_sessions WHERE id = ? AND user_id = ?", (session_id, user_id)).fetchone()
+            row = conn.execute("SELECT * FROM practice_sessions WHERE id = ? AND user_id = ?", (session_id, user_id)).fetchone()
             if not row:
                 return None
-            if row["is_completed"]:
+            if row["is_completed"] or (row["status"] or "active") != "active":
                 raise ValueError("session already completed")
+            if guard is not None:
+                guard(dict(row))
             session_questions = json.loads(row["questions_json"] or "[]")
             allowed_qids = {item["question_id"] for item in session_questions} if session_questions else set()
             if allowed_qids and question_id not in allowed_qids:
                 raise LookupError("question not in this session")
 
-            flags = json.loads(row[0] or "[]")
+            flags = json.loads(row["flags_json"] or "[]")
             if question_id in flags:
                 flags.remove(question_id)
             else:
@@ -814,7 +845,8 @@ class PracticeRepository:
                    SET is_completed = 1, status = 'completed',
                        completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP),
                        updated_at = CURRENT_TIMESTAMP
-                   WHERE id = ? AND user_id = ?""",
+                   WHERE id = ? AND user_id = ? AND is_completed = 0
+                     AND COALESCE(status, 'active') = 'active'""",
                 (session_id, user_id),
             )
         return self.get_session(session_id, user_id)
@@ -843,6 +875,350 @@ class PracticeRepository:
             )
             return cur.rowcount > 0
 
+    def list_timed_exams_due_for_collection(self, now: datetime | None = None) -> list[dict]:
+        """Active timed exams whose deadline plus grace has passed.
+
+        Untimed exams are deliberately excluded: BR-311 says they have no
+        automatic collection and must wait for an explicit submit/abandon.
+        """
+        now = now or datetime.now(timezone.utc)
+        stamp = now.replace(tzinfo=None).isoformat(sep=" ")
+        with transaction(self.db_path) as conn:
+            rows = conn.execute(
+                """SELECT id, user_id, mode, time_limit, created_at, updated_at,
+                          deadline_at, grace_seconds, status, is_completed,
+                          exam_profile_id, blueprint_id
+                   FROM practice_sessions
+                   WHERE mode = 'EXAM' AND is_completed = 0
+                     AND COALESCE(status, 'active') = 'active'
+                     AND deadline_at IS NOT NULL
+                     AND datetime(replace(deadline_at, 'T', ' '),
+                                  '+' || CAST(COALESCE(grace_seconds, 60) AS INTEGER) || ' seconds')
+                         < datetime(?)""",
+                (stamp,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def finalize_session(
+        self,
+        user_id: str,
+        session_id: str,
+        *,
+        report: dict,
+        final_answers: list[dict],
+        submitted_via: str,
+        settle_learning: bool,
+        record_mistakes: bool,
+    ) -> dict | None:
+        """The single terminal entry for a session (manual, sweep or retry).
+
+        One ``BEGIN IMMEDIATE`` transaction holds the entire transition:
+        terminal-state guard, final-answer attempts, one-shot learning
+        settlement, report persistence and the terminal update. Every read that
+        decides the outcome happens inside the same transaction, so a retry, a
+        concurrent sweep and a manual submit cannot interleave.
+
+        ``final_answers`` rows carry the already-scored ``question``,
+        ``user_answer``, ``result`` and ``canonical`` answer. An attempt whose
+        answer is already the final answer is reused; a changed final answer
+        appends a new immutable attempt. Older attempts stay untouched.
+        """
+        payload = json.dumps(report, ensure_ascii=False)
+        with transaction(self.db_path) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT * FROM practice_sessions WHERE id = ? AND user_id = ?",
+                (session_id, user_id),
+            ).fetchone()
+            if not row:
+                return None
+            current = dict(row)
+            status = (current.get("status") or "active").lower()
+            if status == "abandoned":
+                raise ValueError("session is abandoned and cannot be completed")
+            if current.get("is_completed") and current.get("result_json"):
+                try:
+                    return json.loads(current["result_json"])
+                except (TypeError, ValueError):
+                    return report
+
+            now = datetime.now(timezone.utc).isoformat()
+            inserted: list[dict] = []
+            for item in final_answers:
+                question = item["question"]
+                canonical = item["canonical"]
+                rows = self._attempt_rows(conn, session_id, question["id"])
+                latest = rows[0] if rows else None
+                if latest is not None:
+                    stored = _loads_json(latest["user_answer_json"], latest["user_answer_json"])
+                    if _canonical_answer(question.get("type"), stored) == canonical:
+                        continue
+                before_card = conn.execute(
+                    "SELECT state, stability, difficulty, due_at, last_review_at "
+                    "FROM fsrs_cards WHERE user_id = ? AND question_id = ?",
+                    (user_id, question["id"]),
+                ).fetchone()
+                card_snapshot = dict(before_card) if before_card else {
+                    "state": 0, "stability": 0.0, "difficulty": 5.0,
+                    "due_at": None, "last_review_at": None,
+                }
+                result = item["result"]
+                attempt_id = _attempt_id_for(user_id, session_id, question["id"], canonical, None, len(rows))
+                conn.execute(
+                    """INSERT INTO answer_attempts(
+                        id, user_id, session_id, bank_id, question_id, question_version_id,
+                        user_answer_json, score_ratio, correctness, mastery_status,
+                        fsrs_rating, mistake_cause, card_snapshot_json, created_at,
+                        evaluator_at_time, session_mode
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (
+                        attempt_id,
+                        user_id, session_id, question["bank_id"], question["id"], question["version_id"],
+                        json.dumps(item["user_answer"], ensure_ascii=False),
+                        result["score_ratio"], result["correctness"], result["mastery_status"],
+                        None, item.get("mistake_cause"), json.dumps(card_snapshot, ensure_ascii=False),
+                        now, "AUTO_RULE" if result.get("is_objective", True) else "UNGRADED",
+                        current.get("mode"),
+                    ),
+                )
+                inserted.append({**item, "_attempt_id": attempt_id, "_before_card": card_snapshot})
+
+            # A practice session has already settled each submitted answer; only
+            # answers that existed solely as a draft are settled here. An exam
+            # defers every learning write to the one-shot settlement below.
+            if (current.get("mode") or "").upper() != "EXAM":
+                for item in inserted:
+                    self._settle_practice_learning_on_conn(
+                        conn, user_id, current, item, record_mistakes=record_mistakes,
+                    )
+
+            # One-shot learning settlement. A legacy exam whose settlement is
+            # unknown (migration 26) is not replayed; an opted-out session
+            # finalises with no learning writes at all.
+            if settle_learning and current.get("settled_at") is None:
+                for item in final_answers:
+                    self._settle_exam_learning_on_conn(
+                        conn, user_id, current, item, record_mistakes=record_mistakes,
+                    )
+
+            cur = conn.execute(
+                """UPDATE practice_sessions
+                   SET result_json = ?, score = ?, time_spent = ?,
+                       is_completed = 1, status = 'completed',
+                       completed_at = COALESCE(completed_at, ?), updated_at = ?,
+                       submitted_via = ?, settled_at = COALESCE(settled_at, ?)
+                   WHERE id = ? AND user_id = ?
+                     AND (result_json IS NULL OR result_json = '')
+                     AND COALESCE(status, 'active') IN ('active', 'completed')""",
+                (
+                    payload, float(report.get("score") or 0), int(report.get("time_spent") or 0),
+                    now, now, submitted_via, now, session_id, user_id,
+                ),
+            )
+            if cur.rowcount == 0:
+                stored = conn.execute(
+                    "SELECT result_json FROM practice_sessions WHERE id = ? AND user_id = ?",
+                    (session_id, user_id),
+                ).fetchone()
+                if stored and stored["result_json"]:
+                    try:
+                        return json.loads(stored["result_json"])
+                    except (TypeError, ValueError):
+                        pass
+                return report
+        return report
+
+    def _settle_practice_learning_on_conn(self, conn, user_id: str, session: dict, item: dict, *, record_mistakes: bool) -> None:
+        """Settle a practice answer that existed only as a draft at completion.
+
+        This mirrors ``save_attempt``'s per-answer learning rules; it exists so
+        a draft-only answer is written in the same transaction that finalises
+        the session instead of opening a second connection.
+        """
+        question = item["question"]
+        result = item["result"]
+        attempt_id = item.get("_attempt_id")
+        previous = conn.execute(
+            "SELECT * FROM learning_records WHERE user_id = ? AND question_id = ?",
+            (user_id, question["id"]),
+        ).fetchone()
+        mistakes = int(previous["mistake_count"]) if previous else 0
+        consecutive = int(previous["consecutive_correct"]) if previous else 0
+        is_elimination = (session.get("mode") or "").upper() == "ELIMINATION"
+        if result["correctness"] == "CORRECT":
+            consecutive += 1
+            cleared = int(consecutive >= 2)
+        elif result["correctness"] in {"INCORRECT", "PARTIAL"}:
+            consecutive = 0
+            if record_mistakes:
+                mistakes += 1
+            cleared = 0
+            if record_mistakes and is_elimination:
+                conn.execute("DELETE FROM kill_records WHERE user_id = ? AND question_id = ?", (user_id, question["id"]))
+        else:
+            cleared = int(previous["is_cleared"]) if previous else 0
+        mistake_cleared = int(cleared or mistakes == 0)
+
+        if record_mistakes:
+            conn.execute(
+                """INSERT INTO learning_records(user_id, question_id, mistake_count, consecutive_correct, mastery_status, is_cleared, last_attempt_at)
+                   VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                   ON CONFLICT(user_id, question_id) DO UPDATE SET
+                     mistake_count=excluded.mistake_count,
+                     consecutive_correct=excluded.consecutive_correct,
+                     mastery_status=excluded.mastery_status,
+                     is_cleared=excluded.is_cleared,
+                     last_attempt_at=excluded.last_attempt_at""",
+                (user_id, question["id"], mistakes, consecutive, result["mastery_status"], cleared),
+            )
+            if mistakes > 0:
+                conn.execute(
+                    """INSERT INTO mistake_records(
+                        user_id, question_id, bank_id, mistake_count,
+                        consecutive_correct, is_cleared, last_review_at, mistake_cause
+                    ) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)
+                    ON CONFLICT(user_id, question_id) DO UPDATE SET
+                        bank_id=excluded.bank_id,
+                        mistake_count=excluded.mistake_count,
+                        consecutive_correct=excluded.consecutive_correct,
+                        is_cleared=excluded.is_cleared,
+                        last_review_at=excluded.last_review_at,
+                        mistake_cause=COALESCE(excluded.mistake_cause, mistake_records.mistake_cause),
+                        updated_at=CURRENT_TIMESTAMP""",
+                    (user_id, question["id"], question["bank_id"], mistakes, consecutive,
+                     mistake_cleared, item.get("mistake_cause")),
+                )
+            rating = item.get("fsrs_rating")
+            if rating is None:
+                if result["correctness"] in {"INCORRECT", "PARTIAL"}:
+                    rating = 1
+                elif result["correctness"] == "CORRECT" and previous and int(previous["mistake_count"]) > 0:
+                    rating = 3
+            if rating is not None and result.get("is_objective", True):
+                if attempt_id:
+                    conn.execute("UPDATE answer_attempts SET fsrs_rating = ? WHERE id = ?", (rating, attempt_id))
+                now = datetime.now(timezone.utc)
+                snapshot = item.get("_before_card") or {}
+                stability = float(snapshot.get("stability") or 0.0)
+                difficulty = float(snapshot.get("difficulty") or 5.0)
+                elapsed_days = 0.0
+                last_review = _parse_iso_time(snapshot.get("last_review_at"))
+                if last_review is not None:
+                    elapsed_days = max(0.0, (now - last_review).total_seconds() / 86400)
+                fsrs_result = self.fsrs.schedule(
+                    rating=rating, stability=stability, difficulty=difficulty,
+                    elapsed_days=elapsed_days, now=now,
+                )
+                conn.execute(
+                    """INSERT INTO fsrs_cards(user_id, question_id, state, stability, difficulty, due_at, last_review_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?)
+                       ON CONFLICT(user_id, question_id) DO UPDATE SET
+                         state=excluded.state, stability=excluded.stability,
+                         difficulty=excluded.difficulty, due_at=excluded.due_at,
+                         last_review_at=excluded.last_review_at""",
+                    (user_id, question["id"], fsrs_result.state, fsrs_result.stability,
+                     fsrs_result.difficulty, fsrs_result.due.isoformat(), now.isoformat()),
+                )
+            conn.execute(
+                "INSERT INTO learning_events(id, user_id, event_type, aggregate_type, aggregate_id, payload_json) "
+                "VALUES (?, ?, 'ANSWER_ATTEMPTED', 'question', ?, ?)",
+                (str(uuid.uuid4()), user_id, question["id"], json.dumps(result, ensure_ascii=False)),
+            )
+
+    def _settle_exam_learning_on_conn(self, conn, user_id: str, session: dict, item: dict, *, record_mistakes: bool) -> None:
+        """Apply one final exam answer to personal learning state exactly once."""
+        question = item["question"]
+        result = item["result"]
+        previous = conn.execute(
+            "SELECT * FROM learning_records WHERE user_id = ? AND question_id = ?",
+            (user_id, question["id"]),
+        ).fetchone()
+        mistakes = int(previous["mistake_count"]) if previous else 0
+        consecutive = int(previous["consecutive_correct"]) if previous else 0
+        if result["correctness"] == "CORRECT":
+            consecutive += 1
+            cleared = int(consecutive >= 2)
+        elif result["correctness"] in {"INCORRECT", "PARTIAL"}:
+            consecutive = 0
+            if record_mistakes:
+                mistakes += 1
+            cleared = 0
+        else:
+            cleared = int(previous["is_cleared"]) if previous else 0
+        mistake_cleared = int(cleared or mistakes == 0)
+
+        if record_mistakes:
+            conn.execute(
+                """INSERT INTO learning_records(user_id, question_id, mistake_count, consecutive_correct, mastery_status, is_cleared, last_attempt_at)
+                   VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+                   ON CONFLICT(user_id, question_id) DO UPDATE SET
+                     mistake_count=excluded.mistake_count,
+                     consecutive_correct=excluded.consecutive_correct,
+                     mastery_status=excluded.mastery_status,
+                     is_cleared=excluded.is_cleared,
+                     last_attempt_at=excluded.last_attempt_at""",
+                (user_id, question["id"], mistakes, consecutive, result["mastery_status"], cleared),
+            )
+            if mistakes > 0:
+                conn.execute(
+                    """INSERT INTO mistake_records(
+                        user_id, question_id, bank_id, mistake_count,
+                        consecutive_correct, is_cleared, last_review_at, mistake_cause
+                    ) VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)
+                    ON CONFLICT(user_id, question_id) DO UPDATE SET
+                        bank_id=excluded.bank_id,
+                        mistake_count=excluded.mistake_count,
+                        consecutive_correct=excluded.consecutive_correct,
+                        is_cleared=excluded.is_cleared,
+                        last_review_at=excluded.last_review_at,
+                        mistake_cause=COALESCE(excluded.mistake_cause, mistake_records.mistake_cause),
+                        updated_at=CURRENT_TIMESTAMP""",
+                    (user_id, question["id"], question["bank_id"], mistakes, consecutive,
+                     mistake_cleared, item.get("mistake_cause")),
+                )
+            conn.execute(
+                "INSERT INTO learning_events(id, user_id, event_type, aggregate_type, aggregate_id, payload_json) "
+                "VALUES (?, ?, 'ANSWER_ATTEMPTED', 'question', ?, ?)",
+                (str(uuid.uuid4()), user_id, question["id"], json.dumps(result, ensure_ascii=False)),
+            )
+            if result.get("is_objective", True):
+                if result["correctness"] in {"INCORRECT", "PARTIAL"}:
+                    rating = 1
+                elif result["correctness"] == "CORRECT":
+                    rating = 3 if mistakes > 0 else 2
+                else:
+                    rating = None
+                if rating is not None:
+                    self._schedule_card_on_conn(conn, user_id, question["id"], rating)
+
+    def _schedule_card_on_conn(self, conn, user_id: str, question_id: str, rating: int) -> None:
+        now = datetime.now(timezone.utc)
+        card = conn.execute(
+            "SELECT stability, difficulty, last_review_at FROM fsrs_cards WHERE user_id = ? AND question_id = ?",
+            (user_id, question_id),
+        ).fetchone()
+        stability = float(card["stability"]) if card else 0.0
+        difficulty = float(card["difficulty"]) if card else 5.0
+        elapsed_days = 0.0
+        if card and card["last_review_at"]:
+            last_review = _parse_iso_time(card["last_review_at"])
+            if last_review is not None:
+                elapsed_days = max(0.0, (now - last_review).total_seconds() / 86400)
+        fsrs_result = self.fsrs.schedule(
+            rating=rating, stability=stability, difficulty=difficulty,
+            elapsed_days=elapsed_days, now=now,
+        )
+        conn.execute(
+            """INSERT INTO fsrs_cards(user_id, question_id, state, stability, difficulty, due_at, last_review_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(user_id, question_id) DO UPDATE SET
+                 state=excluded.state, stability=excluded.stability,
+                 difficulty=excluded.difficulty, due_at=excluded.due_at,
+                 last_review_at=excluded.last_review_at""",
+            (user_id, question_id, fsrs_result.state, fsrs_result.stability,
+             fsrs_result.difficulty, fsrs_result.due.isoformat(), now.isoformat()),
+        )
+
     def record_mistakes_for_session(self, user_id: str, session: dict) -> bool:
         """Return whether this session's outcome belongs in learning state.
 
@@ -861,6 +1237,14 @@ class PracticeRepository:
             _lookup,
         )
         return records
+
+    def canonical_answer(self, question_type: str, value: Any) -> tuple:
+        """Normalise an answer the same way every write path does.
+
+        Exposed so the service can compare a session's final answer with the
+        latest immutable attempt without re-implementing ordering rules.
+        """
+        return _canonical_answer(question_type, value)
 
     def _blueprint_config_on_conn(self, conn, blueprint_id: str) -> dict | None:
         """Load one immutable blueprint row's stored config, or None."""
@@ -960,21 +1344,6 @@ class PracticeRepository:
 
     def list_mistakes(self, user_id: str, bank_id: str | None = None) -> list[dict]:
         with transaction(self.db_path) as conn:
-            exam_rows = conn.execute(
-                "SELECT questions_json FROM practice_sessions WHERE user_id = ? AND mode = 'EXAM' AND is_completed = 0",
-                (user_id,),
-            ).fetchall()
-            active_exam_qids = set()
-            for er in exam_rows:
-                if er[0]:
-                    try:
-                        for item in json.loads(er[0]):
-                            qid = item.get("question_id")
-                            if qid:
-                                active_exam_qids.add(qid)
-                    except Exception:
-                        pass
-
             sql = """SELECT m.user_id, m.question_id, m.mistake_count, m.consecutive_correct,
                              l.mastery_status, m.is_cleared, l.last_attempt_at, m.mistake_cause,
                              i.bank_id, qv.stem, qv.type, qv.answer, f.due_at,
@@ -1000,8 +1369,6 @@ class PracticeRepository:
             results = []
             for row in rows:
                 item = dict(row)
-                if item["question_id"] in active_exam_qids:
-                    item["answer"] = ""
                 results.append(item)
             return results
 

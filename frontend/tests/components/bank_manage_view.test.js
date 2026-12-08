@@ -101,7 +101,6 @@ function question(index, overrides = {}) {
     chapter_id: 'c1',
     version_number: 1,
     archived: false,
-    locked_by_active_exam: false,
     ...overrides,
   }
 }

@@ -174,14 +174,24 @@ class BankManagementCompletionTests(unittest.TestCase):
         self.assertEqual([b["id"] for b in recycle], [bank_a["id"]])
         self.assertTrue(recycle[0]["deleted"])
 
-    def test_delete_blocked_by_active_exam(self):
+    def test_delete_allowed_during_active_exam(self):
+        """CR-25/CR-26: an exam freezes its own paper; it must not lock the bank.
+
+        Deleting the bank while an exam is open is allowed, and the session
+        keeps the snapshot it started with.
+        """
         _, owner = self._user("owner_exam")
         bank = self._bank(owner, "Exam Locked")
         me = self._me(owner)
         self._insert_active_exam(me["id"], bank["id"])
         resp = self.client.delete(f"/api/v1/banks/{bank['id']}", headers=owner)
-        self.assertEqual(resp.status_code, 422, resp.text)
-        self.assertIn("exam", str(resp.json()["detail"]).lower())
+        self.assertEqual(resp.status_code, 200, resp.text)
+        with sqlite3.connect(self.db_path) as conn:
+            sessions = conn.execute(
+                "SELECT questions_json FROM practice_sessions WHERE bank_id = ?", (bank["id"],),
+            ).fetchall()
+        self.assertEqual(len(sessions), 1, "the exam session must survive a bank delete")
+        self.assertEqual(json.loads(sessions[0][0]), [{"question_id": "q-x"}])
 
     def test_batch_bank_operations_are_atomic(self):
         _, owner_a = self._user("owner_batch_a")

@@ -228,7 +228,13 @@ class BankBatchOperationsTests(unittest.TestCase):
         self.assertEqual(restored.status_code, 200, restored.text)
         self.assertIn(q1["id"], {q["id"] for q in self._content(headers, bank["id"])})
 
-    def test_batch_rejects_members_and_locked_batches_atomically(self):
+    def test_batch_rejects_members_and_edits_allowed_during_an_exam(self):
+        """CR-25/CR-26: the exam session masks its own paper; it never locks the bank.
+
+        A member is still refused (role guard). The owner's batch edit is now
+        allowed even while another learner has an exam open: the exam paper is
+        a frozen snapshot, so the edit cannot change it.
+        """
         _, headers = self._user("batch_lock_admin")
         member_token, member_headers = self._user("batch_lock_member")
         bank = self._bank(headers, "Locked Batch")
@@ -255,15 +261,16 @@ class BankBatchOperationsTests(unittest.TestCase):
         )
         self.assertEqual(exam.status_code, 201, exam.text)
 
-        locked = self._batch(
+        allowed = self._batch(
             headers,
             bank["id"],
             {"question_ids": [q1["id"], q2["id"]], "operation": "chapter", "chapter_id": chapter["id"]},
         )
-        self.assertEqual(locked.status_code, 403, locked.text)
+        self.assertEqual(allowed.status_code, 200, allowed.text)
 
         content = {q["id"]: q for q in self._content(headers, bank["id"])}
-        self.assertIsNone(content[q1["id"]]["chapter_id"], "Rejected batch must not partially update unlocked rows")
+        self.assertEqual(content[q1["id"]]["chapter_id"], chapter["id"])
+        self.assertEqual(content[q2["id"]]["chapter_id"], chapter["id"])
 
     def test_batch_validation_rejects_empty_and_unknown_operations(self):
         _, headers = self._user("batch_validation")

@@ -59,8 +59,6 @@
             type="button"
             class="btn"
             data-testid="question-archive"
-            :disabled="lockedByExam"
-            :title="lockedByExam ? t('ep.manage.locked_desc') : undefined"
             @click="toggleArchive"
           >
             <LinearIcon :name="isArchived ? 'rotate-ccw' : 'archive'" :size="14" />{{ isArchived ? t('ep.manage.restore') : t('ep.manage.archive') }}
@@ -92,18 +90,12 @@
             </div>
           </div>
 
-          <div v-if="lockedNote" class="notice warn" role="note">
-            <LinearIcon name="lock" :size="15" />
-            <span>{{ t('ep.banks.question_locked_note') }}</span>
+          <div class="answer-line">
+            <LinearIcon name="check" :size="15" />
+            <span>{{ t('ep.banks.answer') }}</span>
+            <span class="ans">{{ displayQuestion.answer || t('ep.banks.answer_none') }}</span>
           </div>
-          <template v-else>
-            <div class="answer-line">
-              <LinearIcon name="check" :size="15" />
-              <span>{{ t('ep.banks.answer') }}</span>
-              <span class="ans">{{ displayQuestion.answer || t('ep.banks.answer_none') }}</span>
-            </div>
-            <div class="explain-body">{{ displayQuestion.explanation || t('ep.exam.no_analysis') }}</div>
-          </template>
+          <div class="explain-body">{{ displayQuestion.explanation || t('ep.exam.no_analysis') }}</div>
 
           <p v-if="displayQuestion.tags?.length" class="qp-tags">
             <span v-for="tag in displayQuestion.tags" :key="tag" class="tag">{{ tag }}</span>
@@ -256,22 +248,14 @@ let versionSeq = 0
 
 const canEdit = computed(() => canEditBankContent(bank.value?.role))
 const isArchived = computed(() => Boolean(question.value?.archived))
-const lockedByExam = computed(() => Boolean(question.value?.locked_by_active_exam))
 const displayQuestion = computed(() => previewVersion.value || question.value || {})
 
 // Why edit is unavailable even though the user may edit the bank: the backend
-// answers 400 for archived questions and 403 while an exam locks them.
+// answers 400 for archived questions. An active exam no longer locks a bank
+// question (CR-26); it only hides answers inside that exam session.
 const editBlockedReason = computed(() => {
   if (isArchived.value) return t('ep.manage.archived_note')
-  if (lockedByExam.value) return t('ep.manage.locked_desc')
   return ''
-})
-
-const lockedNote = computed(() => {
-  if (previewVersion.value) return false
-  const q = question.value
-  if (!q?.locked_by_active_exam) return false
-  return !String(q.answer || '').trim() && !String(q.explanation || '').trim()
 })
 
 const copyTargets = computed(() => banks.value.filter(item => {
@@ -493,7 +477,7 @@ async function handleStartStudyEndAndStart() {
 }
 
 async function toggleArchive() {
-  if (!question.value || lockedByExam.value) return
+  if (!question.value) return
   const nextArchived = !isArchived.value
   actionError.value = ''
   const result = await batchBankQuestions(props.token, bankId.value, {

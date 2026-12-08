@@ -114,7 +114,7 @@
                 <span class="list-title exam-bank-title">{{ bank.name }}</span>
                 <span class="list-meta">
                   <span>{{ t('ep.banks.questions', { count: bank.question_count || 0 }) }}</span>
-                  <span v-if="bank.has_active_exam" class="tag warn">{{ t('ep.today.active_badge') }}</span>
+                  <span v-if="bank.deleted" class="tag bad">{{ t('ep.banks.deleted_badge') }}</span>
                 </span>
               </span>
               <span class="list-side">
@@ -129,6 +129,40 @@
             <div class="empty-actions">
               <button type="button" class="btn" @click="router.push('/import')">{{ t('ep.common.import') }}</button>
             </div>
+          </div>
+        </section>
+
+        <!-- History reads the report each exam stored at completion, never a
+             recomputation, and offers a re-exam as a fresh confirmed start. -->
+        <section class="panel exam-history-panel" style="margin-top: 28px">
+          <div class="panel-head">
+            <span class="panel-title">{{ t('ep.exam.history') }}</span>
+            <span class="section-note">{{ t('ep.common.count', { count: history.length }) }}</span>
+          </div>
+          <div v-if="history.length" class="list" data-testid="exam-history-list">
+            <div v-for="row in history" :key="row.id" class="list-row exam-history-row" :data-session-id="row.id">
+              <span class="list-main">
+                <span class="list-title">{{ row.bank_name || t('ep.common.none') }}</span>
+                <span class="list-meta">
+                  <span>{{ formatHistoryDate(row.completed_at) }}</span>
+                  <span>{{ t('ep.practice.progress', { current: row.answered_count, total: row.total_questions }) }}</span>
+                  <span v-if="row.untimed" class="tag">{{ t('ep.exam.untimed_short') }}</span>
+                  <span v-else-if="row.submitted_via && row.submitted_via !== 'manual'" class="tag warn">{{ t('ep.exam.auto_collected') }}</span>
+                </span>
+              </span>
+              <span class="list-side exam-history-side">
+                <span class="mono" data-testid="exam-history-score">{{ historyScore(row) }}</span>
+                <button type="button" class="btn btn-sm btn-quiet" :disabled="!row.has_report" @click="openHistory(row)">
+                  {{ t('ep.exam.report') }}
+                </button>
+                <button type="button" class="btn btn-sm" :disabled="!banks.length" @click="reexam(row)">
+                  {{ t('ep.exam.retry') }}
+                </button>
+              </span>
+            </div>
+          </div>
+          <div v-else class="empty" style="padding: 24px 0">
+            <div class="empty-desc">{{ t('ep.exam.history_empty') }}</div>
           </div>
         </section>
       </div>
@@ -198,15 +232,84 @@
         </label>
         <p class="hint">{{ t('ep.exam.profile_note') }}</p>
         <label>{{ t('ep.exam.questions') }}
-          <input id="setup-total" v-model.number="setup.total" type="number" min="1" :max="setupMax" />
+          <input id="setup-total" v-model.number="setup.total" type="number" min="1" :max="setupMax" @change="onSetupTotalChange" />
         </label>
         <label>{{ t('ep.exam.time') }}
-          <input id="setup-minutes" v-model.number="setup.minutes" type="number" min="1" max="600" />
+          <input id="setup-minutes" v-model.number="setup.minutes" type="number" min="1" max="600" :disabled="setup.untimed" />
         </label>
         <label class="setup-check">
-          <input v-model="setup.recordMistakes" type="checkbox" />
+          <input id="setup-untimed" v-model="setup.untimed" type="checkbox" @change="onSetupUntimedChange" />
+          <span>{{ t('ep.exam.untimed') }}</span>
+        </label>
+        <label class="setup-check">
+          <input id="setup-record" v-model="setup.recordMistakes" type="checkbox" />
           <span>{{ t('ep.exam.record_mistakes') }}</span>
         </label>
+
+        <!-- F02: the learner confirms the real paper, not a bank-wide guess. -->
+        <section class="setup-preview" data-testid="exam-setup-preview" :aria-busy="String(previewLoading)">
+          <div class="setup-preview-head">
+            <span class="setup-preview-title">{{ t('ep.exam.preview_title') }}</span>
+            <span v-if="preview" class="mono tiny">{{ t('ep.exam.preview_selected', { count: preview.selected_count }) }}</span>
+          </div>
+          <p v-if="previewLoading" class="tiny dim" data-testid="exam-preview-loading">{{ t('ep.common.loading') }}</p>
+          <div v-else-if="previewError" class="notice bad" role="alert" data-testid="exam-preview-error">
+            <LinearIcon name="alert" :size="15" /><span>{{ previewError }}</span>
+            <button type="button" class="btn btn-sm" @click="refreshPreview()">{{ t('ep.common.retry') }}</button>
+          </div>
+          <dl v-else-if="preview" class="setup-preview-facts">
+            <div>
+              <dt>{{ t('ep.exam.preview_blueprint') }}</dt>
+              <dd class="mono" data-testid="exam-preview-version">
+                {{ preview.blueprint_version ? t('ep.exam.preview_version', { version: preview.blueprint_version }) : t('ep.exam.preview_no_blueprint') }}
+              </dd>
+            </div>
+            <div>
+              <dt>{{ t('ep.exam.preview_score') }}</dt>
+              <dd class="mono" data-testid="exam-preview-score">
+                {{ t('ep.exam.preview_objective', { points: preview.objective_full_score, percent: objectivePercent }) }}
+              </dd>
+            </div>
+            <div>
+              <dt>{{ t('ep.exam.preview_rule') }}</dt>
+              <dd data-testid="exam-preview-rule">{{ ruleSummary }}</dd>
+            </div>
+            <div>
+              <dt>{{ t('ep.exam.preview_time') }}</dt>
+              <dd data-testid="exam-preview-time">{{ timeSummary }}</dd>
+            </div>
+            <div>
+              <dt>{{ t('ep.exam.preview_learning') }}</dt>
+              <dd data-testid="exam-preview-learning">{{ learningSummary }}</dd>
+            </div>
+          </dl>
+          <ul v-if="preview?.sections?.length" class="setup-preview-sections" data-testid="exam-preview-sections">
+            <li v-for="section in preview.sections" :key="section.index" class="setup-preview-section">
+              <span class="setup-preview-section-name">{{ section.name || section.type }}</span>
+              <span class="mono tiny">
+                {{ t('ep.exam.preview_section_counts', { requested: section.requested, matched: section.matched, fallback: section.fallback }) }}
+              </span>
+              <!-- The counts are the disclosed facts; the explanation is built
+                   here so the reason is localized rather than echoing server
+                   prose in one language. -->
+              <span v-if="section.fallback" class="setup-preview-reason">
+                {{ t('ep.exam.preview_section_short', { fallback: section.fallback }) }}
+              </span>
+              <span v-else-if="Number(section.matched) < Number(section.requested)" class="setup-preview-reason">
+                {{ t('ep.exam.preview_section_skipped') }}
+              </span>
+            </li>
+          </ul>
+          <p v-if="preview?.fallback_count" class="setup-preview-fallback" data-testid="exam-preview-fallback">
+            {{ t('ep.exam.preview_fallback', { count: preview.fallback_count }) }}
+          </p>
+          <label v-if="preview && !previewLoading" class="setup-check setup-confirm">
+            <input id="setup-confirm" v-model="previewConfirmed" type="checkbox" data-testid="exam-preview-confirm" />
+            <span>{{ t('ep.exam.preview_confirm') }}</span>
+          </label>
+        </section>
+
+        <p v-if="paperChanged" class="notice warn" role="status" data-testid="exam-preview-changed">{{ t('ep.exam.preview_changed') }}</p>
         <p v-if="setupError" class="error">{{ setupError }}</p>
         <p class="hint">{{ t('ep.exam.start_hint') }}</p>
         <div class="bank-actions">
@@ -326,8 +429,8 @@ import { useDirtyGuard } from '../composables/useDirtyGuard.js'
 import { useConfirm } from '../composables/useConfirm.js'
 import { useStartStudy } from '../composables/useStartStudy.js'
 import { listBanks } from '../api/banks'
-import { listProfiles, createProfile, getBlueprint, saveBlueprint, startExam } from '../api/exams'
-import { listActiveSessions, abandonSession } from '../api/practice'
+import { listProfiles, createProfile, getBlueprint, saveBlueprint, startExam, previewExam } from '../api/exams'
+import { listActiveSessions, abandonSession, listSessionHistory } from '../api/practice'
 
 const props = defineProps({ token: { type: String, required: true } })
 const emit = defineEmits(['mock-exam', 'resume-session'])
@@ -338,6 +441,7 @@ const { confirm: confirmAction } = useConfirm()
 const banks = ref([])
 const profiles = ref([])
 const activeSessions = ref([])
+const history = ref([])
 const loading = ref(true)
 const loadError = ref(false)
 const notice = ref('')
@@ -349,7 +453,15 @@ const paperForm = ref({ name: '', description: '' })
 const showSetup = ref(false)
 const starting = ref(false)
 const setupError = ref('')
-const setup = ref({ bankId: '', profileId: '', total: 50, minutes: 120, recordMistakes: true })
+const setup = ref({ bankId: '', profileId: '', total: 50, minutes: 120, untimed: false, recordMistakes: true })
+// F02: the confirmation is about the real paper, so it is driven by the server
+// preview, never by a count computed here.
+const preview = ref(null)
+const previewLoading = ref(false)
+const previewError = ref('')
+const previewConfirmed = ref(false)
+const paperChanged = ref(false)
+let previewToken = 0
 
 // Every mock-exam start runs the shared conflict gate (CR-14 / GAP-203); the
 // exam payload has no `mode` field, so the gate is told which mode it starts.
@@ -384,10 +496,40 @@ const setupMax = computed(() => {
 const setupValid = computed(() => {
   const n = Number(setup.value.total)
   const minutes = Number(setup.value.minutes)
+  const untimed = Boolean(setup.value.untimed)
+  // A start without a confirmed preview would create a paper the learner never
+  // saw; the confirmation is required, not decorative (F02).
   return !!setup.value.bankId
+    && Boolean(preview.value) && !previewLoading.value && !previewError.value
+    && previewConfirmed.value
     && Number.isInteger(n) && n >= 1 && n <= setupMax.value
-    && Number.isInteger(minutes) && minutes >= 1 && minutes <= 600
+    && (untimed || (Number.isInteger(minutes) && minutes >= 1 && minutes <= 600))
 })
+
+const objectivePercent = computed(() => {
+  const paper = Number(preview.value?.paper_full_score) || 0
+  const objective = Number(preview.value?.objective_full_score) || 0
+  if (paper <= 0) return 0
+  return Math.round((objective / paper) * 100)
+})
+
+const ruleSummary = computed(() => {
+  const p = preview.value
+  if (!p) return ''
+  const parts = []
+  if (Number(p.negative_mark) > 0) parts.push(t('ep.exam.negative', { points: p.negative_mark }))
+  parts.push(p.floor_zero ? t('ep.exam.rule_floor') : t('ep.exam.rule_no_floor'))
+  return parts.join(' · ')
+})
+
+const timeSummary = computed(() => {
+  if (setup.value.untimed) return t('ep.exam.untimed_desc')
+  return t('ep.exam.preview_minutes', { minutes: Number(setup.value.minutes) || 0 })
+})
+
+const learningSummary = computed(() => (
+  setup.value.recordMistakes ? t('ep.exam.learning_on') : t('ep.exam.learning_off')
+))
 
 const bpTotal = computed(() => bpForm.value.sections.reduce((sum, s) => sum + (Number(s.count) || 0), 0))
 
@@ -441,12 +583,15 @@ async function load() {
     listBanks(props.token),
     listProfiles(props.token),
     listActiveSessions(props.token, 'EXAM'),
+    listSessionHistory(props.token, { mode: 'EXAM', limit: 20 }),
   ])
-  const [bankRes, profileRes, sessionRes] = results
-  loadError.value = results.some(result => result.status === 'rejected')
+  const [bankRes, profileRes, sessionRes, historyRes] = results
+  loadError.value = results.slice(0, 3).some(result => result.status === 'rejected')
   banks.value = bankRes.status === 'fulfilled' ? (bankRes.value || []) : []
   profiles.value = profileRes.status === 'fulfilled' ? (profileRes.value || []) : []
   activeSessions.value = sessionRes.status === 'fulfilled' ? (sessionRes.value || []) : []
+  // History is an independent read; a failure there must not hide the centre.
+  history.value = historyRes.status === 'fulfilled' && Array.isArray(historyRes.value) ? historyRes.value : []
   loading.value = false
 }
 
@@ -481,11 +626,20 @@ function openSetup(profile = null, bank = null) {
     profileId: profile?.id || '',
     total: firstBank?.question_count || 50,
     minutes: 120,
+    untimed: false,
     recordMistakes: true,
   }
   setupError.value = ''
-  onSetupProfileChange()
+  resetPreview()
+  applyProfileTotal()
   showSetup.value = true
+  refreshPreview()
+}
+
+function applyProfileTotal() {
+  const profile = profiles.value.find(p => p.id === setup.value.profileId)
+  const bp = blueprintOf(profile)
+  if (bp) setup.value.total = Math.min(blueprintTotalValue(bp), setupBank.value?.question_count || blueprintTotalValue(bp))
 }
 
 function onSetupBankChange() {
@@ -495,31 +649,108 @@ function onSetupBankChange() {
     setup.value.total = Math.min(requested, bank.question_count, setupMax.value)
   }
   setupError.value = ''
+  resetPreview()
+  refreshPreview()
 }
 
 function onSetupProfileChange() {
-  const profile = profiles.value.find(p => p.id === setup.value.profileId)
-  const bp = blueprintOf(profile)
-  if (bp) setup.value.total = Math.min(blueprintTotalValue(bp), setupBank.value?.question_count || blueprintTotalValue(bp))
+  applyProfileTotal()
+  setupError.value = ''
+  resetPreview()
+  refreshPreview()
+}
+
+function onSetupUntimedChange() {
+  // Duration is a confirmation item but not part of the paper fingerprint, so
+  // it does not re-preview; the summary is derived reactively.
+  setupError.value = ''
+}
+
+function onSetupTotalChange() {
+  // The question count changes which questions the paper contains, so the
+  // confirmed preview is no longer the paper that would start.
+  setupError.value = ''
+  resetPreview()
+  refreshPreview()
+}
+
+function resetPreview() {
+  preview.value = null
+  previewError.value = ''
+  previewConfirmed.value = false
+  paperChanged.value = false
+  previewToken += 1
+}
+
+/**
+ * Ask the server for the exact paper this confirmation would start. A stale
+ * answer from an earlier selection is discarded by the request token so the
+ * summary can never describe a paper that is no longer selected.
+ */
+async function refreshPreview() {
+  if (!setup.value.bankId) {
+    preview.value = null
+    previewLoading.value = false
+    return
+  }
+  const request = ++previewToken
+  previewLoading.value = true
+  previewError.value = ''
+  try {
+    const result = await previewExam(props.token, {
+      bank_id: setup.value.bankId,
+      total_questions: Number(setup.value.total) || 0,
+      profile_id: setup.value.profileId || undefined,
+    })
+    if (request !== previewToken) return
+    preview.value = result || null
+    previewConfirmed.value = false
+    paperChanged.value = false
+  } catch (err) {
+    if (request !== previewToken) return
+    // No confirmation without a confirmed paper: an unreadable preview keeps
+    // the start disabled rather than letting a guess become the exam.
+    preview.value = null
+    previewError.value = err.detail || err.message
+  } finally {
+    if (request === previewToken) previewLoading.value = false
+  }
+}
+
+function adoptFreshPreview(fresh) {
+  preview.value = fresh || null
+  previewConfirmed.value = false
+  paperChanged.value = true
   setupError.value = ''
 }
 
 async function beginExam() {
   if (!setupValid.value) {
     const minutes = Number(setup.value.minutes)
-    setupError.value = Number.isInteger(minutes) && minutes >= 1 && minutes <= 600
-      ? t('ep.exam.invalid_count', { max: setupMax.value })
-      : t('ep.exam.invalid_time')
+    if (!preview.value) {
+      setupError.value = t('ep.exam.preview_required')
+    } else if (!previewConfirmed.value) {
+      setupError.value = t('ep.exam.preview_required')
+    } else if (!setup.value.untimed && !(Number.isInteger(minutes) && minutes >= 1 && minutes <= 600)) {
+      setupError.value = t('ep.exam.invalid_time')
+    } else {
+      setupError.value = t('ep.exam.invalid_count', { max: setupMax.value })
+    }
     return
   }
   starting.value = true
   setupError.value = ''
+  paperChanged.value = false
   const payload = {
     bank_id: setup.value.bankId,
     total_questions: Number(setup.value.total),
-    time_limit: Number(setup.value.minutes),
+    time_limit: setup.value.untimed ? 0 : Number(setup.value.minutes),
     profile_id: setup.value.profileId || undefined,
     record_mistakes: setup.value.recordMistakes,
+    untimed: Boolean(setup.value.untimed),
+    grace_seconds: 60,
+    // The fingerprint binds this start to the paper the learner confirmed.
+    preview_fingerprint: preview.value?.fingerprint,
   }
   const result = await startStudy(payload, {
     navigate: session => {
@@ -536,7 +767,16 @@ async function beginExam() {
     showBlocked.value = true
     return
   }
-  if (result?.error) setupError.value = result.error.detail || result.error.message
+  if (result?.error) {
+    // F02: the paper changed after confirmation. Adopt the fresh preview and
+    // require the learner to confirm again instead of silently starting a
+    // different paper.
+    if (result.error.code === 'PAPER_CHANGED') {
+      adoptFreshPreview(result.error.structuredDetail?.preview)
+      return
+    }
+    setupError.value = result.error.detail || result.error.message
+  }
 }
 
 function closeBlocked() {
@@ -567,7 +807,41 @@ async function endBlockedAndStart() {
     showBlocked.value = true
     return
   }
-  if (result?.error) setupError.value = result.error.detail || result.error.message
+  if (result?.error) {
+    if (result.error.code === 'PAPER_CHANGED') {
+      adoptFreshPreview(result.error.structuredDetail?.preview)
+      return
+    }
+    setupError.value = result.error.detail || result.error.message
+  }
+}
+
+function formatHistoryDate(value) {
+  if (!value) return ''
+  return String(value).slice(0, 16).replace('T', ' ')
+}
+
+function historyScore(row) {
+  // The stored report's score rate is the historical fact; a session without a
+  // report says so instead of showing a made-up zero.
+  if (!row.has_report) return '—'
+  const rate = row.score_rate
+  if (rate === null || rate === undefined || rate === '') return '—'
+  const number = Number(rate)
+  return Number.isFinite(number) ? `${Math.round(number)}%` : '—'
+}
+
+function openHistory(row) {
+  if (!row?.id || !row.has_report) return
+  router.push(`/exam/${row.id}`)
+}
+
+function reexam(row) {
+  // Re-exam is a fresh, separately confirmed paper: nothing about the finished
+  // session (its questions or its answers) carries over.
+  const profile = profiles.value.find(p => p.id === row.exam_profile_id) || null
+  const bank = banks.value.find(b => b.id === row.bank_id) || null
+  openSetup(profile, bank)
 }
 
 async function abandon(session) {
@@ -765,6 +1039,61 @@ onMounted(load)
 .bp-section:first-child { border-top: 0; }
 .bp-count { text-align: right; }
 .setup-check { display: flex; flex-direction: row; align-items: center; gap: 8px; font-size: 12.5px; color: var(--ink-2); }
+/* The confirmation block is the paper itself: a bordered panel so the facts
+   read as one contract rather than loose form hints. */
+.setup-preview {
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 14px 16px;
+  background: var(--surface-2, rgba(0, 0, 0, .02));
+}
+.setup-preview-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.setup-preview-title {
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+  color: var(--ink-3);
+}
+.setup-preview-facts { margin: 10px 0 0; display: flex; flex-direction: column; gap: 6px; }
+.setup-preview-facts > div { display: flex; align-items: baseline; justify-content: space-between; gap: 14px; }
+.setup-preview-facts dt { font-size: 12px; color: var(--ink-3); }
+.setup-preview-facts dd { margin: 0; font-size: 12.5px; color: var(--ink-1); text-align: right; }
+.setup-preview-sections {
+  margin: 12px 0 0;
+  padding: 10px 0 0;
+  list-style: none;
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.setup-preview-section { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 12px; }
+.setup-preview-section-name { color: var(--ink-2); font-weight: 600; }
+.setup-preview-reason { flex-basis: 100%; font-size: 11.5px; color: var(--ink-3); }
+.setup-preview-fallback {
+  margin: 10px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--warn-ink, var(--ink-2));
+}
+.setup-confirm {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  color: var(--ink-1);
+}
+.exam-history-row { align-items: center; }
+.exam-history-side { display: flex; align-items: center; gap: 10px; }
+.exam-history-side .mono { min-width: 44px; text-align: right; font-size: 13px; }
 .action-with-reason { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .action-reason { font-size: 12px; line-height: 1.5; color: var(--ink-3); }
 .exam-load-error .btn { margin-left: auto; flex: none; }
@@ -808,5 +1137,9 @@ onMounted(load)
   .paper-row .list-side { width: 100%; justify-content: flex-end; }
   .bp-section { grid-template-columns: minmax(0, 1fr) 66px; }
   .bp-section .select:nth-of-type(2) { grid-column: 2; }
+  .exam-history-row { flex-wrap: wrap; }
+  .exam-history-side { width: 100%; justify-content: flex-end; }
+  .setup-preview-facts > div { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .setup-preview-facts dd { text-align: left; }
 }
 </style>

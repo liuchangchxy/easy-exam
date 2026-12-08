@@ -35,32 +35,20 @@ export function isBankOwner(role) {
 }
 
 /**
- * A plain member may browse and practise but never edit. Keep this distinct
- * from `!canEditBankContent`: that is also false while an exam locks an
- * editor's bank, which is not a role statement.
+ * A plain member may browse and practise but never edit. Editing is decided by
+ * role alone: an active mock exam no longer locks the bank (CR-26). An exam
+ * only hides its own paper's answers inside that exam session.
  */
 export function isBankMemberRole(role) {
   return String(role || '').trim().toUpperCase() === 'MEMBER'
 }
 
-export function canEditQuestionInBank({ role, hasActiveExam = false, isQuestionInExam = false } = {}) {
-  if (!canEditBankContent(role)) return false
-  if (hasActiveExam || isQuestionInExam) return false
-  return true
+export function canEditQuestionInBank({ role } = {}) {
+  return canEditBankContent(role)
 }
 
-/**
- * A question is locked only when an unfinished exam currently includes it.
- * Other questions in the same bank stay editable.
- */
-export function isQuestionLocked(question) {
-  return Boolean(question && (question.locked_by_active_exam || question.locked))
-}
-
-export function canEditQuestion({ role, question, hasActiveExam = false } = {}) {
-  if (!canEditBankContent(role)) return false
-  if (hasActiveExam || isQuestionLocked(question)) return false
-  return true
+export function canEditQuestion({ role } = {}) {
+  return canEditBankContent(role)
 }
 
 export function createSelection() {

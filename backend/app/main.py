@@ -1,6 +1,9 @@
 """Versioned modular-monolith FastAPI entrypoint."""
 from pathlib import Path
+import asyncio
+import contextlib
 import os
+from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -22,6 +25,37 @@ from backend.app.infrastructure.db.repositories.import_job_repository import Imp
 from backend.app.infrastructure.db.repositories.user_repository import UserRepository, UserSessionRepository
 from backend.app.infrastructure.db.repositories.instance_settings_repository import InstanceSettingsRepository
 from backend.app.infrastructure.security.sessions import token_hash
+
+
+def _exam_sweep_lifespan(services):
+    """Collect timed exams whose grace window elapsed (BR-311).
+
+    The sweep is a backstop, not the only path: a session read collects lazily
+    through the same ``complete_session`` entry, so an app restart, a closed
+    browser tab and a live server all converge on one terminal mechanism.
+    """
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        async def sweep_loop():
+            while True:
+                try:
+                    await asyncio.to_thread(services.practice.sweep_expired_exams)
+                except Exception:
+                    # A collection failure must never take the API down; the
+                    # next tick retries and the session stays active meanwhile.
+                    pass
+                await asyncio.sleep(30)
+
+        task = asyncio.create_task(sweep_loop())
+        try:
+            yield
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+
+    return lifespan
 
 
 def create_app(db_path: str | None = None, dist_dir: str | Path | None = None) -> FastAPI:
@@ -82,7 +116,7 @@ def create_app(db_path: str | None = None, dist_dir: str | Path | None = None) -
     services.assets = AssetService(assets_repo)
     services.token_hash = token_hash
 
-    app = FastAPI(title="EasyExam API", version="1.0.0")
+    app = FastAPI(title="EasyExam API", version="1.0.0", lifespan=_exam_sweep_lifespan(services))
     app.state.services = services
 
     @app.exception_handler(HTTPException)
@@ -100,9 +134,6 @@ def create_app(db_path: str | None = None, dist_dir: str | Path | None = None) -
             code = "AUTH_INVALID_CREDENTIALS"
         elif request.url.path == "/api/v1/auth/register" and exc.status_code == 409:
             code = "AUTH_ACCOUNT_EXISTS"
-        elif exc.status_code == 403 and "cannot edit question while exam is active" in detail_text.lower():
-            code = "EXAM_ACTIVE_PROTECTED"
-            params = {"detail": detail_text}
         elif exc.status_code == 503 and detail_text == "AI 未配置或暂不可用":
             code = "AI_NOT_CONFIGURED"
         elif exc.status_code in (422, 502) and "AI 变式题生成失败" in detail_text:

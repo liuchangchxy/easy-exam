@@ -252,6 +252,9 @@ D. 物理层
     const examCard = page.locator(`.bank-card:has-text("${bankName}")`)
     await examCard.locator('button:has-text("开始模考")').click()
     await page.waitForSelector('.exam-setup-dialog', { timeout: 5000 })
+    const confirmPreview = page.locator('[data-testid="exam-preview-confirm"]')
+    await confirmPreview.waitFor({ state: 'visible', timeout: 10000 })
+    await confirmPreview.check()
     await page.click('.exam-setup-dialog button[type="submit"]')
 
     // Wait for the exam view. ``.exam-page`` is rendered before the session's

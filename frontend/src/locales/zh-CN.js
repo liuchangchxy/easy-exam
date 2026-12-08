@@ -403,7 +403,7 @@ export default {
     "NETWORK_ERROR": "网络连接失败，请检查网络设置",
     "AUTH_INVALID_CREDENTIALS": "账号或密码错误",
     "AUTH_ACCOUNT_EXISTS": "用户名已存在",
-    "EXAM_ACTIVE_PROTECTED": "模考进行中：题库当前存在活动模拟考试，已被锁定保护，暂无法编辑或导入",
+    "PAPER_CHANGED": "题库内容在确认后发生变化，请重新核对试卷后再开始。",
     "QUESTION_INVALID_MULTI": "多选题必须至少包含2个选项且至少有2个不同的正确答案",
     "VALIDATION_FAILED": "输入校验失败：{detail}",
     "AI_NOT_CONFIGURED": "AI 尚未配置或暂不可用，请在设置中检查 AI 服务。",

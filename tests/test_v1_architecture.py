@@ -301,14 +301,17 @@ class TestV1Architecture(unittest.TestCase):
         )
         self.assertEqual(res2.status_code, 201)
 
-        # Check mistake records: mistake_count must be 1, not 2
-        mistakes = self.client.get("/api/v1/mistakes", headers=headers).json()
-        self.assertEqual(len(mistakes), 1)
-        self.assertEqual(mistakes[0]["mistake_count"], 1)
+        # F01: exam answering never advances learning, so nothing is recorded yet.
+        mistakes_before = self.client.get("/api/v1/mistakes", headers=headers).json()
+        self.assertEqual(mistakes_before, [], "模考作答过程中不得写入错题")
 
-        # Complete session
+        # Complete session: the single final answer settles learning exactly once.
         comp1 = self.client.post(f"/api/v1/practice/sessions/{sess['id']}/complete", headers=headers)
         self.assertEqual(comp1.status_code, 200)
+
+        mistakes = self.client.get("/api/v1/mistakes", headers=headers).json()
+        self.assertEqual(len(mistakes), 1, "交卷后错题必须写入且只写一次")
+        self.assertEqual(mistakes[0]["mistake_count"], 1)
 
         # Subsequent attempts on completed session must be rejected
         late_attempt = self.client.post(
@@ -1130,9 +1133,15 @@ class TestV1Architecture(unittest.TestCase):
         })
         mistakes_after_first = self.client.get("/api/v1/mistakes", headers=headers).json()
         self.assertEqual(len(mistakes_after_first), 0, "When record_mistakes is False, wrong answer must not enter mistake records")
-        # CR-14: an unfinished EXAM blocks the next EXAM for this learner, so the
-        # first mock is abandoned before the second strategy is exercised.
-        self.client.post(f"/api/v1/practice/sessions/{sess_no_record['id']}/abandon", headers=headers)
+        # F01: exam learning settles at submission, so complete the first paper
+        # to exercise the policy end to end.
+        first_report = self.client.post(
+            f"/api/v1/practice/sessions/{sess_no_record['id']}/complete", headers=headers,
+        )
+        self.assertEqual(first_report.status_code, 200)
+        self.assertFalse(first_report.json()["record_mistakes"])
+        mistakes_after_first_complete = self.client.get("/api/v1/mistakes", headers=headers).json()
+        self.assertEqual(mistakes_after_first_complete, [], "record_mistakes=False 交卷后也不得写入错题")
 
         # 2. 模考 session 指定 record_mistakes = True (默认行为)
         sess_record = self.client.post("/api/v1/exams/sessions", headers=headers, json={
@@ -1144,6 +1153,11 @@ class TestV1Architecture(unittest.TestCase):
             "question_id": q2["id"],
             "user_answer": "C",  # Wrong answer
         })
+        second_report = self.client.post(
+            f"/api/v1/practice/sessions/{sess_record['id']}/complete", headers=headers,
+        )
+        self.assertEqual(second_report.status_code, 200)
+        self.assertTrue(second_report.json()["record_mistakes"])
         mistakes_after_second = self.client.get("/api/v1/mistakes", headers=headers).json()
         self.assertEqual(len(mistakes_after_second), 1, "When record_mistakes is True, wrong answer must enter mistake records")
         self.assertEqual(mistakes_after_second[0]["question_id"], q2["id"])

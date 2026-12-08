@@ -377,7 +377,9 @@ class FillIsSubjectiveTests(_RepositoryCase):
 
         self.assertEqual(report["objective_total"], 1, "客观题分母只能包含可自动判分的题型")
         self.assertEqual(report["accuracy"], 100.0)
-        self.assertEqual(report["answers"][fill["id"]]["correctness"], "UNANSWERED")
+        # BR-313: a subjective answer that was produced but never auto-graded
+        # is reported as UNGRADED, distinct from a blank (UNANSWERED).
+        self.assertEqual(report["answers"][fill["id"]]["correctness"], "UNGRADED")
 
         summary = self.practices.summary(self.user_id)
         self.assertEqual(summary["attempts"], 1, "主观题族不得拉低客观正确率统计")

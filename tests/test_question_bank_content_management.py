@@ -173,8 +173,9 @@ class BankContentManagementTests(unittest.TestCase):
         assert invalid_multi_resp.json()["params"]["detail"]
         assert self.client.get(f"/api/v1/questions/{q1_id}/versions", headers=admin_headers).json()[-1]["version_number"] == 2
 
-        # 9. Cross-user active exam safety: a member's exam protects the bank
-        # from edits by the administrator as well.
+        # 9. CR-25/CR-26: an open exam never locks the bank or masks its reads.
+        # The member's exam owns a frozen snapshot; the administrator can keep
+        # reading and editing the bank, and the running paper does not move.
         exam_start_resp = self.client.post(
             "/api/v1/practice/sessions",
             json={"bank_id": bank_id, "mode": "EXAM", "total_questions": 1, "question_ids": [q2_id]},
@@ -183,18 +184,19 @@ class BankContentManagementTests(unittest.TestCase):
         assert exam_start_resp.status_code == 201
         exam_session = exam_start_resp.json()
         assert exam_session["is_completed"] == 0
+        pinned_before = exam_session["questions_json"]
 
-        # When admin queries content/questions, q2 is masked and the bank is visibly locked.
         admin_bank_during_exam = self.client.get(f"/api/v1/banks/{bank_id}", headers=admin_headers)
         assert admin_bank_during_exam.status_code == 200
-        assert admin_bank_during_exam.json()["locked_by_active_exam"] is True
+        assert "locked_by_active_exam" not in admin_bank_during_exam.json()
+        assert "has_active_exam" not in admin_bank_during_exam.json()
+
         admin_content_during_exam = self.client.get(f"/api/v1/banks/{bank_id}/content/questions", headers=admin_headers)
         assert admin_content_during_exam.status_code == 200
         q2_item = next(q for q in admin_content_during_exam.json() if q["id"] == q2_id)
-        # The administrative read model retains privileged answer access; the lock
-        # flag and write rejection are the cross-user safety contract under test.
+        assert "locked_by_active_exam" not in q2_item
+        assert q2_item["answer"] == "T"
 
-        # Attempting to edit q2 while active exam is running must be rejected
         exam_q_edit_resp = self.client.put(
             f"/api/v1/questions/{q2_id}",
             json={
@@ -206,8 +208,18 @@ class BankContentManagementTests(unittest.TestCase):
             },
             headers={**admin_headers, "Accept-Language": "zh-CN"},
         )
-        assert exam_q_edit_resp.status_code == 403
-        assert exam_q_edit_resp.json()["error_code"] == "EXAM_ACTIVE_PROTECTED"
+        assert exam_q_edit_resp.status_code == 200, exam_q_edit_resp.text
+
+        # The exam paper still scores the version it pinned at start.
+        exam_after_edit = self.client.get(
+            f"/api/v1/practice/sessions/{exam_session['id']}", headers=member_headers,
+        ).json()
+        assert exam_after_edit["questions"][0]["stem"] != "Tampered question during exam"
+        completed = self.client.post(
+            f"/api/v1/practice/sessions/{exam_session['id']}/complete", headers=member_headers,
+        )
+        assert completed.status_code == 200
+        assert completed.json()["answers"][q2_id]["correct_answer"] == "T"
 
 
     def test_clear_chapter_in_question_update(self):
