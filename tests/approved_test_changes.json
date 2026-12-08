@@ -3,36 +3,6 @@
   "description": "Legitimate, individually reviewed contract changes to existing test assertions. Each entry names one file, the exact removed assertion, and (when it was a rewrite) the exact replacement line that must appear in the same file's added lines. A file-wide entry is impossible by construction. Every entry must also be explained in DECISIONS.md and the commit message; the guard reports entries whose change no longer appears as stale.",
   "entries": [
     {
-      "file": "tests/test_v1_sync.py",
-      "removed": "self.assertEqual(len(active), 3)",
-      "added": "self.assertEqual(len(active), 2)",
-      "reason": "CR-14: three consecutive PRACTICE starts no longer produce three active rows. The test now proves the contract instead: PRACTICE + EXAM coexist (2 active), and a second PRACTICE answers 409 SESSION_ACTIVE_CONFLICT."
-    },
-    {
-      "file": "tests/test_v1_sync.py",
-      "removed": "self.assertEqual(len(active_after), 2)",
-      "added": "self.assertEqual(len(active_after), 1)",
-      "reason": "Same CR-14 rewrite: only the two coexisting modes were ever created, so abandoning one leaves one."
-    },
-    {
-      "file": "tests/test_v1_sync.py",
-      "removed": "self.assertEqual(res_all.json()[\"count\"], 2)",
-      "added": "self.assertEqual(res_all.json()[\"count\"], 1)",
-      "reason": "Same CR-14 rewrite: one remaining active row is abandoned in the batch call."
-    },
-    {
-      "file": "frontend/tests/components/use_start_study.test.js",
-      "removed": "expect(abandonAllSessions).toHaveBeenCalledWith('t1')",
-      "added": "expect(abandonSession.mock.calls).toEqual([['t1', 's1'], ['t1', 's2']])",
-      "reason": "CR-14 / GAP-205: the cross-mode abandon-all branch is unreachable and deleted. Ending same-mode conflicts is per-id so a concurrent mock exam is never discarded by a practice start."
-    },
-    {
-      "file": "frontend/tests/components/use_start_study.test.js",
-      "removed": "expect(abandonSession).not.toHaveBeenCalled()",
-      "added": "expect(abandonAllSessions).not.toHaveBeenCalled()",
-      "reason": "Same CR-14 rewrite: the assertion keeps the property that matters — the batch abandon-all endpoint is never used — while the per-id calls are now asserted positively above it."
-    },
-    {
       "file": "tests/test_adversarial_review_fixes.py",
       "removed": "self.assertEqual(q_detail[\"answer\"], \"\", \"模考未交卷前，题目详情不得泄露标准答案\")",
       "added": "self.assertEqual(q_detail[\"answer\"], \"A\")",
