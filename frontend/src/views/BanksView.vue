@@ -187,7 +187,6 @@
               <span class="bank-name">
                 <span class="bank-name-text">{{ bank.name }}</span>
                 <span v-if="bank.role !== 'ADMIN'" class="tag">{{ roleLabel(bank.role) }}</span>
-                <span v-if="bank.has_active_exam" class="tag warn" :title="t('ep.manage.locked_desc')">{{ t('ep.today.active_badge') }}</span>
                 <span v-if="bank.deleted" class="tag bad">{{ t('ep.banks.deleted_badge') }}</span>
               </span>
               <span class="bank-meta">
@@ -235,12 +234,12 @@
                   :aria-label="`${t('ep.banks.practice')} ${bank.name}`"
                   @click.stop="startPractice(bank)"
                 >{{ startingId === bank.id ? t('ep.common.starting') : t('ep.banks.practice') }}</button>
-                <span v-if="bank.has_active_exam || bank.deleted" class="bank-manage-locked" :title="bank.deleted ? t('ep.banks.recycle_note') : t('ep.manage.locked_desc')">
+                <span v-if="bank.deleted" class="bank-manage-locked" :title="t('ep.banks.recycle_note')">
                   <button
                     type="button"
                     class="btn btn-sm btn-quiet"
                     disabled
-                    :aria-label="`${t('ep.banks.manage')} ${bank.name} — ${t('ep.manage.locked_desc')}`"
+                    :aria-label="`${t('ep.banks.manage')} ${bank.name} — ${t('ep.banks.recycle_note')}`"
                   >{{ t('ep.banks.manage') }}</button>
                 </span>
                 <button

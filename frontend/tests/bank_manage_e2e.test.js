@@ -35,7 +35,7 @@ async function waitForServer(url, timeoutMs = 20000) {
   throw new Error(`Server at ${url} failed to start within ${timeoutMs}ms`)
 }
 
-test('Bank Management E2E: Editorial Table, Filtering, Edit, Active Exam Lock and 375px', async () => {
+test('Bank Management E2E: Editorial Table, Filtering, Edit, Exam Isolation and 375px', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bank-manage-e2e-'))
   const tempDbPath = path.join(tempDir, 'bank_manage.db')
   const port = await getFreePort()
@@ -225,18 +225,25 @@ test('Bank Management E2E: Editorial Table, Filtering, Edit, Active Exam Lock an
 
     await page.reload()
     await page.waitForSelector('.manage-page', { timeout: 10000 })
-    const lockNotice = page.locator('.notice.warn.manage-notice')
-    await lockNotice.waitFor({ state: 'visible', timeout: 10000 })
     await page.waitForSelector('.mtable-row', { timeout: 10000 })
-    assert.match(await lockNotice.innerText(), /模考/)
-    assert.ok(await page.locator('.mtable-row .tag.warn').count() > 0, 'Locked questions must carry an active-exam tag')
+    // CR-26: another member's active exam must not lock the bank for editors.
+    // Only that exam session stays closed-book.
+    assert.equal(await page.locator('.notice.warn.manage-notice').count(), 0, 'An active exam must not lock the management page')
+    assert.equal(await page.locator('.mtable-row .tag.warn').count(), 0, 'Questions must not be tagged as exam-locked')
+
+    const sessionQuestions = await (await fetch(`${BASE_URL}/api/v1/practice/sessions/${examSession.id}/questions`, {
+      headers: { Authorization: `Bearer ${memberToken}` },
+    })).json()
+    assert.equal(sessionQuestions[0].answer, undefined, 'The active exam session itself must stay closed-book')
+    assert.equal(sessionQuestions[0].explanation, undefined, 'The active exam session itself must hide explanations')
 
     await page.locator('.mtable-row').filter({ hasText: 'Is UDP a connectionless protocol?' }).first().locator('[data-testid="row-edit"]').click()
     await page.waitForSelector('.question-edit-dialog', { timeout: 5000 })
-    assert.equal(await page.locator('#edit-stem').isDisabled(), true, 'Active exam must force read-only editing')
-    assert.equal(await page.locator('.btn-submit-edit').count(), 0, 'Read-only modal must not expose save')
-    await page.locator('.question-edit-dialog .modal-footer .btn').first().click()
-    await page.waitForSelector('.question-edit-dialog', { state: 'detached', timeout: 5000 })
+    assert.equal(await page.locator('#edit-stem').isDisabled(), false, 'An active exam must not force read-only editing')
+    await page.locator('#edit-stem').fill('Is UDP a stateless protocol?')
+    await page.locator('.btn-submit-edit').click()
+    await page.waitForSelector('.notice.ok.manage-notice', { timeout: 8000 })
+    await page.waitForSelector('.mtable-row:has-text("Is UDP a stateless protocol?")', { timeout: 8000 })
 
     const completeExam = await fetch(`${BASE_URL}/api/v1/practice/sessions/${examSession.id}/complete`, {
       method: 'POST', headers: { Authorization: `Bearer ${memberToken}` },
@@ -255,7 +262,7 @@ test('Bank Management E2E: Editorial Table, Filtering, Edit, Active Exam Lock an
     }))
     assert.ok(mobile.scrollWidth <= mobile.innerWidth + 1, 'Manage page must not overflow horizontally at 375px')
     assert.ok(mobile.tableWidth > 0 && mobile.titleWidth > 0)
-    console.log('✓ Verified active-exam read-only lock and 375px management layout.')
+    console.log('✓ Verified per-session exam isolation and 375px management layout.')
 
     console.log(`[E2E] Covered questions ${q1.id}, ${q2.id}, ${q3.id}.`)
   } finally {

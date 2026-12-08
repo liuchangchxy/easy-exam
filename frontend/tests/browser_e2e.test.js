@@ -207,6 +207,10 @@ async function startExamFromCenter(page, baseUrl, bankName, total = 3) {
   const numbers = dialog.locator('input[type="number"]')
   await numbers.nth(0).fill(String(total))
   await numbers.nth(1).fill('30')
+  // F02: starting requires the learner to confirm the server-previewed paper.
+  const confirmPreview = dialog.locator('[data-testid="exam-preview-confirm"]')
+  await confirmPreview.waitFor({ state: 'visible', timeout: 10000 })
+  await confirmPreview.check()
   await dialog.locator('button[type="submit"]').click()
   await page.waitForSelector('.exam-mode', { timeout: 12000 })
 }
@@ -542,6 +546,9 @@ test('True Chrome Browser E2E: Editorial Precision Full Lifecycle', async (t) =>
       const numbers = dialog.locator('input[type="number"]')
       await numbers.nth(0).fill('3')
       await numbers.nth(1).fill('30')
+      const confirmPreview = dialog.locator('[data-testid="exam-preview-confirm"]')
+      await confirmPreview.waitFor({ state: 'visible', timeout: 10000 })
+      await confirmPreview.check()
       await dialog.locator('button[type="submit"]').click()
 
       await page.waitForSelector('.exam-mode', { timeout: 12000 })
@@ -675,7 +682,7 @@ test('True Chrome Browser E2E: Editorial Precision Full Lifecycle', async (t) =>
       console.log('✓ Verified mapping preview, duplicate strategy and sparse option-key preservation.')
     })
 
-    await t.test('11. Dual-Device Conflict, Offline Queue, Active Exam Lock and Version Retention', async () => {
+    await t.test('11. Dual-Device Conflict, Offline Sync, Per-Exam Isolation and Version Retention', async () => {
       const bankQs = await (await fetch(`${BASE_URL}/api/v1/banks/${bankId}/questions`, {
         headers: { Authorization: `Bearer ${token}` },
       })).json()
@@ -775,17 +782,32 @@ test('True Chrome Browser E2E: Editorial Precision Full Lifecycle', async (t) =>
       const crossExamSession = await crossExamStart.json()
       assert.equal(crossExamStart.status, 201, JSON.stringify(crossExamSession))
 
+      // CR-26: another learner's active exam must not lock the bank's content.
+      // The closed-book protection belongs to the exam session alone: its own
+      // frozen paper hides answers, while editors keep working on the bank.
+      const crossExamSessionRead = await (await fetch(`${BASE_URL}/api/v1/practice/sessions/${crossExamSession.id}`, {
+        headers: { Authorization: `Bearer ${crossExamToken}` },
+      })).json()
+      assert.equal(crossExamSessionRead.status, 'active')
+      const maskedQuestion = (crossExamSessionRead.questions || []).find(q => q.id === targetQId)
+      assert.ok(maskedQuestion, 'The active exam must contain the frozen question')
+      assert.equal(maskedQuestion.answer, undefined, 'An active exam must not disclose answers')
+      assert.equal(maskedQuestion.explanation, undefined, 'An active exam must not disclose explanations')
+
       await openQuestionEditor(page)
-      await fillEditStem(page, '受保护考试中的拒绝修改')
-      const activeExamRejection = page.waitForResponse(response =>
+      await fillEditStem(page, '考试进行中的正常编辑')
+      const activeExamEdit = page.waitForResponse(response =>
         response.url().endsWith(`/api/v1/questions/${targetQId}`) && response.request().method() === 'PUT')
       await page.locator('.edit-panel-actions .btn-primary').click()
-      assert.equal((await activeExamRejection).status(), 403)
-      await page.waitForSelector('[data-testid="question-edit-error"]')
-      assert.match(await page.locator('[data-testid="question-edit-error"]').innerText(), /存在活动模拟考试/)
-      assert.equal(await page.locator('[data-testid="question-edit-panel"]').isVisible(), true)
-      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('easyexam_offline_question_edits') || '[]').length), 0)
+      assert.equal((await activeExamEdit).status(), 200, 'An active exam must not lock its bank question')
+      await page.waitForSelector('[data-testid="question-edit-panel"]', { state: 'detached', timeout: 5000 })
+      const editedDuringExam = await (await fetch(`${BASE_URL}/api/v1/questions/${targetQId}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })).json()
+      assert.equal(editedDuringExam.stem, '考试进行中的正常编辑')
+      assert.equal(editedDuringExam.version_number, 5)
 
+      await openQuestionEditor(page)
       await page.locator('.edit-grid select').first().selectOption('MULTI')
       await page.locator('.edit-grid input').first().fill('A')
       await fillEditStem(page, '无效答案修改')
@@ -799,20 +821,20 @@ test('True Chrome Browser E2E: Editorial Precision Full Lifecycle', async (t) =>
       await page.locator('.edit-panel-actions .btn').first().click()
       await context.setOffline(true)
       await openQuestionEditor(page)
-      await fillEditStem(page, '离线暂存后被考试保护拒绝')
+      await fillEditStem(page, '离线暂存后恢复同步')
       await page.locator('.edit-panel-actions .btn-primary').click()
       await page.waitForSelector('[data-testid="offline-banner"]')
       await context.setOffline(false)
-      await page.waitForSelector('[data-testid="question-edit-error"]')
-      const rejectedQueue = await page.evaluate(() => {
-        const user = JSON.parse(sessionStorage.getItem('easyexam_user') || localStorage.getItem('easyexam_user') || '{}')
-        const key = `easyexam_offline_question_edits_${user.id || user.username}`
-        return JSON.parse(localStorage.getItem(key) || '[]')
-      })
-      assert.equal(rejectedQueue.length, 1)
-      assert.equal(rejectedQueue[0].blocked, true)
-      assert.match(await page.locator('[data-testid="offline-banner"]').innerText(), /存在活动模拟考试/)
-      assert.equal(await page.locator('[data-testid="offline-banner"] .btn').count(), 0)
+      await page.waitForSelector('[data-testid="question-edit-panel"]', { state: 'detached', timeout: 10000 })
+      await page.waitForFunction(() => {
+        const keys = Object.keys(localStorage).filter(k => k.startsWith('easyexam_offline_question_edits'))
+        return keys.every(k => JSON.parse(localStorage.getItem(k) || '[]').length === 0)
+      }, null, { timeout: 10000 })
+      const syncedOfflineEdit = await (await fetch(`${BASE_URL}/api/v1/questions/${targetQId}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      })).json()
+      assert.equal(syncedOfflineEdit.stem, '离线暂存后恢复同步')
+      assert.equal(syncedOfflineEdit.version_number, 6)
 
       const completeCrossExam = await fetch(`${BASE_URL}/api/v1/practice/sessions/${crossExamSession.id}/complete`, {
         method: 'POST', headers: { Authorization: `Bearer ${crossExamToken}` },
@@ -832,17 +854,19 @@ test('True Chrome Browser E2E: Editorial Precision Full Lifecycle', async (t) =>
         { encoding: 'utf8' }
       )
       const sqlData = JSON.parse(sqlCheck.trim())
-      assert.equal(sqlData.versions.length, 4)
+      assert.equal(sqlData.versions.length, 6)
       assert.equal(sqlData.versions[1][1], 'A端在线协同更新题干')
       assert.equal(sqlData.versions[2][1], 'B端离线并发修改题干')
       assert.equal(sqlData.versions[3][1], 'A端在线协同更新题干')
+      assert.equal(sqlData.versions[4][1], '考试进行中的正常编辑')
+      assert.equal(sqlData.versions[5][1], '离线暂存后恢复同步')
       assert.equal(sqlData.conflicts[0][0], 1)
       assert.ok(sqlData.attempts >= 1)
 
       await contextB.close()
       await exitPractice(page)
       await page.waitForSelector('.banks-page', { timeout: 8000 })
-      console.log('✓ Verified conflict retention, offline queue, active-exam lock and four preserved versions.')
+      console.log('✓ Verified conflict retention, offline sync, per-session exam masking and six preserved versions.')
     })
 
     await t.test('12. Forced Password Change and Logout', async () => {
@@ -978,12 +1002,29 @@ test('True Chrome Browser E2E: Editorial Precision Full Lifecycle', async (t) =>
       }
       console.log('✓ Verified 1440 / 1024 / 768 / 390 / 375 / 320 px without horizontal overflow.')
 
-      await page.setViewportSize({ width: 390, height: 844 })
+      await page.setViewportSize({ width: 1440, height: 900 })
+      await page.goto(`${BASE_URL}/#/exams`)
+      await page.waitForSelector('.exam-center', { timeout: 10000 })
+      await page.locator('.page-actions .btn-primary:not([disabled])').click()
+      await page.waitForSelector('.exam-setup-dialog', { timeout: 8000 })
+      await page.locator('[data-testid="exam-preview-confirm"]').waitFor({ state: 'visible', timeout: 10000 })
+      const desktopDialog = await page.locator('.exam-setup-dialog').evaluate(el => ({
+        width: el.getBoundingClientRect().width,
+        scrollWidth: document.documentElement.scrollWidth,
+        innerWidth: window.innerWidth,
+      }))
+      assert.ok(desktopDialog.width <= 1440, 'The confirmed-paper dialog must fit the 1440px desktop viewport')
+      assert.ok(desktopDialog.scrollWidth <= desktopDialog.innerWidth + 1, 'The 1440px exam setup must not scroll horizontally')
+      await page.locator('.exam-setup-dialog button:has-text("取消")').click()
+      await page.waitForSelector('.exam-setup-dialog', { state: 'detached', timeout: 5000 })
+      console.log('✓ Verified the confirmed-paper exam setup at 1440px.')
+
+      await page.setViewportSize({ width: 375, height: 812 })
       await startExamFromCenter(page, BASE_URL, 'E2E真实浏览器题库', 2)
       await page.waitForSelector('.exam-option', { timeout: 10000 })
       assert.ok(await page.locator('.exam-sheet-trigger').isVisible(), 'Mobile exam must expose the answer-sheet trigger')
       const paperWidth = await page.locator('.exam-paper').evaluate(el => el.getBoundingClientRect().width)
-      assert.ok(paperWidth <= 390, 'Exam paper must fit the mobile viewport')
+      assert.ok(paperWidth <= 375, 'Exam paper must fit the mobile viewport')
 
       await page.locator('.exam-option').first().click()
       await page.locator('.exam-sheet-trigger').click()
@@ -1000,7 +1041,7 @@ test('True Chrome Browser E2E: Editorial Precision Full Lifecycle', async (t) =>
       assert.ok(reportOverflow <= 1, 'Mobile exam report must not overflow horizontally')
       await page.locator('.report-actions .btn-primary').click()
       await page.waitForSelector('.exam-center', { timeout: 8000 })
-      console.log('✓ Verified mobile mock-exam answer sheet, progress and report at 390px.')
+      console.log('✓ Verified the confirmed-paper setup at 1440px and mobile mock-exam answer sheet, progress and report at 375px.')
     })
   } catch (error) {
     if (serverErrorOutput && /Traceback|Error/.test(serverErrorOutput)) {

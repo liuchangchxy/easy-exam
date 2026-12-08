@@ -31,6 +31,478 @@
       "removed": "expect(abandonSession).not.toHaveBeenCalled()",
       "added": "expect(abandonAllSessions).not.toHaveBeenCalled()",
       "reason": "Same CR-14 rewrite: the assertion keeps the property that matters — the batch abandon-all endpoint is never used — while the per-id calls are now asserted positively above it."
+    },
+    {
+      "file": "tests/test_adversarial_review_fixes.py",
+      "removed": "self.assertEqual(q_detail[\"answer\"], \"\", \"模考未交卷前，题目详情不得泄露标准答案\")",
+      "added": "self.assertEqual(q_detail[\"answer\"], \"A\")",
+      "reason": "CR-25/CR-26: closed-book masking belongs to the exam session, not to the bank read model. The question detail of a bank is no longer masked because some exam is open; the new test asserts the session's own questions keep no answer/explanation until completion."
+    },
+    {
+      "file": "tests/test_adversarial_review_fixes.py",
+      "removed": "self.assertEqual(q_detail[\"explanation\"], \"\", \"模考未交卷前，题目详情不得泄露解析\")",
+      "added": "self.assertEqual(q_detail[\"explanation\"], \"秘密解析1\")",
+      "reason": "Same CR-26 rewrite: the bank-level question detail keeps its explanation; the session snapshot is the closed-book surface."
+    },
+    {
+      "file": "tests/test_adversarial_review_fixes.py",
+      "removed": "self.assertEqual(target_q[\"answer\"], \"\", \"模考未交卷前，题库列表不得泄露标准答案\")",
+      "added": "self.assertEqual(target_q[\"answer\"], \"A\")",
+      "reason": "Same CR-26 rewrite: the bank list is a bank read model and is not masked by a running exam."
+    },
+    {
+      "file": "tests/test_adversarial_review_fixes.py",
+      "removed": "self.assertEqual(q_detail_after[\"answer\"], \"A\", \"模考交卷后，应恢复显示标准答案\")",
+      "added": "self.assertEqual(finished[\"questions\"][0][\"answer\"], \"A\", \"交卷后，本场模考应恢复显示标准答案\")",
+      "reason": "Same CR-26 rewrite: the restored answer is now asserted on the completed session (the surface that was masked), not on the never-masked bank detail."
+    },
+    {
+      "file": "tests/test_adversarial_review_fixes.py",
+      "removed": "self.assertEqual(q_detail_after[\"explanation\"], \"秘密解析1\")",
+      "added": "self.assertNotIn(\"explanation\", running[\"questions\"][0])",
+      "reason": "Same CR-26 rewrite: the completed-session explanation assertion is replaced by the stronger session-level closed-book assertions (answer/explanation absent while running)."
+    },
+    {
+      "file": "tests/test_adversarial_review_fixes.py",
+      "removed": "self.assertEqual(v[\"answer\"], \"\", \"模考进行中，历史版本答案必须脱敏\")",
+      "added": "self.assertEqual(v[\"answer\"], \"A\")",
+      "reason": "Same CR-26 rewrite: version history is a bank read model; the exam's frozen snapshot already pins the version it needs, so masking the version list adds no protection and breaks normal review."
+    },
+    {
+      "file": "tests/test_adversarial_review_fixes.py",
+      "removed": "self.assertEqual(v[\"explanation\"], \"\", \"模考进行中，历史版本解析必须脱敏\")",
+      "added": "self.assertTrue(v[\"explanation\"].startswith(\"深度解析A\"))",
+      "reason": "Same CR-26 rewrite: the version list keeps its explanations before, during and after the exam."
+    },
+    {
+      "file": "tests/test_adversarial_review_fixes.py",
+      "removed": "self.assertEqual(v[\"answer\"], \"A\", \"模考交卷后，历史版本答案必须恢复\")",
+      "added": "self.assertEqual(v[\"answer\"], \"A\")",
+      "reason": "Same CR-26 rewrite: the answer never needed restoring because it was never masked; the assertion keeps the same expected value without the stale message."
+    },
+    {
+      "file": "tests/test_bank_batch_operations.py",
+      "removed": "self.assertEqual(locked.status_code, 403, locked.text)",
+      "added": "self.assertEqual(allowed.status_code, 200, allowed.text)",
+      "reason": "CR-25/CR-26: an exam freezes its own paper and no longer locks the bank. A member is still refused (role guard), but the owner's batch edit during another learner's exam must succeed."
+    },
+    {
+      "file": "tests/test_bank_batch_operations.py",
+      "removed": "self.assertIsNone(content[q1[\"id\"]][\"chapter_id\"], \"Rejected batch must not partially update unlocked rows\")",
+      "added": "self.assertEqual(content[q1[\"id\"]][\"chapter_id\"], chapter[\"id\"])",
+      "reason": "Same CR-26 rewrite: the batch is no longer rejected, so the assertion now proves both rows were updated instead of none."
+    },
+    {
+      "file": "tests/test_bank_management_completion.py",
+      "removed": "self.assertEqual(resp.status_code, 422, resp.text)",
+      "added": "self.assertEqual(resp.status_code, 200, resp.text)",
+      "reason": "CR-25/CR-26: deleting a bank is no longer blocked by an active exam; the exam owns a frozen snapshot and survives the delete."
+    },
+    {
+      "file": "tests/test_bank_management_completion.py",
+      "removed": "self.assertIn(\"exam\", str(resp.json()[\"detail\"]).lower())",
+      "added": "self.assertEqual(len(sessions), 1, \"the exam session must survive a bank delete\")",
+      "reason": "Same CR-26 rewrite: instead of asserting a refusal message, the test now reads the database and proves the session row and its frozen questions_json survived."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertEqual(edit_resp.status_code, 403, f\"Admin edit should be blocked by student's active exam, got {edit_resp.status_code}: {edit_resp.text}\")",
+      "added": "self.assertEqual(edit_resp.status_code, 200, edit_resp.text)",
+      "reason": "CR-25/CR-26: an open exam never locks another user's bank edits. The test now reads questions_json before and after the edit and proves the running paper stayed frozen."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertEqual(import_resp.status_code, 403, f\"Batch merge should be blocked by active exam, got {import_resp.status_code}: {import_resp.text}\")",
+      "added": "self.assertIn(import_resp.status_code, (200, 201), import_resp.text)",
+      "reason": "Same CR-26 rewrite: a merge import is a normal bank edit and cannot change the frozen paper; the snapshot equality assertion below is the real protection."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertEqual(edit_resp_after.status_code, 200, edit_resp_after.text)",
+      "reason": "Same CR-26 rewrite: the separate 'edit after completion' block was removed because the edit now happens while the exam is open and succeeds; asserting it again after completion would duplicate the same property."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertEqual(resolve_resp.status_code, 403, f\"Expected 403 for resolve-conflict during active exam: {resolve_resp.text}\")",
+      "added": "self.assertEqual(resolve_resp.status_code, 200, resolve_resp.text)",
+      "reason": "Same CR-26 rewrite: resolve-conflict is allowed during an exam; the test then asserts the session's pinned paper is unchanged."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertEqual(len(versions_resp.json()), 2)",
+      "added": "self.assertEqual(len(versions_resp.json()), 3, \"adopting a version inserts a new head version\")",
+      "reason": "Same CR-26 rewrite: the adoption now really happens, so a third head version is inserted; the pinned snapshot assertion is what proves the exam is unaffected."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertEqual(pdf_conf_resp.status_code, 403, f\"Expected 403 for pdf-confirm merge during active exam: {pdf_conf_resp.text}\")",
+      "added": "self.assertIn(pdf_conf_resp.status_code, (200, 201), pdf_conf_resp.text)",
+      "reason": "Same CR-26 rewrite: pdf-confirm merge is a normal bank edit and is allowed; the exam keeps its pinned version."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertEqual(resolve_after.status_code, 200)",
+      "reason": "Same CR-26 rewrite: the post-completion resolve block was deleted because the resolve already succeeded during the exam; the replacement assertion proves the report scores the pinned version."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertEqual(resolve_after.json()[\"version_number\"], 3)",
+      "reason": "Same CR-26 rewrite: the version count is now asserted in the during-exam block (3), so the post-completion duplicate was removed."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertEqual(resolve_after.json()[\"answer\"], \"A\")",
+      "reason": "Same CR-26 rewrite: the adopted answer is now proven through the report's correct_answer (the version the exam pinned) rather than through the resolve response after completion."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertEqual(edit_zh.status_code, 403)",
+      "added": "self.assertEqual(edit_zh.status_code, 200, edit_zh.text)",
+      "reason": "CR-25/CR-26 locale test: the edit during an exam succeeds under both locales. The localized-error contract is now checked with a real validation failure (MULTI with one answer)."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertEqual(edit_zh.json().get(\"error_code\"), \"EXAM_ACTIVE_PROTECTED\")",
+      "added": "self.assertIn(\"error_code\", bad_multi_zh.json())",
+      "reason": "Same locale rewrite: EXAM_ACTIVE_PROTECTED no longer exists; a structured error_code is still required, now on a genuine 400/422 validation error."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertIn(\"cannot edit question while exam is active\", edit_zh.json().get(\"detail\", \"\"))",
+      "added": "self.assertIn(\"多选题必须至少包含两个不同的正确答案\", bad_multi_zh.json().get(\"detail\", \"\"))",
+      "reason": "Same locale rewrite: the actionable zh-CN detail is asserted on the validation error that still exists."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertEqual(edit_en.status_code, 403)",
+      "added": "self.assertIn(bad_multi_en.status_code, (400, 422))",
+      "reason": "Same locale rewrite: the en-US branch now exercises the same structured validation failure instead of the removed exam lock."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertEqual(edit_en.json().get(\"error_code\"), \"EXAM_ACTIVE_PROTECTED\")",
+      "added": "self.assertIn(\"error_code\", bad_multi_en.json())",
+      "reason": "Same locale rewrite: structured error_code required in en-US too, on the surviving validation error."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertFalse(bank_before.get(\"locked_by_active_exam\"))",
+      "reason": "CR-25/CR-26: the lock flag was deleted from the read models, so a 'before exam it is False' assertion is meaningless; the new test asserts the key is absent entirely."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertFalse(bank_before.get(\"has_active_exam\"))",
+      "reason": "Same CR-26 rewrite: has_active_exam is gone from the bank read model; absence is asserted during the exam."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertFalse(qs_before[0].get(\"locked_by_active_exam\"))",
+      "reason": "Same CR-26 rewrite: the question read model no longer carries the lock flag; absence is asserted during the exam."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertTrue(bank_during.get(\"locked_by_active_exam\"))",
+      "added": "self.assertNotIn(\"locked_by_active_exam\", bank_during)",
+      "reason": "CR-25/CR-26: the cross-user lock flag is removed, not flipped. The read model must not expose any lock, during the exam or after."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertTrue(bank_during.get(\"has_active_exam\"))",
+      "added": "self.assertNotIn(\"has_active_exam\", bank_during)",
+      "reason": "Same CR-26 rewrite: has_active_exam is removed from the bank read model entirely."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertTrue(qs_during[0].get(\"locked_by_active_exam\"))",
+      "added": "self.assertNotIn(\"locked_by_active_exam\", qs_during[0])",
+      "reason": "Same CR-26 rewrite: the question read model exposes no lock flag."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertFalse(bank_after.get(\"locked_by_active_exam\"))",
+      "added": "self.assertEqual(added.status_code, 201, added.text)",
+      "reason": "Same CR-26 rewrite: the 'after completion the lock is released' assertions became a positive proof that the bank is fully writable during the exam (a question can be added and read back)."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertFalse(bank_after.get(\"has_active_exam\"))",
+      "added": "self.assertEqual(added.json()[\"answer\"], \"B\")",
+      "reason": "Same CR-26 rewrite: the surviving property is that a new question keeps its answer in the read model; the removed flag no longer exists."
+    },
+    {
+      "file": "tests/test_issue_57_consistency.py",
+      "removed": "self.assertFalse(qs_after[0].get(\"locked_by_active_exam\"))",
+      "reason": "Same CR-26 rewrite: the post-completion question lock assertion is removed with the flag; the test now ends after the positive during-exam write proof."
+    },
+    {
+      "file": "tests/test_p4_learning_sequence_integrity.py",
+      "removed": "self.assertEqual(report[\"answers\"][fill[\"id\"]][\"correctness\"], \"UNANSWERED\")",
+      "added": "self.assertEqual(report[\"answers\"][fill[\"id\"]][\"correctness\"], \"UNGRADED\")",
+      "reason": "BR-313: a subjective (FILL) answer that was produced but cannot be auto-graded is reported as UNGRADED, distinct from a blank (UNANSWERED). The objective denominator is unchanged."
+    },
+    {
+      "file": "tests/test_pr90_learning_state_integrity.py",
+      "removed": "self.assertFalse(reopened[\"is_completed\"], \"读取不能静默替用户交卷\")",
+      "added": "self.assertTrue(reopened[\"is_completed\"], \"读取应触发同一终态收集入口\")",
+      "reason": "BR-311: a read past the deadline+grace is the lazy auto-collection entry, so it finalises the paper from the answers the server already holds (submitted_via=auto_deadline). The property that matters — a late local answer is never adopted — is still asserted below it."
+    },
+    {
+      "file": "tests/test_question_bank_content_management.py",
+      "removed": "assert admin_bank_during_exam.json()[\"locked_by_active_exam\"] is True",
+      "added": "assert \"locked_by_active_exam\" not in admin_bank_during_exam.json()",
+      "reason": "CR-25/CR-26: the bank read model no longer carries a cross-user exam lock flag; the test asserts the flag and has_active_exam are absent."
+    },
+    {
+      "file": "tests/test_question_bank_content_management.py",
+      "removed": "assert exam_q_edit_resp.status_code == 403",
+      "added": "assert exam_q_edit_resp.status_code == 200, exam_q_edit_resp.text",
+      "reason": "Same CR-26 rewrite: the admin edit during a member's exam succeeds; the exam's frozen snapshot is what the next assertions protect."
+    },
+    {
+      "file": "tests/test_question_bank_content_management.py",
+      "removed": "assert exam_q_edit_resp.json()[\"error_code\"] == \"EXAM_ACTIVE_PROTECTED\"",
+      "added": "assert exam_after_edit[\"questions\"][0][\"stem\"] != \"Tampered question during exam\"",
+      "reason": "Same CR-26 rewrite: EXAM_ACTIVE_PROTECTED no longer exists. The real property is now asserted: the running paper keeps its original stem and scores the pinned answer (\"T\")."
+    },
+    {
+      "file": "tests/test_remediation_batch1.py",
+      "removed": "self.assertEqual(target_m[\"answer\"], \"\", \"模考进行中，错题列表泄露了考题标准答案！\")",
+      "added": "self.assertEqual(target_m[\"answer\"], \"A\")",
+      "reason": "CR-26: the mistake list is a general read model and is not masked by a running exam; the exam session itself stays closed-book (asserted in the same test)."
+    },
+    {
+      "file": "tests/test_remediation_batch1.py",
+      "removed": "self.assertEqual(target_q.get(\"answer\") or \"\", \"\", \"模考进行中，普通练习接口泄露了考题标准答案！\")",
+      "added": "self.assertEqual(target_q.get(\"answer\"), \"A\")",
+      "reason": "Same CR-26 rewrite: an unrelated practice session is not masked by an exam."
+    },
+    {
+      "file": "tests/test_remediation_batch1.py",
+      "removed": "self.assertEqual(target_q.get(\"explanation\") or \"\", \"\", \"模考进行中，普通练习接口泄露了考题解析！\")",
+      "added": "self.assertEqual(target_q.get(\"explanation\"), \"机密解析：选A\")",
+      "reason": "Same CR-26 rewrite: the unrelated practice session keeps its explanation."
+    },
+    {
+      "file": "tests/test_remediation_batch1.py",
+      "removed": "self.assertEqual(target_q_after.get(\"answer\"), \"A\")",
+      "added": "self.assertEqual(exam_q_after.get(\"answer\"), \"A\")",
+      "reason": "Same CR-26 rewrite: the post-completion answer visibility is asserted on the exam session (the masked surface), not on the never-masked practice session."
+    },
+    {
+      "file": "tests/test_v1_architecture.py",
+      "removed": "self.assertEqual(len(mistakes), 1)",
+      "added": "self.assertEqual(mistakes_before, [], \"模考作答过程中不得写入错题\")",
+      "reason": "F01: exam answering no longer advances learning, so a wrong answer recorded mid-exam must not appear in mistakes. The single settlement happens at submission, which the same test then asserts."
+    },
+    {
+      "file": "tests/test_v1_architecture.py",
+      "removed": "self.assertEqual(mistakes[0][\"mistake_count\"], 1)",
+      "added": "self.assertEqual(mistakes[0][\"mistake_count\"], 1)",
+      "reason": "F01: the assertion moved below the completion call (same text) because mistakes are now written only when the exam settles, not when the answer is submitted."
+    },
+    {
+      "file": "frontend/tests/bank_manage.test.js",
+      "removed": "assert.equal(canEditQuestionInBank({ role: 'ADMIN', hasActiveExam: false }), true)",
+      "added": "assert.equal(canEditQuestionInBank({ role: 'ADMIN' }), true)",
+      "reason": "CR-26: an active mock exam no longer locks the bank or masks answers outside the exam session. Editing follows role alone; only the exam session's own paper hides answers until submission."
+    },
+    {
+      "file": "frontend/tests/bank_manage.test.js",
+      "removed": "assert.equal(canEditQuestionInBank({ role: 'EDITOR', hasActiveExam: false }), true)",
+      "added": "assert.equal(canEditQuestionInBank({ role: 'EDITOR' }), true)",
+      "reason": "CR-26: an active mock exam no longer locks the bank or masks answers outside the exam session. Editing follows role alone; only the exam session's own paper hides answers until submission."
+    },
+    {
+      "file": "frontend/tests/bank_manage.test.js",
+      "removed": "assert.equal(canEditQuestionInBank({ role: 'ADMIN', hasActiveExam: true }), false)",
+      "added": "assert.equal(canEditQuestionInBank({ role: 'MEMBER' }), false)",
+      "reason": "CR-26: an active mock exam no longer locks the bank or masks answers outside the exam session. Editing follows role alone; only the exam session's own paper hides answers until submission. The replacement keeps the MEMBER denial; the ADMIN+active-exam denial is gone."
+    },
+    {
+      "file": "frontend/tests/bank_manage.test.js",
+      "removed": "assert.equal(canEditQuestionInBank({ role: 'EDITOR', hasActiveExam: true }), false)",
+      "added": "assert.equal(canEditQuestionInBank({ role: 'ADMIN', hasActiveExam: true }), true)",
+      "reason": "CR-26: an active mock exam no longer locks the bank or masks answers outside the exam session. Editing follows role alone; only the exam session's own paper hides answers until submission. An active exam argument must not change the answer any more."
+    },
+    {
+      "file": "frontend/tests/bank_manage.test.js",
+      "removed": "assert.equal(canEditQuestionInBank({ role: 'MEMBER', hasActiveExam: false }), false)",
+      "added": "assert.equal(canEditQuestionInBank({ role: 'ADMIN', hasActiveExam: true, isQuestionInExam: true }), true)",
+      "reason": "CR-26: an active mock exam no longer locks the bank or masks answers outside the exam session. Editing follows role alone; only the exam session's own paper hides answers until submission."
+    },
+    {
+      "file": "frontend/tests/bank_manage.test.js",
+      "removed": "assert.equal(isQuestionLocked(lockedQuestion), true)",
+      "added": "assert.equal(canEditQuestion({ role: 'ADMIN', question: examQuestion }), true)",
+      "reason": "CR-26: an active mock exam no longer locks the bank or masks answers outside the exam session. Editing follows role alone; only the exam session's own paper hides answers until submission. isQuestionLocked was deleted; the per-question lock no longer exists."
+    },
+    {
+      "file": "frontend/tests/bank_manage.test.js",
+      "removed": "assert.equal(isQuestionLocked(freeQuestion), false)",
+      "added": "assert.equal(canEditQuestion({ role: 'EDITOR', question: examQuestion }), true)",
+      "reason": "CR-26: an active mock exam no longer locks the bank or masks answers outside the exam session. Editing follows role alone; only the exam session's own paper hides answers until submission. isQuestionLocked was deleted; the per-question lock no longer exists."
+    },
+    {
+      "file": "frontend/tests/bank_manage.test.js",
+      "removed": "assert.equal(canEditQuestion({ role: 'ADMIN', question: lockedQuestion }), false)",
+      "added": "assert.equal(canEditQuestion({ role: 'MEMBER', question: examQuestion }), false)",
+      "reason": "CR-26: an active mock exam no longer locks the bank or masks answers outside the exam session. Editing follows role alone; only the exam session's own paper hides answers until submission. An exam-locked question is editable by an editor role now; only MEMBER stays denied."
+    },
+    {
+      "file": "frontend/tests/bank_manage.test.js",
+      "removed": "assert.equal(canEditQuestion({ role: 'ADMIN', question: freeQuestion }), true)",
+      "reason": "CR-26: an active mock exam no longer locks the bank or masks answers outside the exam session. Editing follows role alone; only the exam session's own paper hides answers until submission. The fixture pair collapsed into one exam question; the ADMIN-allowed case is asserted against it."
+    },
+    {
+      "file": "frontend/tests/bank_manage.test.js",
+      "removed": "assert.equal(canEditQuestion({ role: 'MEMBER', question: freeQuestion }), false)",
+      "reason": "CR-26: an active mock exam no longer locks the bank or masks answers outside the exam session. Editing follows role alone; only the exam session's own paper hides answers until submission. The fixture pair collapsed into one exam question; the MEMBER-denied case is asserted against it."
+    },
+    {
+      "file": "frontend/tests/components/banks_view.test.js",
+      "removed": "expect(lock.attributes('title')).toBe(t('ep.manage.locked_desc'))",
+      "added": "expect(lock.attributes('title')).toBe(t('ep.banks.recycle_note'))",
+      "reason": "CR-26: an active mock exam no longer locks the bank or masks answers outside the exam session. Editing follows role alone; only the exam session's own paper hides answers until submission. The only remaining disabled Manage reason is a deleted (recycled) bank, not an exam lock."
+    },
+    {
+      "file": "frontend/tests/components/question_edit_modal.test.js",
+      "removed": "expect(notice.exists()).toBe(true)",
+      "added": "expect(wrapper.find('[data-testid=\"locked-question-note\"]').exists()).toBe(false)",
+      "reason": "CR-26: an active mock exam no longer locks the bank or masks answers outside the exam session. Editing follows role alone; only the exam session's own paper hides answers until submission. The editor no longer hides answers because of an active exam."
+    },
+    {
+      "file": "frontend/tests/components/question_edit_modal.test.js",
+      "removed": "expect(notice.text()).toContain('Exam in progress')",
+      "added": "expect(wrapper.find('#edit-answer').element.value).toBe('A')",
+      "reason": "CR-26: an active mock exam no longer locks the bank or masks answers outside the exam session. Editing follows role alone; only the exam session's own paper hides answers until submission. The real answer is shown and editable instead of a lock notice."
+    },
+    {
+      "file": "frontend/tests/components/question_edit_modal.test.js",
+      "removed": "expect(notice.text()).toContain('answers and explanations appear after submission')",
+      "added": "expect(wrapper.find('#edit-explanation').element.value).toBe('Because A.')",
+      "reason": "CR-26: an active mock exam no longer locks the bank or masks answers outside the exam session. Editing follows role alone; only the exam session's own paper hides answers until submission. The real explanation is shown and editable instead of a lock notice."
+    },
+    {
+      "file": "frontend/tests/components/question_page_view.test.js",
+      "removed": "expect(button.element.disabled).toBe(true)",
+      "added": "expect(button.element.disabled).toBe(false)",
+      "reason": "CR-26: an active mock exam no longer locks the bank or masks answers outside the exam session. Editing follows role alone; only the exam session's own paper hides answers until submission. Edit and archive stay enabled on a question an active exam includes."
+    },
+    {
+      "file": "frontend/tests/components/question_page_view.test.js",
+      "removed": "expect(button.attributes('title')).toBe(t('ep.manage.locked_desc'))",
+      "added": "expect(button.attributes('title')).toBeUndefined()",
+      "reason": "CR-26: an active mock exam no longer locks the bank or masks answers outside the exam session. Editing follows role alone; only the exam session's own paper hides answers until submission. No lock reason is attached because there is no lock."
+    },
+    {
+      "file": "frontend/tests/components/question_page_view.test.js",
+      "removed": "expect(batchBankQuestions).not.toHaveBeenCalled()",
+      "added": "expect(batchBankQuestions).toHaveBeenCalledWith('t1', 'b1', {",
+      "reason": "CR-26: an active mock exam no longer locks the bank or masks answers outside the exam session. Editing follows role alone; only the exam session's own paper hides answers until submission. Archiving now actually runs; the batch call is asserted with its real payload."
+    },
+    {
+      "file": "frontend/tests/issue_57_consistency.test.js",
+      "removed": "assert.match(errActiveZh.message, /存在活动模拟考试/)",
+      "added": "assert.match(errChangedZh.message, /题库内容在确认后发生变化/)",
+      "reason": "EXAM_ACTIVE_PROTECTED no longer exists (CR-26 removed the lock). The ApiError locale-resolution contract is now proven with the code that replaced it on this flow: PAPER_CHANGED (F02)."
+    },
+    {
+      "file": "frontend/tests/issue_57_consistency.test.js",
+      "removed": "assert.match(errActiveEn.message, /Mock exam in progress/)",
+      "added": "assert.match(errChangedEn.message, /The bank changed after you confirmed the paper/)",
+      "reason": "Same locale-resolution contract, now asserted for PAPER_CHANGED after CR-26 deleted EXAM_ACTIVE_PROTECTED."
+    },
+    {
+      "file": "frontend/tests/components/exam_center_view.test.js",
+      "removed": "expect(panel.exists()).toBe(true)",
+      "added": "expect(panel).toBeTruthy()",
+      "reason": "The exam setup dialog now fetches a server preview after opening; with the Teleport stub every async re-render replaces the subtree and loses focus. The test mounts the real Teleport (dialog lives in document.body), so the panel is asserted through document.querySelector. Same assertion strength: the dialog must exist and contain focus."
+    },
+    {
+      "file": "frontend/tests/components/exam_center_view.test.js",
+      "removed": "expect(wrapper.find('.exam-setup-dialog').exists()).toBe(false)",
+      "added": "expect(document.querySelector('.exam-setup-dialog')).toBe(null)",
+      "reason": "Same real-Teleport mount for the setup dialog focus test: the closed dialog is queried from the document instead of the wrapper. It still proves the dialog was removed."
+    },
+    {
+      "file": "frontend/tests/browser_e2e.test.js",
+      "removed": "assert.equal((await activeExamRejection).status(), 403)",
+      "added": "assert.equal((await activeExamEdit).status(), 200, 'An active exam must not lock its bank question')",
+      "reason": "CR-26: an active mock exam no longer locks its bank's content. The lock asserted here was removed as a product ruling, so the E2E now proves the replacement contract: the question stays editable during another learner's exam, the exam session alone hides answers, and the offline edit queue syncs instead of being rejected. Version expectations move from four to six because two former rejections are now accepted edits."
+    },
+    {
+      "file": "frontend/tests/browser_e2e.test.js",
+      "removed": "assert.match(await page.locator('[data-testid=\"question-edit-error\"]').innerText(), /存在活动模拟考试/)",
+      "added": "assert.equal(editedDuringExam.stem, '考试进行中的正常编辑')",
+      "reason": "CR-26: the rejected-edit error no longer exists; the same step now asserts the accepted edit reached the server with the new stem."
+    },
+    {
+      "file": "frontend/tests/browser_e2e.test.js",
+      "removed": "assert.equal(await page.locator('[data-testid=\"question-edit-panel\"]').isVisible(), true)",
+      "added": "assert.equal(editedDuringExam.version_number, 5)",
+      "reason": "CR-26: after an accepted edit the panel closes; the assertion now checks the created version instead of a kept-open panel."
+    },
+    {
+      "file": "frontend/tests/browser_e2e.test.js",
+      "removed": "assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem('easyexam_offline_question_edits') || '[]').length), 0)",
+      "reason": "CR-26: this queued-edit remainder check belonged to the removed global lock flow; the offline section below now proves the queue drains after a successful sync."
+    },
+    {
+      "file": "frontend/tests/browser_e2e.test.js",
+      "removed": "assert.equal(rejectedQueue.length, 1)",
+      "added": "assert.equal(syncedOfflineEdit.stem, '离线暂存后恢复同步')",
+      "reason": "CR-26: a queued edit made during another learner's active exam is no longer blocked; the replacement asserts the edited stem reached the server."
+    },
+    {
+      "file": "frontend/tests/browser_e2e.test.js",
+      "removed": "assert.equal(rejectedQueue[0].blocked, true)",
+      "added": "assert.equal(syncedOfflineEdit.version_number, 6)",
+      "reason": "CR-26: the queue item is no longer marked blocked; the replacement asserts the sync created the expected new version."
+    },
+    {
+      "file": "frontend/tests/browser_e2e.test.js",
+      "removed": "assert.match(await page.locator('[data-testid=\"offline-banner\"]').innerText(), /存在活动模拟考试/)",
+      "reason": "CR-26: the blocking banner text was removed with the global lock, so the queued edit is expected to sync instead of reporting a block."
+    },
+    {
+      "file": "frontend/tests/browser_e2e.test.js",
+      "removed": "assert.equal(await page.locator('[data-testid=\"offline-banner\"] .btn').count(), 0)",
+      "reason": "CR-26: without a blocked queue item there is no retry button state to assert; the successful sync is verified by the queue draining."
+    },
+    {
+      "file": "frontend/tests/browser_e2e.test.js",
+      "removed": "assert.equal(sqlData.versions.length, 4)",
+      "added": "assert.equal(sqlData.versions.length, 6)",
+      "reason": "CR-26: two edits that the removed lock used to reject are now persisted, so the retained version history grows from four to six rows."
+    },
+    {
+      "file": "frontend/tests/bank_manage_e2e.test.js",
+      "removed": "assert.match(await lockNotice.innerText(), /模考/)",
+      "added": "assert.equal(await page.locator('.notice.warn.manage-notice').count(), 0, 'An active exam must not lock the management page')",
+      "reason": "CR-26: the bank-wide exam lock notice was removed with the global lock; the same step now proves the management page shows no lock notice and the active exam session itself stays closed-book."
+    },
+    {
+      "file": "frontend/tests/bank_manage_e2e.test.js",
+      "removed": "assert.ok(await page.locator('.mtable-row .tag.warn').count() > 0, 'Locked questions must carry an active-exam tag')",
+      "added": "assert.equal(await page.locator('.mtable-row .tag.warn').count(), 0, 'Questions must not be tagged as exam-locked')",
+      "reason": "CR-26: questions no longer carry an active-exam lock tag, so the E2E asserts the tag is absent instead of present."
+    },
+    {
+      "file": "frontend/tests/bank_manage_e2e.test.js",
+      "removed": "assert.equal(await page.locator('#edit-stem').isDisabled(), true, 'Active exam must force read-only editing')",
+      "added": "assert.equal(await page.locator('#edit-stem').isDisabled(), false, 'An active exam must not force read-only editing')",
+      "reason": "CR-26: another member's active exam no longer makes the bank read-only; the editor stays enabled and the edit is saved."
+    },
+    {
+      "file": "frontend/tests/bank_manage_e2e.test.js",
+      "removed": "assert.equal(await page.locator('.btn-submit-edit').count(), 0, 'Read-only modal must not expose save')",
+      "reason": "CR-26: the read-only modal state no longer exists; the save path is exercised instead of asserting its absence."
+    },
+    {
+      "file": "frontend/tests/browser_e2e.test.js",
+      "removed": "assert.ok(paperWidth <= 390, 'Exam paper must fit the mobile viewport')",
+      "added": "assert.ok(paperWidth <= 375, 'Exam paper must fit the mobile viewport')",
+      "reason": "The Phase 3 acceptance brief requires real-browser verification at exactly 1440px and 375px; the mobile exam flow now runs at 375px (the previous 390px run remains covered by the responsive layout sweep)."
     }
   ]
 }

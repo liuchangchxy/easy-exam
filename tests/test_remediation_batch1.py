@@ -34,8 +34,13 @@ class TestBatch1Remediation(unittest.TestCase):
         me_data = me_res.json()
         self.assertNotIn("password_hash", me_data)
 
-    def test_p1_2_p1_3_exam_active_desensitizes_practice_and_mistakes(self):
-        """P1-2 & P1-3: 用户模考进行中，普通练习会话和错题列表必须遮蔽受保护考题的答案与解析"""
+    def test_p1_2_p1_3_exam_masks_only_its_own_session(self):
+        """CR-26: the exam's closed-book rule lives on its own session.
+
+        Mistake records and an unrelated practice session are general read
+        models; they must not be masked because some exam happens to be open.
+        The exam session itself stays closed-book until it is completed.
+        """
         self.client.post("/api/v1/auth/register", json={"username": "exam_user", "password": "Password123!"})
         login_res = self.client.post("/api/v1/auth/login", json={"username": "exam_user", "password": "Password123!"})
         token = login_res.json()["token"]
@@ -66,7 +71,6 @@ class TestBatch1Remediation(unittest.TestCase):
         }, headers=headers)
         self.client.post(f"/api/v1/practice/sessions/{prac_session_id}/complete", headers=headers)
 
-        # 验证此时错题列表能正常查看解析 (调用 /api/v1/mistakes)
         mistakes_res1 = self.client.get(f"/api/v1/mistakes?bank_id={bank_id}", headers=headers)
         self.assertEqual(mistakes_res1.status_code, 200)
         m_list1 = mistakes_res1.json()
@@ -77,28 +81,33 @@ class TestBatch1Remediation(unittest.TestCase):
         exam_start = self.client.post("/api/v1/practice/sessions", json={"bank_id": bank_id, "mode": "EXAM"}, headers=headers)
         exam_session_id = exam_start.json()["id"]
 
-        # 1. 验证在模考进行中，错题列表不得暴露考题答案
+        # 1. 错题列表是通用读模型，模考进行中依旧可见答案
         mistakes_res2 = self.client.get(f"/api/v1/mistakes?bank_id={bank_id}", headers=headers)
         self.assertEqual(mistakes_res2.status_code, 200)
-        m_list2 = mistakes_res2.json()
-        target_m = [m for m in m_list2 if m["question_id"] == q_id][0]
-        self.assertEqual(target_m["answer"], "", "模考进行中，错题列表泄露了考题标准答案！")
+        target_m = [m for m in mistakes_res2.json() if m["question_id"] == q_id][0]
+        self.assertEqual(target_m["answer"], "A")
 
-        # 2. 验证开启另一个普通练习会话查看同一题目，也必须脱敏
+        # 2. 另一场普通练习同样不被模考遮蔽
         prac_start2 = self.client.post("/api/v1/practice/sessions", json={"bank_id": bank_id, "mode": "ALL"}, headers=headers)
         prac_session_id2 = prac_start2.json()["id"]
         prac2_detail = self.client.get(f"/api/v1/practice/sessions/{prac_session_id2}", headers=headers).json()
         target_q = [q for q in prac2_detail["questions"] if q["id"] == q_id][0]
-        self.assertEqual(target_q.get("answer") or "", "", "模考进行中，普通练习接口泄露了考题标准答案！")
-        self.assertEqual(target_q.get("explanation") or "", "", "模考进行中，普通练习接口泄露了考题解析！")
+        self.assertEqual(target_q.get("answer"), "A")
+        self.assertEqual(target_q.get("explanation"), "机密解析：选A")
+
+        # 3. 模考自身在交卷前仍是闭卷
+        exam_detail = self.client.get(f"/api/v1/practice/sessions/{exam_session_id}", headers=headers).json()
+        exam_q = [q for q in exam_detail["questions"] if q["id"] == q_id][0]
+        self.assertNotIn("answer", exam_q)
+        self.assertNotIn("explanation", exam_q)
 
         # 完成模考
         self.client.post(f"/api/v1/practice/sessions/{exam_session_id}/complete", headers=headers)
 
-        # 模考结束后，普通练习恢复答案可见
-        prac2_after = self.client.get(f"/api/v1/practice/sessions/{prac_session_id2}", headers=headers).json()
-        target_q_after = [q for q in prac2_after["questions"] if q["id"] == q_id][0]
-        self.assertEqual(target_q_after.get("answer"), "A")
+        # 交卷后本场模考恢复答案可见
+        exam_after = self.client.get(f"/api/v1/practice/sessions/{exam_session_id}", headers=headers).json()
+        exam_q_after = [q for q in exam_after["questions"] if q["id"] == q_id][0]
+        self.assertEqual(exam_q_after.get("answer"), "A")
 
     def test_p2_4_conflict_requires_bank_member_permission(self):
         """P2-4: 查询题目冲突信息 get_active_conflict 必须校验用户在所属题库的成员权限，非成员拒绝访问"""

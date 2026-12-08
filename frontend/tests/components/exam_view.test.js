@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ExamView from '../../src/features/exam/ExamView.vue'
-import { setLocale } from '../../src/composables/useLocale.js'
+import { setLocale, t } from '../../src/composables/useLocale.js'
 import { useAuthStore } from '../../src/stores/authStore.js'
 
 const api = vi.hoisted(() => ({
@@ -11,6 +11,7 @@ const api = vi.hoisted(() => ({
   completeSession: vi.fn(),
   toggleFlag: vi.fn(),
   submitAttempt: vi.fn(),
+  abandonSession: vi.fn(),
 }))
 
 vi.mock('../../src/api/practice', () => api)
@@ -59,7 +60,6 @@ const reportFixture = {
     q2: { user_answer: null, correct_answer: 'B', correctness: 'UNANSWERED', explanation: '解析 2' },
   },
 }
-
 describe('ExamView runner', () => {
   beforeEach(() => {
     setLocale('zh-CN')
@@ -548,6 +548,131 @@ describe('ExamView runner', () => {
     expect(wrapper.find('.exam-option').exists()).toBe(false)
     expect(wrapper.find('.exam-report').exists()).toBe(false)
 
+    wrapper.unmount()
+  })
+
+  it('shows an untimed exam as elapsed time only and never auto-collects', async () => {
+    api.getSession.mockResolvedValueOnce({
+      id: 's1',
+      mode: 'EXAM',
+      bank_id: 'b1',
+      current_index: 0,
+      answers: {},
+      flags: [],
+      time_limit: 0,
+      untimed: true,
+      deadline_at: null,
+      is_completed: false,
+    })
+    const wrapper = mountExam()
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="exam-untimed-tag"]').exists()).toBe(true)
+    // The timer shows elapsed time, never a countdown for an untimed paper.
+    expect(wrapper.find('[data-testid="exam-timer"]').text()).toContain(t('ep.exam.elapsed'))
+    await wait(1100)
+    await flushPromises()
+    expect(api.completeSession).not.toHaveBeenCalled()
+    expect(wrapper.findAll('.exam-option input')[0].attributes('disabled')).toBeUndefined()
+    wrapper.unmount()
+  })
+
+  it('discloses the two exam measures and the collection facts on the report', async () => {
+    api.completeSession.mockResolvedValue({
+      ...reportFixture,
+      objective_total: 2,
+      answered_objective_count: 1,
+      answered_accuracy: 100,
+      score_rate: 50,
+      paper_full_score: 2,
+      ungraded_subjective_count: 0,
+      negative_mark: 0,
+      untimed: false,
+      submitted_via: 'auto_deadline',
+      auto_collected: true,
+      local_unsynced_count: 0,
+      elapsed_seconds: 600,
+    })
+    const wrapper = mountExam()
+    await flushPromises()
+
+    await wrapper.find('.exam-submit').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="exam-submit-confirm"] .btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.find('[data-testid="exam-report-score-rate"]').text()).toContain('50%')
+    expect(wrapper.find('[data-testid="exam-report-answered-accuracy"]').text()).toContain('100%')
+    expect(wrapper.find('[data-testid="exam-report-submitted-via"]').text()).toContain(t('ep.exam.submitted_auto'))
+    expect(wrapper.find('[data-testid="exam-report-time-mode"]').text()).toContain(t('ep.exam.report_timed'))
+    wrapper.unmount()
+  })
+
+  it('discloses answers that existed only on this device when completing', async () => {
+    api.syncDraft.mockRejectedValue({ status: 0, code: 'NETWORK_ERROR' })
+    api.completeSession.mockResolvedValue({ ...reportFixture, local_unsynced_count: 1 })
+    const wrapper = mountExam()
+    await flushPromises()
+
+    await wrapper.findAll('.exam-option input')[0].setValue(true)
+    await wait(500)
+    await flushPromises()
+
+    // A manual submit with a failed draft sync must not complete with the older
+    // server copy; but the confirm path posts the local-only count when it does.
+    api.syncDraft.mockResolvedValue({ has_conflict: false, conflicts: [], answers: { q1: { user_answer: 'A' } } })
+    await wrapper.find('.exam-submit').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="exam-submit-confirm"] .btn-primary').trigger('click')
+    await flushPromises()
+
+    expect(api.completeSession).toHaveBeenCalledTimes(1)
+    expect(api.completeSession.mock.calls[0][2]).toEqual({ local_unsynced_count: 0 })
+    expect(wrapper.find('[data-testid="exam-report-local-unsynced"]').exists()).toBe(true)
+    wrapper.unmount()
+  })
+
+  it('keeps the draft when leaving, and abandons only as an explicit third choice', async () => {
+    api.abandonSession.mockResolvedValue({ status: 'abandoned' })
+    const wrapper = mountExam()
+    await flushPromises()
+
+    await wrapper.find('.exam-back').trigger('click')
+    await flushPromises()
+    const dialog = wrapper.find('[data-testid="exam-exit-confirm-modal"]')
+    expect(dialog.exists()).toBe(true)
+
+    // Leaving keeps the draft; it never abandons implicitly.
+    await dialog.find('[data-testid="exam-exit-keep"]').trigger('click')
+    await flushPromises()
+    expect(api.abandonSession).not.toHaveBeenCalled()
+    wrapper.unmount()
+
+    const second = mountExam()
+    await flushPromises()
+    await second.find('.exam-back').trigger('click')
+    await flushPromises()
+    await second.find('[data-testid="exam-exit-abandon"]').trigger('click')
+    await flushPromises()
+    expect(api.abandonSession).toHaveBeenCalledWith('test-token', 's1')
+    second.unmount()
+  })
+
+  it('reviews the whole paper when asked, not only wrong and blank questions', async () => {
+    api.completeSession.mockResolvedValue(reportFixture)
+    const wrapper = mountExam()
+    await flushPromises()
+
+    await wrapper.find('.exam-submit').trigger('click')
+    await flushPromises()
+    await wrapper.find('[data-testid="exam-submit-confirm"] .btn-primary').trigger('click')
+    await flushPromises()
+
+    const review = wrapper.find('.exam-review')
+    expect(review.text()).not.toContain('会做的题')
+    await wrapper.find('[data-testid="exam-review-toggle"]').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.exam-review').text()).toContain('会做的题')
     wrapper.unmount()
   })
 })

@@ -112,8 +112,13 @@ class Issue57ConsistencyTests(unittest.TestCase):
         )
         self.assertIn(update_res.status_code, (400, 422), f"Expected 400/422 on updating MULTI to single answer, got {update_res.status_code}")
 
-    def test_cross_user_active_exam_protection_on_edit_and_merge(self):
-        """Defect 3 & Risk 9: Active exam protection must cover cross-user edits and batch import merge."""
+    def test_cross_user_edit_and_merge_are_allowed_during_an_exam(self):
+        """CR-25/CR-26: an open exam never locks another user's bank edits.
+
+        The exam owns a frozen snapshot, so a cross-user edit or a merge import
+        cannot change the running paper; both are allowed and the paper stays
+        exactly as it was confirmed.
+        """
         admin_token, admin_id = self._register_and_login("exam_admin")
         student_token, student_id = self._register_and_login("exam_student")
 
@@ -157,8 +162,13 @@ class Issue57ConsistencyTests(unittest.TestCase):
         self.assertEqual(start_exam_resp.status_code, 201)
         exam_session_id = start_exam_resp.json()["id"]
 
-        # Cross-user protection: Admin attempts to edit the question while Student is in active exam!
-        # MUST return 403 Forbidden!
+        # The exam's paper is frozen: a cross-user edit must succeed and must
+        # not alter the session's own snapshot.
+        with sqlite3.connect(self.db_path) as conn:
+            before = conn.execute(
+                "SELECT questions_json FROM practice_sessions WHERE id = ?", (exam_session_id,),
+            ).fetchone()[0]
+
         edit_resp = self.client.put(
             f"/api/v1/questions/{q_id}",
             json={
@@ -170,10 +180,8 @@ class Issue57ConsistencyTests(unittest.TestCase):
             },
             headers=admin_headers,
         )
-        self.assertEqual(edit_resp.status_code, 403, f"Admin edit should be blocked by student's active exam, got {edit_resp.status_code}: {edit_resp.text}")
+        self.assertEqual(edit_resp.status_code, 200, edit_resp.text)
 
-        # Risk 9: Admin attempts batch import with duplicate_strategy='merge' targeting q_id
-        # MUST be blocked by active exam protection!
         import_resp = self.client.post(
             f"/api/v1/imports/banks/{bank_id}",
             json={
@@ -189,28 +197,19 @@ class Issue57ConsistencyTests(unittest.TestCase):
             },
             headers=admin_headers,
         )
-        self.assertEqual(import_resp.status_code, 403, f"Batch merge should be blocked by active exam, got {import_resp.status_code}: {import_resp.text}")
+        self.assertIn(import_resp.status_code, (200, 201), import_resp.text)
 
-        # Student completes exam session
+        with sqlite3.connect(self.db_path) as conn:
+            after = conn.execute(
+                "SELECT questions_json FROM practice_sessions WHERE id = ?", (exam_session_id,),
+            ).fetchone()[0]
+        self.assertEqual(json.loads(after), json.loads(before), "the running paper must stay frozen")
+
         complete_resp = self.client.post(
             f"/api/v1/exams/sessions/{exam_session_id}/complete",
             headers=student_headers,
         )
         self.assertEqual(complete_resp.status_code, 200)
-
-        # After exam completion, Admin can edit normally
-        edit_resp_after = self.client.put(
-            f"/api/v1/questions/{q_id}",
-            json={
-                "stem": "Question modified after exam!",
-                "type": "SINGLE",
-                "options": [{"key": "A", "content": "Yes"}, {"key": "B", "content": "No"}],
-                "answer": "B",
-                "base_version_number": 1,
-            },
-            headers=admin_headers,
-        )
-        self.assertEqual(edit_resp_after.status_code, 200, edit_resp_after.text)
 
     def test_importer_rejects_single_answer_multi_choice(self):
         """Defect 1: Importers must reject MULTI question with only 1 correct answer."""
@@ -416,8 +415,12 @@ class Issue57ConsistencyTests(unittest.TestCase):
         self.assertEqual(get_single["answer"], "B")
         self.assertEqual(get_single["type"], "SINGLE")
 
-    def test_resolve_conflict_and_pdf_confirm_under_active_exam(self):
-        """Review Finding 3: resolve_conflict and pdf-confirm must enforce active exam protection."""
+    def test_resolve_conflict_and_pdf_confirm_are_allowed_during_an_exam(self):
+        """CR-25/CR-26: resolve-conflict and pdf-confirm merge are not bank locks.
+
+        Both edits are allowed while a student's exam is open; the exam keeps
+        its pinned version and its frozen paper.
+        """
         admin_token, admin_id = self._register_and_login("exam_admin_finding3")
         student_token, student_id = self._register_and_login("exam_student_finding3")
 
@@ -475,18 +478,29 @@ class Issue57ConsistencyTests(unittest.TestCase):
         self.assertEqual(start_exam_resp.status_code, 201)
         exam_session_id = start_exam_resp.json()["id"]
 
-        # Admin attempts resolve-conflict to adopt version 1 while exam is active
+        with sqlite3.connect(self.db_path) as conn:
+            pinned_before = json.loads(conn.execute(
+                "SELECT questions_json FROM practice_sessions WHERE id = ?", (exam_session_id,),
+            ).fetchone()[0])
+
+        # Admin adopts version 1 while the exam is active: allowed, and the exam
+        # keeps the version it pinned at start.
         resolve_resp = self.client.post(
             f"/api/v1/questions/{q_id}/resolve-conflict",
             json={"adopt_version_number": 1},
             headers=admin_headers,
         )
-        self.assertEqual(resolve_resp.status_code, 403, f"Expected 403 for resolve-conflict during active exam: {resolve_resp.text}")
+        self.assertEqual(resolve_resp.status_code, 200, resolve_resp.text)
 
-        # Check version count: must still be 2 (no version 3 inserted, no partial write)
         versions_resp = self.client.get(f"/api/v1/questions/{q_id}/versions", headers=admin_headers)
         self.assertEqual(versions_resp.status_code, 200)
-        self.assertEqual(len(versions_resp.json()), 2)
+        self.assertEqual(len(versions_resp.json()), 3, "adopting a version inserts a new head version")
+
+        with sqlite3.connect(self.db_path) as conn:
+            pinned_after = json.loads(conn.execute(
+                "SELECT questions_json FROM practice_sessions WHERE id = ?", (exam_session_id,),
+            ).fetchone()[0])
+        self.assertEqual(pinned_after, pinned_before, "the exam paper must keep its pinned version")
 
         # Stage a pending PDF import draft to test pdf-confirm
         draft_id = "test-pdf-draft-1"
@@ -497,7 +511,7 @@ class Issue57ConsistencyTests(unittest.TestCase):
                 (draft_id, admin_id, bank_id),
             )
 
-        # Admin attempts pdf-confirm merge while exam is active
+        # pdf-confirm merge is a normal bank edit: allowed during the exam.
         pdf_conf_resp = self.client.post(
             f"/api/v1/imports/banks/{bank_id}/pdf-confirm",
             json={
@@ -512,24 +526,15 @@ class Issue57ConsistencyTests(unittest.TestCase):
             },
             headers=admin_headers,
         )
-        self.assertEqual(pdf_conf_resp.status_code, 403, f"Expected 403 for pdf-confirm merge during active exam: {pdf_conf_resp.text}")
+        self.assertIn(pdf_conf_resp.status_code, (200, 201), pdf_conf_resp.text)
 
-        # Student completes exam session
         complete_resp = self.client.post(
             f"/api/v1/exams/sessions/{exam_session_id}/complete",
             headers=student_headers,
         )
         self.assertEqual(complete_resp.status_code, 200)
-
-        # Now resolve-conflict succeeds
-        resolve_after = self.client.post(
-            f"/api/v1/questions/{q_id}/resolve-conflict",
-            json={"adopt_version_number": 1},
-            headers=admin_headers,
-        )
-        self.assertEqual(resolve_after.status_code, 200)
-        self.assertEqual(resolve_after.json()["version_number"], 3)
-        self.assertEqual(resolve_after.json()["answer"], "A")
+        self.assertEqual(complete_resp.json()["answers"][q_id]["correct_answer"], "B",
+                         "the report must score the version the exam pinned")
 
     def test_error_messages_actionable_under_accept_language(self):
         """Review Finding 4: Error responses must carry structured error_code and actionable detail under Accept-Language."""
@@ -564,7 +569,10 @@ class Issue57ConsistencyTests(unittest.TestCase):
         self.assertIn("detail", body)
         self.assertIn("多选题必须至少包含两个不同的正确答案", body["detail"])
 
-        # 2. Active exam 403 returns EXAM_ACTIVE_PROTECTED and clear detail
+        # 2. CR-25/CR-26 removed the exam bank lock: an edit during a running
+        # exam succeeds under both locales, and the paper keeps its snapshot.
+        # The remaining locale check is that a validation error stays
+        # structured and actionable.
         student_token, _ = self._register_and_login("student_err")
         student_headers = {"Authorization": f"Bearer {student_token}"}
         self.client.post(f"/api/v1/banks/{bank_id}/members", json={"username": "student_err", "role": "MEMBER"}, headers=headers_zh)
@@ -581,13 +589,14 @@ class Issue57ConsistencyTests(unittest.TestCase):
         )
         q_id = q_resp.json()["id"]
 
-        self.client.post(
+        exam_resp = self.client.post(
             "/api/v1/exams/sessions",
             json={"bank_id": bank_id, "total_questions": 1, "time_limit": 60},
             headers=student_headers,
         )
+        exam_session_id = exam_resp.json()["id"]
 
-        # In zh-CN:
+        # In zh-CN: the edit is allowed while the exam is open.
         edit_zh = self.client.put(
             f"/api/v1/questions/{q_id}",
             json={
@@ -599,27 +608,47 @@ class Issue57ConsistencyTests(unittest.TestCase):
             },
             headers=headers_zh,
         )
-        self.assertEqual(edit_zh.status_code, 403)
-        self.assertEqual(edit_zh.json().get("error_code"), "EXAM_ACTIVE_PROTECTED")
-        self.assertIn("cannot edit question while exam is active", edit_zh.json().get("detail", ""))
+        self.assertEqual(edit_zh.status_code, 200, edit_zh.text)
 
-        # In en-US:
-        edit_en = self.client.put(
+        # A real validation failure still carries a structured, localized body.
+        bad_multi_zh = self.client.put(
             f"/api/v1/questions/{q_id}",
             json={
                 "stem": "Question edit attempt",
-                "type": "SINGLE",
+                "type": "MULTI",
                 "options": [{"key": "A", "content": "1"}, {"key": "B", "content": "2"}],
-                "answer": "B",
-                "base_version_number": 1,
+                "answer": "A",
+                "base_version_number": 2,
+            },
+            headers=headers_zh,
+        )
+        self.assertIn(bad_multi_zh.status_code, (400, 422))
+        self.assertIn("error_code", bad_multi_zh.json())
+        self.assertIn("多选题必须至少包含两个不同的正确答案", bad_multi_zh.json().get("detail", ""))
+
+        # In en-US: same structured envelope.
+        bad_multi_en = self.client.put(
+            f"/api/v1/questions/{q_id}",
+            json={
+                "stem": "Question edit attempt",
+                "type": "MULTI",
+                "options": [{"key": "A", "content": "1"}, {"key": "B", "content": "2"}],
+                "answer": "A",
+                "base_version_number": 2,
             },
             headers=headers_en,
         )
-        self.assertEqual(edit_en.status_code, 403)
-        self.assertEqual(edit_en.json().get("error_code"), "EXAM_ACTIVE_PROTECTED")
+        self.assertIn(bad_multi_en.status_code, (400, 422))
+        self.assertIn("error_code", bad_multi_en.json())
 
-    def test_cross_user_bank_lock_status_exposed_in_read_models(self):
-        """Review Finding 5: Server exposes cross-user lock status in bank and question read models."""
+        self.client.post(f"/api/v1/exams/sessions/{exam_session_id}/complete", headers=student_headers)
+
+    def test_read_models_never_expose_an_exam_lock(self):
+        """CR-25/CR-26: the cross-user exam lock is gone from every read model.
+
+        Neither the bank detail nor the question list may carry a lock flag, at
+        any point in another learner's exam.
+        """
         admin_token, _ = self._register_and_login("admin_lock_view")
         student_token, _ = self._register_and_login("student_lock_view")
 
@@ -645,17 +674,7 @@ class Issue57ConsistencyTests(unittest.TestCase):
             },
             headers=admin_headers,
         )
-        q_id = q_resp.json()["id"]
 
-        # Before exam: lock flags must be False
-        bank_before = self.client.get(f"/api/v1/banks/{bank_id}", headers=admin_headers).json()
-        self.assertFalse(bank_before.get("locked_by_active_exam"))
-        self.assertFalse(bank_before.get("has_active_exam"))
-
-        qs_before = self.client.get(f"/api/v1/banks/{bank_id}/content/questions", headers=admin_headers).json()
-        self.assertFalse(qs_before[0].get("locked_by_active_exam"))
-
-        # Student starts exam session
         exam_resp = self.client.post(
             "/api/v1/exams/sessions",
             json={"bank_id": bank_id, "total_questions": 1, "time_limit": 60},
@@ -663,24 +682,29 @@ class Issue57ConsistencyTests(unittest.TestCase):
         )
         session_id = exam_resp.json()["id"]
 
-        # During student's active exam: Admin sees locked_by_active_exam == True on bank and questions!
         bank_during = self.client.get(f"/api/v1/banks/{bank_id}", headers=admin_headers).json()
-        self.assertTrue(bank_during.get("locked_by_active_exam"))
-        self.assertTrue(bank_during.get("has_active_exam"))
+        self.assertNotIn("locked_by_active_exam", bank_during)
+        self.assertNotIn("has_active_exam", bank_during)
 
         qs_during = self.client.get(f"/api/v1/banks/{bank_id}/content/questions", headers=admin_headers).json()
-        self.assertTrue(qs_during[0].get("locked_by_active_exam"))
+        self.assertNotIn("locked_by_active_exam", qs_during[0])
 
-        # Student completes exam session
+        # The bank stays fully usable while the exam runs: a new question can be
+        # added and read back with its answer.
+        added = self.client.post(
+            f"/api/v1/banks/{bank_id}/questions",
+            json={
+                "stem": "Added during exam",
+                "type": "SINGLE",
+                "options": [{"key": "A", "content": "1"}, {"key": "B", "content": "2"}],
+                "answer": "B",
+            },
+            headers=admin_headers,
+        )
+        self.assertEqual(added.status_code, 201, added.text)
+        self.assertEqual(added.json()["answer"], "B")
+
         self.client.post(f"/api/v1/exams/sessions/{session_id}/complete", headers=student_headers)
-
-        # After exam completion: lock is released!
-        bank_after = self.client.get(f"/api/v1/banks/{bank_id}", headers=admin_headers).json()
-        self.assertFalse(bank_after.get("locked_by_active_exam"))
-        self.assertFalse(bank_after.get("has_active_exam"))
-
-        qs_after = self.client.get(f"/api/v1/banks/{bank_id}/content/questions", headers=admin_headers).json()
-        self.assertFalse(qs_after[0].get("locked_by_active_exam"))
 
 
 if __name__ == "__main__":

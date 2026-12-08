@@ -630,10 +630,33 @@ class ExamTimeoutRecoveryTests(_Base):
         return q, session
 
     def _age_session(self, session_id, seconds):
+        """Move the session's whole timeline back by ``seconds``.
+
+        The server now persists its own hard deadline (BR-311), so expiring a
+        session means shifting ``deadline_at`` as well as ``created_at``;
+        shifting only the creation time would leave the stored deadline intact
+        and the exam still open.
+        """
         from datetime import datetime, timedelta, timezone
-        created = (datetime.now(timezone.utc) - timedelta(seconds=seconds)).isoformat()
+        delta = timedelta(seconds=seconds)
         with sqlite3.connect(self.db_path) as conn:
-            conn.execute("UPDATE practice_sessions SET created_at = ? WHERE id = ?", (created, session_id))
+            row = conn.execute(
+                "SELECT created_at, deadline_at FROM practice_sessions WHERE id = ?", (session_id,),
+            ).fetchone()
+            created = (datetime.now(timezone.utc) - delta).isoformat()
+            deadline = row[1]
+            if deadline:
+                try:
+                    parsed = datetime.fromisoformat(str(deadline).replace("Z", "+00:00"))
+                    if parsed.tzinfo is None:
+                        parsed = parsed.replace(tzinfo=timezone.utc)
+                    deadline = (parsed - delta).isoformat()
+                except ValueError:
+                    deadline = None
+            conn.execute(
+                "UPDATE practice_sessions SET created_at = ?, deadline_at = ? WHERE id = ?",
+                (created, deadline, session_id),
+            )
 
     def test_late_draft_is_rejected_with_a_stable_terminal_code(self):
         from backend.app.application.practice_service import ExamTimeExpiredError
@@ -650,7 +673,11 @@ class ExamTimeoutRecoveryTests(_Base):
 
         reopened = self.practice_service.get_session(self.user_id, session["id"])
         self.assertTrue(reopened["is_expired"])
-        self.assertFalse(reopened["is_completed"], "读取不能静默替用户交卷")
+        # BR-311: a read of an exam past its grace is the lazy collection entry,
+        # so it finalises the paper from the answers the server already holds.
+        # What must never happen is the late local answer being adopted.
+        self.assertTrue(reopened["is_completed"], "读取应触发同一终态收集入口")
+        self.assertEqual(reopened["submitted_via"], "auto_deadline")
         self.assertEqual(reopened["answers"][q["id"]], "A", "迟到的本机答案不得被静默采用")
 
     def test_late_attempt_is_rejected_with_the_same_code(self):
@@ -693,13 +720,19 @@ class ExamTimeoutRecoveryTests(_Base):
         self.assertEqual(again["score"], report["score"], "超时后的交卷必须保持幂等")
 
     def test_grace_window_at_the_boundary_remains_unchanged(self):
+        from datetime import datetime, timedelta, timezone
+
         q, session = self._expired_exam(answer="A")
         # 1 minute limit: 90s elapsed is past the limit but inside the existing
         # 60s grace, so it must still be accepted (the deadline is not extended
         # beyond the documented grace, nor shortened).
         self._age_session(session["id"], 90)
+        # The changed answer is only accepted because the client says it was
+        # produced before the hard deadline (client evidence, not trusted clock).
+        produced = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat()
         saved = self.practice_service.sync_draft(
-            self.user_id, session["id"], {"answers": {q["id"]: "B"}},
+            self.user_id, session["id"],
+            {"answers": {q["id"]: "B"}, "answer_times": {q["id"]: produced}},
         )
         self.assertEqual(saved["answers"][q["id"]], "B")
 

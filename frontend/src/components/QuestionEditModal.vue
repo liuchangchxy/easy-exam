@@ -25,10 +25,6 @@
     </template>
 
     <form id="question-edit-form" class="modal-body-form" @submit.prevent="handleSave">
-        <div v-if="showLockedNotice" class="notice warn locked-question-note" data-testid="locked-question-note">
-          <strong>{{ t('ep.manage.locked_title') }}</strong>
-          <span>{{ t('ep.banks.question_locked_note') }}</span>
-        </div>
         <section v-if="showVersionHistory" class="version-history" aria-live="polite">
           <div class="version-history-head">
             <span class="rule-label">{{ t('bank_manage.version_history') }}</span>
@@ -372,12 +368,6 @@ const learningRefreshAvailable = computed(() => {
   if (props.readOnly) return false
   return shouldOfferRegrade(original.value, { type: type.value, answer: answer.value })
 })
-
-const showLockedNotice = computed(() => Boolean(
-  props.question?.locked_by_active_exam
-  && !props.question?.answer
-  && !props.question?.explanation
-))
 
 const dialogTitle = computed(() => (
   props.readOnly ? t('bank_manage.view_question') : t('bank_manage.edit_question')
@@ -865,7 +855,6 @@ async function saveAsBranch() {
 .version-error { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 .refresh-learning-error { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .discard-prompt-error { margin-top: 10px; }
-.locked-question-note { display: flex; flex-direction: column; gap: 4px; }
 .version-meta { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; flex-wrap: wrap; }
 .version-view { color: var(--brand); font-size: 11.5px; }
 .version-delete { color: var(--bad); flex: none; }

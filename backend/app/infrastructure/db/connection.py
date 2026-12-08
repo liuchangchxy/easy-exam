@@ -550,6 +550,41 @@ MIGRATIONS = {
     WHERE evaluator_at_time IS NOT NULL
       AND evaluator_at_time NOT IN ('AUTO_RULE', 'UNGRADED', 'HUMAN', 'UNKNOWN_LEGACY');
     """,
+    26: """
+    -- P4 mock-exam domain integration. Timed exams get a persisted server
+    -- deadline; grace is a product parameter rather than a code constant; the
+    -- submission path and one-shot learning settlement are recorded on the row.
+    --
+    -- deadline_at IS NULL means "untimed" for a NEW exam, but legacy rows also
+    -- have NULL here, so timed legacy exams are backfilled below. A row with a
+    -- NULL deadline and a zero time_limit is therefore genuinely untimed.
+    ALTER TABLE practice_sessions ADD COLUMN deadline_at TEXT;
+    ALTER TABLE practice_sessions ADD COLUMN grace_seconds INTEGER NOT NULL DEFAULT 60;
+    ALTER TABLE practice_sessions ADD COLUMN submitted_via TEXT;
+    ALTER TABLE practice_sessions ADD COLUMN settled_at TEXT;
+
+    -- Backfill the hard deadline only for timed legacy exams that are still
+    -- active. Completed rows keep NULL: their report is already immutable and
+    -- must not gain a synthetic deadline.
+    UPDATE practice_sessions
+    SET deadline_at = datetime(
+        replace(COALESCE(created_at, CURRENT_TIMESTAMP), 'T', ' '),
+        '+' || (CAST(time_limit AS INTEGER) * 60) || ' seconds'
+    )
+    WHERE mode = 'EXAM' AND is_completed = 0 AND CAST(time_limit AS INTEGER) > 0
+      AND deadline_at IS NULL;
+
+    -- An active legacy exam may already have written learning state per answer
+    -- under the old code. Whether that settlement is complete cannot be proven,
+    -- so its learning settlement is marked unknown and must not be replayed.
+    UPDATE practice_sessions
+    SET settled_at = 'UNKNOWN_LEGACY'
+    WHERE mode = 'EXAM' AND is_completed = 0 AND settled_at IS NULL
+      AND EXISTS (SELECT 1 FROM answer_attempts a WHERE a.session_id = practice_sessions.id);
+
+    CREATE INDEX idx_practice_sessions_exam_deadline
+        ON practice_sessions(mode, is_completed, deadline_at);
+    """,
 }
 
 

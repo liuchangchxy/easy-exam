@@ -403,7 +403,7 @@ export default {
     "NETWORK_ERROR": "Network connection error, please check your network",
     "AUTH_INVALID_CREDENTIALS": "Invalid username or password",
     "AUTH_ACCOUNT_EXISTS": "Username already exists",
-    "EXAM_ACTIVE_PROTECTED": "Mock exam in progress: The question bank is currently locked to protect active exams and cannot be modified or imported.",
+    "PAPER_CHANGED": "The bank changed after you confirmed the paper. Review the paper again before starting.",
     "QUESTION_INVALID_MULTI": "Multiple-choice questions must contain at least 2 options and at least 2 distinct correct answers.",
     "VALIDATION_FAILED": "Validation failed: {detail}",
     "AI_NOT_CONFIGURED": "AI is not configured or is unavailable. Check the AI service in Settings.",

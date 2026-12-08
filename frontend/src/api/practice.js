@@ -31,9 +31,10 @@ export const getSessionQuestions = (token, sessionId) => request(`/practice/sess
   headers: authHeaders(token),
 })
 
-export const completeSession = (token, sessionId) => request(`/practice/sessions/${sessionId}/complete`, {
+export const completeSession = (token, sessionId, payload = {}) => request(`/practice/sessions/${sessionId}/complete`, {
   method: 'POST',
   headers: authHeaders(token),
+  body: JSON.stringify(payload),
 })
 
 export const syncDraft = (token, sessionId, payload) => request(`/practice/sessions/${sessionId}/sync`, {

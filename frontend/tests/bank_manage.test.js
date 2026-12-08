@@ -9,7 +9,6 @@ import {
   validateQuestionEdit,
   sanitizeAnswerOnOptionRemove,
   adaptAnswerOnTypeChange,
-  isQuestionLocked,
   canEditQuestion,
   createSelection,
   toggleSelection,
@@ -92,24 +91,21 @@ test('canEditBankContent allows ADMIN and EDITOR, disallows MEMBER and null', ()
   assert.equal(canEditBankContent(undefined), false)
 })
 
-test('canEditQuestionInBank checks active exam safety condition', () => {
-  assert.equal(canEditQuestionInBank({ role: 'ADMIN', hasActiveExam: false }), true)
-  assert.equal(canEditQuestionInBank({ role: 'EDITOR', hasActiveExam: false }), true)
-  // Active exam blocks editing even for admin
-  assert.equal(canEditQuestionInBank({ role: 'ADMIN', hasActiveExam: true }), false)
-  assert.equal(canEditQuestionInBank({ role: 'EDITOR', hasActiveExam: true }), false)
-  // Member is always blocked
-  assert.equal(canEditQuestionInBank({ role: 'MEMBER', hasActiveExam: false }), false)
+test('an active exam no longer locks the bank: editing follows role only (CR-26)', () => {
+  assert.equal(canEditQuestionInBank({ role: 'ADMIN' }), true)
+  assert.equal(canEditQuestionInBank({ role: 'EDITOR' }), true)
+  assert.equal(canEditQuestionInBank({ role: 'MEMBER' }), false)
+  // The old lock arguments must not change the answer: CR-26 removed the global
+  // exam lock, so a stale caller cannot silently reintroduce it.
+  assert.equal(canEditQuestionInBank({ role: 'ADMIN', hasActiveExam: true }), true)
+  assert.equal(canEditQuestionInBank({ role: 'ADMIN', hasActiveExam: true, isQuestionInExam: true }), true)
 })
 
-test('per-question lock only blocks the questions included in an active exam', () => {
-  const lockedQuestion = { id: 'q1', locked_by_active_exam: true }
-  const freeQuestion = { id: 'q2', locked_by_active_exam: false }
-  assert.equal(isQuestionLocked(lockedQuestion), true)
-  assert.equal(isQuestionLocked(freeQuestion), false)
-  assert.equal(canEditQuestion({ role: 'ADMIN', question: lockedQuestion }), false)
-  assert.equal(canEditQuestion({ role: 'ADMIN', question: freeQuestion }), true)
-  assert.equal(canEditQuestion({ role: 'MEMBER', question: freeQuestion }), false)
+test('a question included in an active exam stays editable outside that exam (CR-26)', () => {
+  const examQuestion = { id: 'q1', locked_by_active_exam: true }
+  assert.equal(canEditQuestion({ role: 'ADMIN', question: examQuestion }), true)
+  assert.equal(canEditQuestion({ role: 'EDITOR', question: examQuestion }), true)
+  assert.equal(canEditQuestion({ role: 'MEMBER', question: examQuestion }), false)
 })
 
 test('selection helpers toggle single rows and the visible page without duplicates', () => {

@@ -85,14 +85,33 @@ describe('BanksView row semantics and practice failures', () => {
     expect(push).toHaveBeenCalledWith('/banks/b1')
   })
 
-  it('disables manage with a reason while an exam locks the bank', async () => {
-    listBanks.mockResolvedValue([adminBank({ name: 'Locked Bank', has_active_exam: true })])
+  it('keeps manage enabled while an exam runs in the bank (CR-26)', async () => {
+    listBanks.mockResolvedValue([adminBank({ name: 'Busy Bank', has_active_exam: true })])
+    const wrapper = mountView()
+    await flush()
+
+    // An active exam no longer locks the bank: only its own session hides the
+    // paper's answers, so the bank stays manageable and editable.
+    expect(wrapper.find('.bank-manage-locked').exists()).toBe(false)
+    expect(wrapper.find('.tag.warn').exists()).toBe(false)
+    const manage = wrapper.findAll('.bank-actions-cell button').at(-1)
+    expect(manage.element.disabled).toBe(false)
+    await manage.trigger('click')
+    expect(push).toHaveBeenCalledWith({
+      name: 'bank-detail',
+      params: { bankId: 'b1' },
+      query: { tab: 'settings' },
+    })
+  })
+
+  it('still disables manage for a deleted bank with the recycle reason', async () => {
+    listBanks.mockResolvedValue([adminBank({ name: 'Gone Bank', deleted: true })])
     const wrapper = mountView()
     await flush()
 
     const lock = wrapper.find('.bank-manage-locked')
     expect(lock.exists()).toBe(true)
-    expect(lock.attributes('title')).toBe(t('ep.manage.locked_desc'))
+    expect(lock.attributes('title')).toBe(t('ep.banks.recycle_note'))
     expect(lock.find('button').element.disabled).toBe(true)
   })
 

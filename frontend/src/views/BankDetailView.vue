@@ -32,11 +32,7 @@
       <LinearIcon name="alert" :size="15" /><span>{{ practiceError }}</span>
     </div>
 
-    <div v-if="bankLocked" class="notice warn bank-notice">
-      <LinearIcon name="lock" :size="15" />
-      <span>{{ t('ep.banks.locked_banner') }}</span>
-    </div>
-    <div v-else-if="bank && !canEditContent" class="notice info bank-notice">
+    <div v-if="bank && !canEditContent" class="notice info bank-notice">
       <LinearIcon name="info" :size="15" />
       <span>{{ t('ep.banks.readonly_banner') }}</span>
     </div>
@@ -81,7 +77,6 @@
                   <span>{{ typeLabel(q.type) }}</span>
                   <span>{{ chapterName(q.chapter_id) }}</span>
                   <span>v{{ q.version_number }}</span>
-                  <span v-if="q.locked_by_active_exam" class="tag warn">{{ t('ep.today.active_badge') }}</span>
                 </span>
               </span>
               <span class="qrow-side">{{ difficultyLabel(q.difficulty) }}</span>
@@ -250,7 +245,7 @@ import {
 } from '../api/banks'
 import { listQuestionVersions } from '../api/questions'
 import { startSession } from '../api/practice'
-import { canEditBankContent, isQuestionLocked } from '../domain/bankManage'
+import { canEditBankContent } from '../domain/bankManage'
 
 const props = defineProps({ token: { type: String, required: true }, bankId: { type: String, required: true } })
 const router = useRouter()
@@ -276,8 +271,6 @@ const copyNotice = ref('')
 const practiceError = ref('')
 
 const canEditContent = computed(() => canEditBankContent(bank.value?.role))
-
-const bankLocked = computed(() => Boolean(bank.value?.locked_by_active_exam || bank.value?.has_active_exam) || questions.value.some(q => isQuestionLocked(q)))
 
 const drawerQuestion = computed(() => versionPreview.value || selectedQuestion.value || {})
 

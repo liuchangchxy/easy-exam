@@ -255,9 +255,11 @@ async function captureScreenshots() {
       // 7. Exam View
       await page.click('.bank-card button:has-text("开始模考")')
       await page.waitForSelector('.exam-setup-dialog')
+      await page.locator('[data-testid="exam-preview-confirm"]').waitFor({ state: 'visible', timeout: 10000 })
+      await page.locator('[data-testid="exam-preview-confirm"]').check()
       await page.screenshot({ path: path.join(screenshotsDir, `${vp.name}-10-exam-setup-dialog.png`) })
       console.log(`Captured: ${vp.name}-10-exam-setup-dialog.png`)
-      await page.click('.exam-setup-dialog button:has-text("开始考试")')
+      await page.click('.exam-setup-dialog button[type="submit"]')
       await page.waitForSelector('.exam-page')
       await page.screenshot({ path: path.join(screenshotsDir, `${vp.name}-11-exam-page.png`) })
       console.log(`Captured: ${vp.name}-11-exam-page.png`)

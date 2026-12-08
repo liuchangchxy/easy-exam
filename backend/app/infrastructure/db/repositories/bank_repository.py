@@ -46,13 +46,6 @@ class BankRepository:
         )
 
     @staticmethod
-    def _has_active_exam(conn, bank_id: str) -> bool:
-        return bool(conn.execute(
-            "SELECT 1 FROM practice_sessions WHERE bank_id = ? AND mode = 'EXAM' AND is_completed = 0 LIMIT 1",
-            (bank_id,),
-        ).fetchone())
-
-    @staticmethod
     def _bank_counts_sql() -> str:
         # Count only non-archived questions; expose archived as a separate count.
         return """
@@ -122,8 +115,6 @@ class BankRepository:
             self._require_admin(conn, bank_id, user_id)
             if row[0]:
                 return {"bank_id": bank_id, "deleted": True, "already_deleted": True}
-            if self._has_active_exam(conn, bank_id):
-                raise ValueError("cannot delete a bank while an exam is active")
             conn.execute(
                 "UPDATE question_banks SET is_deleted = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
                 (bank_id,),
@@ -174,8 +165,6 @@ class BankRepository:
                 if not row:
                     raise LookupError(f"bank '{bank_id}' not found")
                 self._require_admin(conn, bank_id, user_id)
-                if op in {"archive", "delete"} and not row[0] and self._has_active_exam(conn, bank_id):
-                    raise ValueError("cannot delete a bank while an exam is active")
                 rows.append((bank_id, row[0]))
 
             for bank_id, _ in rows:
@@ -281,9 +270,6 @@ class BankRepository:
                 return None
             result = dict(row)
             result["deleted"] = False
-            active_exam = self._has_active_exam(conn, bank_id)
-            result["has_active_exam"] = active_exam
-            result["locked_by_active_exam"] = active_exam
             return result
 
     def list_for_user(self, user_id: str, deleted: bool = False) -> List[dict]:
@@ -300,18 +286,10 @@ class BankRepository:
                    ORDER BY COALESCE(b.updated_at, b.created_at) DESC""",
                 (user_id, 1 if deleted else 0),
             ).fetchall()
-            active_banks = {
-                r[0]
-                for r in conn.execute(
-                    "SELECT DISTINCT bank_id FROM practice_sessions WHERE mode = 'EXAM' AND is_completed = 0"
-                ).fetchall()
-            }
             results = []
             for row in rows:
                 d = dict(row)
                 d["deleted"] = bool(deleted)
-                d["has_active_exam"] = d["id"] in active_banks
-                d["locked_by_active_exam"] = d["id"] in active_banks
                 results.append(d)
             return results
 

@@ -36,10 +36,6 @@
       <LinearIcon name="alert" :size="15" /><span>{{ practiceError }}</span>
     </div>
 
-    <div v-if="hasActiveExam" class="notice warn manage-notice">
-      <LinearIcon name="lock" :size="15" />
-      <span><strong>{{ t('ep.manage.locked_title') }}</strong> {{ t('ep.manage.locked_desc') }}</span>
-    </div>
     <div v-if="bank && !canEdit" class="notice info manage-notice">
       <LinearIcon name="info" :size="15" />
       <span>{{ t('ep.manage.readonly_note') }}</span>
@@ -156,35 +152,35 @@
           <div class="batch-controls">
             <template v-if="!showArchived">
               <div class="batch-group">
-                <select v-model="batchChapterId" class="select" data-testid="batch-chapter" :aria-label="t('ep.manage.batch_chapter_label')" :disabled="batchBusy || batchBlocked">
+                <select v-model="batchChapterId" class="select" data-testid="batch-chapter" :aria-label="t('ep.manage.batch_chapter_label')" :disabled="batchBusy">
                   <option value="" disabled>{{ t('ep.manage.batch_chapter_placeholder') }}</option>
                   <option v-for="c in chapters" :key="c.id" :value="c.id">{{ c.name }}</option>
                 </select>
-                <button type="button" class="btn btn-sm" data-testid="batch-apply-chapter" :disabled="batchBusy || batchBlocked || !batchChapterId" @click="runBatch('chapter')">
+                <button type="button" class="btn btn-sm" data-testid="batch-apply-chapter" :disabled="batchBusy || !batchChapterId" @click="runBatch('chapter')">
                   {{ t('ep.manage.batch_apply_chapter') }}
                 </button>
-                <button type="button" class="btn btn-sm btn-quiet" data-testid="batch-clear-chapter" :disabled="batchBusy || batchBlocked" @click="clearBatchChapter">
+                <button type="button" class="btn btn-sm btn-quiet" data-testid="batch-clear-chapter" :disabled="batchBusy" @click="clearBatchChapter">
                   {{ t('ep.manage.batch_chapter_clear_action') }}
                 </button>
               </div>
               <div class="batch-group">
-                <input v-model.trim="batchTags" class="input" data-testid="batch-tags" :placeholder="t('ep.manage.batch_tags_placeholder')" :disabled="batchBusy || batchBlocked" />
-                <button type="button" class="btn btn-sm" data-testid="batch-add-tags" :disabled="batchBusy || batchBlocked || !batchTags" @click="runBatch('add_tags')">
+                <input v-model.trim="batchTags" class="input" data-testid="batch-tags" :placeholder="t('ep.manage.batch_tags_placeholder')" :disabled="batchBusy" />
+                <button type="button" class="btn btn-sm" data-testid="batch-add-tags" :disabled="batchBusy || !batchTags" @click="runBatch('add_tags')">
                   {{ t('ep.manage.batch_add_tags') }}
                 </button>
-                <button type="button" class="btn btn-sm btn-quiet" data-testid="batch-remove-tags" :disabled="batchBusy || batchBlocked || !batchTags" @click="runBatch('remove_tags')">
+                <button type="button" class="btn btn-sm btn-quiet" data-testid="batch-remove-tags" :disabled="batchBusy || !batchTags" @click="runBatch('remove_tags')">
                   {{ t('ep.manage.batch_remove_tags') }}
                 </button>
               </div>
               <div v-if="batchTargets.length" class="batch-group">
-                <select v-model="batchTargetBankId" class="select" data-testid="batch-target" :disabled="batchBusy || batchBlocked">
+                <select v-model="batchTargetBankId" class="select" data-testid="batch-target" :disabled="batchBusy">
                   <option value="" disabled>{{ t('ep.manage.batch_target_placeholder') }}</option>
                   <option v-for="b in batchTargets" :key="b.id" :value="b.id">{{ b.name }}</option>
                 </select>
-                <button type="button" class="btn btn-sm" data-testid="batch-move" :disabled="batchBusy || batchBlocked || !batchTargetBankId" @click="runBatch('move')">
+                <button type="button" class="btn btn-sm" data-testid="batch-move" :disabled="batchBusy || !batchTargetBankId" @click="runBatch('move')">
                   {{ t('ep.manage.batch_move_label') }}
                 </button>
-                <button type="button" class="btn btn-sm" data-testid="batch-copy" :disabled="batchBusy || batchBlocked || !batchTargetBankId" @click="runBatch('copy')">
+                <button type="button" class="btn btn-sm" data-testid="batch-copy" :disabled="batchBusy || !batchTargetBankId" @click="runBatch('copy')">
                   {{ t('ep.manage.batch_copy_label') }}
                 </button>
               </div>
@@ -193,15 +189,14 @@
                 <button type="button" class="btn btn-sm btn-quiet" data-testid="batch-targets-retry" @click="reloadBanks">{{ t('ep.common.retry') }}</button>
               </div>
               <span v-else class="small dim">{{ t('ep.manage.batch_no_target') }}</span>
-              <button type="button" class="btn btn-sm btn-quiet" data-testid="batch-archive" :disabled="batchBusy || batchBlocked" @click="archiveSelected">
+              <button type="button" class="btn btn-sm btn-quiet" data-testid="batch-archive" :disabled="batchBusy" @click="archiveSelected">
                 {{ t('ep.manage.batch_archive') }}
               </button>
             </template>
-            <button v-else type="button" class="btn btn-sm" data-testid="batch-restore" :disabled="batchBusy || batchBlocked" @click="restoreSelected">
+            <button v-else type="button" class="btn btn-sm" data-testid="batch-restore" :disabled="batchBusy" @click="restoreSelected">
               {{ t('ep.manage.batch_restore') }}
             </button>
           </div>
-          <p v-if="batchBlocked" class="hint bad-text">{{ t('ep.manage.batch_locked_hint') }}</p>
           <p v-if="batchError" class="error">{{ batchError }}</p>
         </div>
 
@@ -243,7 +238,6 @@
                     <span v-for="tag in q.tags" :key="tag" class="tag">{{ tag }}</span>
                   </span>
                   <span v-if="q.archived" class="tag">{{ t('ep.manage.archived_badge') }}</span>
-                  <span v-if="q.locked_by_active_exam" class="tag warn">{{ t('ep.manage.active_exam_badge') }}</span>
                 </td>
                 <td class="bank-manage-col-type">{{ formatTypeName(q.type) }}</td>
                 <td class="dim-cell bank-manage-col-chapter">{{ getChapterName(q.chapter_id) }}</td>
@@ -254,7 +248,7 @@
                     {{ rowEditable(q) ? t('ep.manage.edit') : t('ep.manage.view') }}
                   </button>
                   <button
-                    v-if="canEdit && !q.locked_by_active_exam"
+                    v-if="canEdit"
                     type="button"
                     class="btn btn-sm btn-quiet row-archive-btn"
                     data-testid="row-archive"
@@ -635,7 +629,6 @@
             </label>
             <div class="kv">
               <div class="kv-row"><span class="kv-key">{{ t('ep.manage.permission_label') }}</span><span class="kv-val">{{ formatRole(bank?.role) }}</span></div>
-              <div class="kv-row"><span class="kv-key">{{ t('ep.manage.locked_meta') }}</span><span class="kv-val">{{ hasActiveExam ? t('ep.manage.locked_title') : t('ep.common.none') }}</span></div>
             </div>
             <div v-if="isOwner" class="empty-actions" style="justify-content: flex-start">
               <button type="submit" class="btn btn-primary" :disabled="settingsSaving || !settingsForm.name">{{ settingsSaving ? t('common.loading') : t('common.save') }}</button>
@@ -659,7 +652,7 @@
           <div class="panel-head"><span class="panel-title">{{ t('ep.manage.danger_zone') }}</span></div>
           <p class="section-note">{{ t('ep.manage.danger_note') }}</p>
           <div class="empty-actions" style="justify-content: flex-start">
-            <button type="button" class="btn danger-btn" data-testid="bank-archive" :disabled="hasActiveExam" @click="archiveCurrentBank">{{ t('ep.manage.archive_bank') }}</button>
+            <button type="button" class="btn danger-btn" data-testid="bank-archive" @click="archiveCurrentBank">{{ t('ep.manage.archive_bank') }}</button>
           </div>
         </div>
 
@@ -909,7 +902,6 @@ import {
   canEditQuestionInBank,
   isBankMemberRole,
   isBankOwner,
-  isQuestionLocked,
   createSelection,
   toggleSelection,
   toggleVisibleSelection,
@@ -996,7 +988,6 @@ const questions = ref([])
 const chapters = ref([])
 const members = ref([])
 const banks = ref([])
-const hasActiveExam = ref(false)
 const loading = ref(true)
 const loadFailed = ref(false)
 // 'forbidden' | 'missing' when the bank itself is unreachable (not a member,
@@ -1192,7 +1183,6 @@ const chapterTree = computed(() => flattenChapterTree(chapters.value))
 
 const canEdit = computed(() => canEditQuestionInBank({
   role: bank.value?.role,
-  hasActiveExam: hasActiveExam.value,
 }))
 
 const modalReadOnly = computed(() => !activeModalQuestion.value || !rowEditable(activeModalQuestion.value))
@@ -1208,13 +1198,9 @@ const allVisibleSelected = computed(() => isAllVisibleSelected(selectedIds.value
 
 const selectedQuestions = computed(() => questions.value.filter(q => selectedIds.value.has(q.id)))
 
-const selectedLockedCount = computed(() => selectedQuestions.value.filter(q => isQuestionLocked(q)).length)
-
-const batchBlocked = computed(() => selectedLockedCount.value > 0)
-
 const isOwner = computed(() => isBankOwner(bank.value?.role))
-// The member-only notice is a role statement, so it must not reuse `canEdit`:
-// an exam lock also disables editing, and that is a different explanation.
+// The member-only notice is a role statement; keep it separate from `canEdit`
+// so the page can name the reason instead of only disabling the controls.
 const isMember = computed(() => isBankMemberRole(bank.value?.role))
 
 const memberActiveOptionId = computed(() => {
@@ -1233,7 +1219,7 @@ const transferNameMatches = computed(() => Boolean(transferTarget.value)
   && transferNameDraft.value.trim() === String(bank.value?.name || ''))
 
 function rowEditable(question) {
-  return canEdit.value && !isQuestionLocked(question) && !question?.archived
+  return canEdit.value && !question?.archived
 }
 
 function toggleRowSelection(questionId) {
@@ -1417,7 +1403,6 @@ function resetBankScopedState() {
   importJobs.value = []
   importDrafts.value = []
   auditRows.value = []
-  hasActiveExam.value = false
   settingsForm.value = { name: '', category: '', description: '' }
   memberSearch.value = ''
   memberResults.value = []
@@ -1519,7 +1504,7 @@ async function reloadQuestions() {
 }
 
 async function runBatch(operation) {
-  if (!canEdit.value || batchBlocked.value) return
+  if (!canEdit.value) return
   let extras = {}
   if (operation === 'chapter') {
     if (!batchChapterId.value) return
@@ -1538,7 +1523,7 @@ async function runBatch(operation) {
 }
 
 async function clearBatchChapter() {
-  if (!canEdit.value || batchBlocked.value || !selectedQuestions.value.length) return
+  if (!canEdit.value || !selectedQuestions.value.length) return
   const accepted = await confirmAction(
     { title: t('ep.manage.batch_chapter_clear_confirm', { count: selectedQuestions.value.length }) },
     () => true,
@@ -1558,7 +1543,7 @@ function selectedByArchived(archived) {
 
 async function archiveSelected() {
   const targets = selectedByArchived(false)
-  if (!canEdit.value || batchBlocked.value || !targets.length) return
+  if (!canEdit.value || !targets.length) return
   const accepted = await confirmAction(
     { title: t('ep.manage.batch_archive_confirm', { count: targets.length }), danger: true },
     () => true,
@@ -1571,7 +1556,7 @@ async function restoreSelected() {
   // With "show archived" on the list mixes both kinds; restoring the active
   // ones would be a silent no-op the success toast still claims to have done.
   const targets = selectedByArchived(true)
-  if (!canEdit.value || batchBlocked.value || !targets.length) return
+  if (!canEdit.value || !targets.length) return
   await sendBatch({ question_ids: targets.map(q => q.id), operation: 'restore' })
 }
 
@@ -1593,7 +1578,7 @@ async function sendBatch(payload) {
 }
 
 async function toggleQuestionArchive(question) {
-  if (!canEdit.value || !question || question.locked_by_active_exam) return
+  if (!canEdit.value || !question) return
   const wasArchived = Boolean(question.archived)
   batchBusy.value = true
   batchError.value = ''
@@ -2325,7 +2310,7 @@ async function exportBankFile(format) {
 }
 
 async function archiveCurrentBank() {
-  if (!isOwner.value || hasActiveExam.value) return
+  if (!isOwner.value) return
   const accepted = await confirmAction(
     { title: t('ep.manage.archive_confirm', { name: bank.value?.name || '' }), danger: true },
     () => true,
@@ -2513,7 +2498,6 @@ async function loadData() {
       category: bankRes?.category || '',
       description: bankRes?.description || '',
     }
-    hasActiveExam.value = Boolean(bankRes?.locked_by_active_exam || bankRes?.has_active_exam || questions.value.some(q => q.locked_by_active_exam))
     // Secondary resources fail independently: one broken endpoint must not
     // blank the whole page or masquerade as an empty list.
     await Promise.all([reloadChapters(), reloadMembers(), reloadTags(), reloadImports(), reloadBanks()])

@@ -182,7 +182,6 @@ class QuestionRepository:
         if not member or member[0] not in ("ADMIN", "EDITOR"):
             raise PermissionError("user cannot edit this question bank")
 
-        active_exam_qids = self._get_active_exam_question_ids(conn)
         for op_info in operations:
             op = op_info.get("op", "create")
             payload = op_info["payload"]
@@ -196,8 +195,6 @@ class QuestionRepository:
             payload = {**payload, "type": norm_type, "answer": norm_ans, "options": norm_opts}
             if op == "merge":
                 target_qid = op_info["question_id"]
-                if target_qid in active_exam_qids:
-                    raise PermissionError("cannot edit question while exam is active")
                 current_max = conn.execute(
                     "SELECT COALESCE(MAX(version_number), 0) FROM question_versions WHERE question_id = ?",
                     (target_qid,),
@@ -444,11 +441,6 @@ class QuestionRepository:
                     raise LookupError(f"question '{qid}' not found in this bank")
                 rows.append(dict(row))
 
-            active_exam_qids = self._get_active_exam_question_ids(conn)
-            locked = [row["id"] for row in rows if row["id"] in active_exam_qids]
-            if locked:
-                raise PermissionError("cannot edit question while exam is active")
-
             archived = [row["id"] for row in rows if row["is_deleted"]]
             if archived and op not in {"archive", "restore"}:
                 raise ValueError("archived questions must be restored before this operation")
@@ -544,45 +536,6 @@ class QuestionRepository:
                 "target_bank_id": target_bank_id if op in {"move", "copy"} else None,
             }
 
-    def _get_active_exam_question_ids(self, c, user_id: str | None = None) -> set:
-        from datetime import datetime, timezone
-        now_dt = datetime.now(timezone.utc)
-
-        def _is_active(row):
-            q_json, time_limit, created_at_str = row
-            if time_limit and int(time_limit) > 0 and created_at_str:
-                try:
-                    c_dt = datetime.fromisoformat(str(created_at_str).replace("Z", "+00:00"))
-                    if c_dt.tzinfo is None:
-                        c_dt = c_dt.replace(tzinfo=timezone.utc)
-                    # 允许 60 秒缓冲区，超出则视为超时失效会话，不再锁定题库题目
-                    if (now_dt - c_dt).total_seconds() > int(time_limit) * 60 + 60:
-                        return False
-                except Exception:
-                    pass
-            return True
-
-        if user_id:
-            rows = c.execute(
-                "SELECT questions_json, time_limit, created_at FROM practice_sessions WHERE user_id = ? AND mode = 'EXAM' AND is_completed = 0",
-                (user_id,),
-            ).fetchall()
-        else:
-            rows = c.execute(
-                "SELECT questions_json, time_limit, created_at FROM practice_sessions WHERE mode = 'EXAM' AND is_completed = 0",
-            ).fetchall()
-        exam_qids = set()
-        for r in rows:
-            if r[0] and _is_active(r):
-                try:
-                    for item in json.loads(r[0]):
-                        qid = item.get("question_id")
-                        if qid:
-                            exam_qids.add(qid)
-                except Exception:
-                    pass
-        return exam_qids
-
     def get_for_user(self, question_id: str, user_id: str, conn=None) -> dict | None:
         def _query(c):
             row = c.execute(
@@ -604,10 +557,6 @@ class QuestionRepository:
             result["archived"] = bool(result.pop("is_deleted"))
             result["options"] = json.loads(result.pop("options_json"))
             result["tags"] = json.loads(result.pop("tags_json"))
-            if result["id"] in self._get_active_exam_question_ids(c, user_id):
-                result["answer"] = ""
-                result["explanation"] = ""
-            result["locked_by_active_exam"] = result["id"] in self._get_active_exam_question_ids(c)
             return result
 
         if conn is not None:
@@ -680,8 +629,6 @@ class QuestionRepository:
 
     def list_for_snapshot(self, snapshot: list[dict], user_id: str, session_id: str | None = None) -> list[dict]:
         result = []
-        with transaction(self.db_path) as conn:
-            active_exam_qids = self._get_active_exam_question_ids(conn, user_id)
         for ref in snapshot:
             question = None
             if session_id is not None:
@@ -694,9 +641,6 @@ class QuestionRepository:
                 # been moved to another bank.
                 if ref.get("bank_id"):
                     question["bank_id"] = ref["bank_id"]
-                if question["id"] in active_exam_qids:
-                    question["answer"] = ""
-                    question["explanation"] = ""
                 result.append(question)
         return result
 
@@ -717,14 +661,10 @@ class QuestionRepository:
                 (user_id, user_id, bank_id),
             ).fetchall()
             result = []
-            active_qids = self._get_active_exam_question_ids(conn, user_id)
             for row in rows:
                 item = dict(row)
                 item["options"] = json.loads(item.pop("options_json"))
                 item["tags"] = json.loads(item.pop("tags_json"))
-                if item["id"] in active_qids:
-                    item["answer"] = ""
-                    item["explanation"] = ""
                 result.append(item)
             return result
 
@@ -773,8 +713,6 @@ class QuestionRepository:
                 (user_id, bank_id),
             ).fetchall()
             result = []
-            active_qids = self._get_active_exam_question_ids(conn, user_id)
-            global_active_qids = self._get_active_exam_question_ids(conn)
             # Tag entities are authoritative for current naming; tags_json on the
             # version stays an immutable historical snapshot (P2-2).
             tag_links: dict[str, list[str]] = {}
@@ -802,10 +740,6 @@ class QuestionRepository:
                 snapshot_tags = json.loads(item.pop("tags_json") or "[]")
                 item["tags"] = tag_links.get(item["version_id"], []) if has_links else snapshot_tags
                 item["archived"] = bool(item.pop("is_deleted"))
-                if item["id"] in active_qids:
-                    item["answer"] = ""
-                    item["explanation"] = ""
-                item["locked_by_active_exam"] = item["id"] in global_active_qids
                 result.append(item)
             return result
 
@@ -847,8 +781,6 @@ class QuestionRepository:
             archived = conn.execute("SELECT is_deleted FROM questions WHERE id = ?", (question_id,)).fetchone()
             if archived and archived[0]:
                 raise ValueError("archived question must be restored before editing")
-            if question_id in self._get_active_exam_question_ids(conn):
-                raise PermissionError("cannot edit question while exam is active")
             from backend.app.domain.content.validators import validate_question_invariants
             norm_type, norm_ans, norm_opts = validate_question_invariants(
                 payload.get("type", "SINGLE"), payload.get("stem", ""), payload.get("options", []), payload.get("answer", "")
@@ -1648,8 +1580,6 @@ class QuestionRepository:
             archived = conn.execute("SELECT is_deleted FROM questions WHERE id = ?", (question_id,)).fetchone()
             if archived and archived[0]:
                 raise ValueError("archived question must be restored before editing")
-            if question_id in self._get_active_exam_question_ids(conn):
-                raise PermissionError("cannot edit question while exam is active")
             target = conn.execute(
                 """SELECT type, stem, options_json, answer, explanation, difficulty, tags_json, chapter_id
                    FROM question_versions WHERE question_id = ? AND version_number = ?""",
@@ -1760,25 +1690,19 @@ class QuestionRepository:
                    WHERE qv.question_id = ? ORDER BY qv.version_number ASC""",
                 (user_id, question_id),
             ).fetchall()
-            active_qids = self._get_active_exam_question_ids(conn, user_id)
-            is_active_exam = question_id in active_qids
             values = []
             for row in rows:
                 value = dict(row)
                 value["options"] = json.loads(value.pop("options_json"))
                 value["tags"] = json.loads(value.pop("tags_json"))
-                if is_active_exam:
-                    value["answer"] = ""
-                    value["explanation"] = ""
                 values.append(value)
             return values
 
     def delete_version(self, user_id: str, question_id: str, version_id: str) -> dict:
         """Delete one non-current history version.
 
-        Current versions, versions referenced by answer attempts, and versions of
-        questions locked by an active exam are protected. The whole check and the
-        delete run in one transaction.
+        Current versions and versions referenced by answer attempts are
+        protected. The whole check and the delete run in one transaction.
         """
         with transaction(self.db_path) as conn:
             access = conn.execute(
@@ -1812,9 +1736,6 @@ class QuestionRepository:
             ).fetchone()
             if latest and row["version_number"] == latest[0]:
                 raise ValueError("current version cannot be deleted")
-
-            if question_id in self._get_active_exam_question_ids(conn, user_id):
-                raise PermissionError("cannot edit question while exam is active")
 
             if conn.execute(
                 "SELECT 1 FROM answer_attempts WHERE question_version_id = ? LIMIT 1",
