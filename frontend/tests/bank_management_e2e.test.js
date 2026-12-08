@@ -221,14 +221,35 @@ test('Bank management completion E2E: multi-bank list, settings, structure, memb
     await search.fill(questions[0].id.slice(0, 8))
     await page.waitForTimeout(300)
     assert.equal(await page.locator('.mtable-row').count(), 1)
+    // Archiving and restoring both re-fetch the list before re-rendering, so a
+    // fixed sleep races the reload on a loaded runner (3a43ffb failed here at
+    // 500ms). Poll the rendered state the assertion is about instead.
     await page.locator('.mtable-row [data-testid="row-archive"]').click()
-    await page.waitForTimeout(500)
+    await page.waitForFunction(
+      () => document.querySelectorAll('.mtable-row').length === 0,
+      null,
+      { timeout: 10000 },
+    )
     assert.equal(await page.locator('.mtable-row').count(), 0, 'archived question leaves the default view')
     await page.locator('[data-testid="show-archived"]').check()
-    await page.waitForTimeout(500)
+    await page.waitForFunction(
+      () => document.querySelectorAll('.mtable-row').length === 1,
+      null,
+      { timeout: 10000 },
+    )
     assert.equal(await page.locator('.mtable-row').count(), 1)
     await page.locator('.mtable-row [data-testid="row-archive"]').click()
-    await page.waitForTimeout(500)
+    // Require the row to be back *and* unflagged: during the reload the list is
+    // briefly empty, and "no archived tag" is trivially true when no row renders.
+    await page.waitForFunction(
+      () => {
+        const rows = [...document.querySelectorAll('.mtable-row')]
+        if (rows.length !== 1) return false
+        return ![...rows[0].querySelectorAll('.tag')].some(el => el.textContent.trim() === '已归档')
+      },
+      null,
+      { timeout: 10000 },
+    )
     assert.equal(await page.locator('.mtable-row .tag:has-text("已归档")').count(), 0, 'restored question is active again')
     await page.locator('[data-testid="show-archived"]').uncheck()
     await page.waitForTimeout(500)
